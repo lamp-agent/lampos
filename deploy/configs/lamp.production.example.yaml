@@ -1,0 +1,282 @@
+# See docs/PRODUCTION_READINESS_CHECKLIST.md before enabling erasure.
+# Set LAMP_GOMEMLIMIT_MB for each process and use direct PostgreSQL DSNs
+# for session locks and LISTEN when the transaction pool uses PgBouncer.
+drain_window: 1s
+# Set LAMP_DEFCON_VALKEY_URL on all split hosts to the same writable control
+# database. On first start, release the initial level 3 using the operator API
+# in docs/RUNBOOK_INCIDENT_AND_DEGRADATION.md.
+# resilience:
+#   defcon:
+#     enabled: true
+#     escalate_after: 2
+#     sample_interval: 2s
+#     slow_first_token: 3s
+#     cooldown: 1m
+#   operators:
+#     - {tenant_id: your-ops-tenant, user_id: your-incident-operator}
+telemetry:
+  exporter: none
+  content_capture_mode: NONE
+listen: "0.0.0.0:8080"
+# Public origin used in authenticated Agent Cards and IDE configuration.
+# Set this to the HTTPS gateway address before enabling an Agent.
+interop_public_origin: "https://agents.example.com"
+sync_call_context: true
+# Allow native realtime responses to reserve a slice and settle actual usage after each response.
+realtime_soft_quota: false
+session_cache_ttl: 24h
+runtime_url: "http://lamp-runtime:8081"
+scheduler_url: "http://lamp-scheduler:8093"
+# Set LAMP_EVOLUTION_LISTEN=0.0.0.0:8095 on the private lamp-evolved service.
+# Use the same PostgreSQL primary and skill object storage as runtime.
+evolution_url: "http://lamp-evolved:8095"
+# Paired workspaces use a shared registry, Valkey and a stable runtime signing key.
+# Set LAMP_EDGE_GATEWAY_ID and LAMP_EDGE_ADVERTISE_URL per ingress replica.
+# Static entries in gateways take precedence over discovery through shared Valkey.
+# edge:
+#   enabled: true
+#   reconnect_grace: 10s
+#   discovery_ttl: 30s
+#   gateways:
+#     gw-a: "https://gw-a.internal.example.org"
+#     gw-b: "https://gw-b.internal.example.org"
+# Configure wildcard DNS/TLS for preview hosts and use the same base in the web build.
+# preview_base_url: "https://preview.lamp.example.org"
+# workbench_origin: "https://workbench.example.org"
+realtime_url: "http://lamp-realtime:8082"
+# Optional WebRTC room credentials. The external SFU owns media and room lifecycle.
+# Set the LiveKit URL on Gateway and Realtime. Supply the signing credentials on Realtime.
+# livekit: {url: "wss://rtc.example.com", api_key_env: LIVEKIT_API_KEY, api_secret_env: LIVEKIT_API_SECRET}
+# Opt in on Realtime to settle native call tokens after each model response.
+# realtime_soft_quota: true
+hands:
+  url: "http://lamp-computerd:8083"
+# web_fetch reads public HTTP(S) pages. Disable it with disable_fetch: true.
+# Self-hosted search runs first and needs no API key. On upstream failure, the
+# optional managed services receive the query in order when their keys are set.
+web_tools:
+  providers:
+    - {protocol: searxng, url: "http://searxng:8080/search"}
+    - {protocol: tavily, api_key_env: TAVILY_API_KEY}
+    - {protocol: brave, api_key_env: BRAVE_SEARCH_API_KEY}
+# requires_approval: [computer_install]
+# Run lamp-scheduler against the same PostgreSQL primary to deliver business webhooks.
+# Optional limits for metered Agent runs. Daily limits reset at midnight UTC.
+# Each image, image edit or narration costs one media unit. Video costs one unit
+# per requested second (four by default). The user limit spans apps in a tenant.
+# quota:
+#   app_daily_tokens: 10000000
+#   agent_daily_tokens: 2000000
+#   user_daily_tokens: 100000
+#   max_run_tokens: 32000
+#   max_run_steps: 16
+#   max_run_tool_calls: 48
+#   max_completion_tokens: 1024
+#   app_daily_media_units: 10000
+#   user_daily_media_units: 100
+#   max_run_media_units: 30
+dispatch: {max_workers: 16, queue_capacity: 128}
+durable:
+  max_crash_takeovers: 3
+  lease_ttl: 15s
+  heartbeat_interval: 5s
+  drain_step_timeout: 20s
+  max_spawn_depth: 3
+  max_swarm_fanout: 8
+rate_limit: {requests: 120, window: 1m}
+speculative:
+  min_draft_chars: 8
+  speculative_hold_ttl: 90s
+object_storage:
+  endpoint: "https://objects.example.com"
+  bucket: "lamp"
+  region: "us-east-1"
+  access_key_env: LAMP_S3_ACCESS_KEY
+  secret_key_env: LAMP_S3_SECRET_KEY
+context_policy:
+  active_tool_threshold: 12
+  max_inline_tool_bytes: 8192
+  keep_full_tool_turns: 3
+  lease_ttl_turns: 6
+storage:
+  driver: postgres
+  refresh_ttl_on_hit: true
+media_dir: ""
+skills_dir: ""
+realtime_public_url: "wss://calls.example.com"
+principals:
+  - tenant_id: example
+    user_id: personal
+    token_env: LAMP_USER_TOKEN
+passwordless_bootstrap:
+  - tenant_id: example
+    user_id: personal
+    data_region: default
+    handle: personal
+    token_env: LAMP_PERSONAL_BOOTSTRAP_TOKEN
+# Keep organization_rbac consistent on Gateway, Runtime and Realtime. The
+# bootstrap principal creates its tenant's organization with POST /v1/orgs.
+# organization_rbac:
+#   enabled: true
+#   bootstrap:
+#     - {tenant_id: example, user_id: personal}
+# Configure OIDC on Gateway after the target organization exists. The issuer
+# and provider client must restrict sign-in to identities eligible for JIT
+# membership. Use a tenant-specific Entra issuer or a Workspace internal app.
+# GitHub accounts require an OIDC issuer that brokers GitHub sign-in.
+# oidc:
+#   providers:
+#     - id: workforce
+#       issuer: https://sso.example.com/realms/employees
+#       client_id: lamp-gateway
+#       client_secret_env: LAMP_WORKFORCE_OIDC_SECRET
+#       redirect_url: https://agents.example.com/v1/auth/oidc/workforce/callback
+#       scopes: [openid, email]
+#       default_org_id: example
+#       default_role: member
+# Configure connector metadata on Gateway and Runtime. Only Runtime needs the
+# connector client secret and LAMP_ENVELOPE_KEYS. Use the same HTTPS Gateway
+# origin for authorization starts and callbacks. Slack requires PKCE to
+# be enabled on the app. Notion requires explicitly configured PKCE relay URLs.
+# connectors:
+#   - provider: github
+#     client_id: your-connector-client-id
+#     client_secret_env: LAMP_GITHUB_CONNECTOR_SECRET
+#     redirect_url: https://agents.example.com/v1/connectors/github/callback
+#     scopes: [read:user]
+# Grant connector scopes by provider under the Agent version's tool_policy.
+# Trusted Runtime connector adapters can request only an authorized scope.
+#   connector_scopes: {github: [read:user]}
+# Configure channels on Gateway and provision their tenant_apps on Runtime.
+# Set the tenant app webhook_url to the Gateway's HTTPS
+# /v1/channels/replies/{app_id} endpoint, reachable by the scheduler. Use the
+# same webhook signing secret on Gateway and Runtime. The tenant app entry
+# must allow the configured agent_id.
+# tenant_apps:
+#   - id: personal-im
+#     name: Personal IM
+#     api_key_env: LAMP_PERSONAL_IM_APP_KEY
+#     webhook_url: https://agents.example.com/v1/channels/replies/personal-im
+#     webhook_signing_secret_env: LAMP_PERSONAL_IM_WEBHOOK_SIGNING_SECRET
+#     allowed_agent_ids: [dot-default]
+# channels:
+#   - id: telegram-personal
+#     provider: telegram
+#     app_id: personal-im
+#     agent_id: dot-default
+#     secret_env: LAMP_TELEGRAM_WEBHOOK_SECRET
+#     bot_token_env: LAMP_TELEGRAM_BOT_TOKEN
+#     bot_name: your_bot_username
+#     reply_signing_secret_env: LAMP_PERSONAL_IM_WEBHOOK_SIGNING_SECRET
+# Register /v1/channels/telegram/telegram-personal/webhook in Telegram.
+# Slack uses its signing secret, bot token and workspace ID. Discord uses its
+# Ed25519 public key and application ID and needs LAMP_ENVELOPE_KEYS on
+# Gateway to store short-lived follow-up credentials. Feishu/Lark uses a
+# verification token and accepts a configured event encryption key. Supply
+# a bot token or its provider application ID and application secret.
+# Browser workflows are opt-in. On a guestd-backed cluster, append the
+# following names to the selected primary or worker tool_names and set
+# computer_access: true for that profile. Keep the Agent grant equally narrow.
+# [run_skill_script, computer_browser_navigate, computer_browser_snapshot,
+#  computer_browser_screenshot, computer_browser_click, computer_browser_type,
+#  computer_browser_select, computer_browser_press, computer_browser_download,
+#  computer_browser_extract, computer_browser_scroll, computer_browser_hover]
+# Grant computer_desktop_snapshot and computer_desktop_action to a
+# PERSONAL_COMPUTER Agent when it needs desktop observation and input.
+# See ADR 0023 for the creator policy, skill mounts and egress restrictions.
+profiles:
+  primary:
+    max_recent_turns: 10
+    max_context_tokens: 8000
+    tool_names: [current_time, web_fetch, web_search, search_tools, read_artifact, load_skills, unload_skills, search_memory, get_task_status, spawn_subagent, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+  worker:
+    max_recent_turns: 50
+    max_context_tokens: 64000
+    tool_names: [current_time, web_fetch, web_search, search_tools, read_artifact, load_skills, unload_skills, search_memory, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup, computer_terminal, list_ports, expose_port, edge_read_file, edge_list_files]
+    code_mode_enabled: true
+providers:
+  degraded_model_role: dot.economy
+  smart_routing: {enabled: false}
+  endpoints:
+    # Native alternatives. Replace example model IDs with models enabled for your account.
+    # claude: {protocol: anthropic, base_url: "https://api.anthropic.com/v1", api_key_env: LAMP_ANTHROPIC_KEY, model: YOUR_CLAUDE_MODEL, timeout: 90s, max_concurrency: 8, cache_control: true}
+    # gemini: {protocol: gemini, base_url: "https://generativelanguage.googleapis.com/v1beta", api_key_env: LAMP_GEMINI_KEY, model: YOUR_GEMINI_MODEL, timeout: 90s, max_concurrency: 8}
+    # responses: {protocol: openai-responses, base_url: "https://api.openai.com/v1", api_key_env: LAMP_OPENAI_KEY, model: YOUR_OPENAI_MODEL, timeout: 90s, max_concurrency: 8}
+    # gemini-vector: {protocol: gemini-embeddings, base_url: "https://generativelanguage.googleapis.com/v1beta", api_key_env: LAMP_GEMINI_KEY, model: YOUR_GEMINI_EMBEDDING_MODEL, embedding_dimensions: 1536, timeout: 20s, max_concurrency: 4}
+    text:
+      protocol: openai-chat
+      base_url: https://inference.example.com/v1
+      api_key_env: LAMP_CHAT_KEY
+      model: enterprise-chat
+      timeout: 90s
+      connect_timeout: 5s
+      first_token_timeout: 15s
+      failure_threshold: 3
+      failure_window: 30s
+      circuit_cooldown: 30s
+      max_concurrency: 16
+    economy:
+      protocol: openai-chat
+      base_url: https://inference.example.com/v1
+      api_key_env: LAMP_CHAT_KEY
+      model: enterprise-chat-fast
+      timeout: 45s
+      max_concurrency: 16
+    call:
+      protocol: openai-realtime
+      base_url: wss://voice.example.com/v1/realtime
+      api_key_env: LAMP_VOICE_KEY
+      model: enterprise-realtime
+      timeout: 10m
+      max_concurrency: 8
+    embed:
+      protocol: openai-embeddings
+      base_url: https://embedding.example.com/v1
+      api_key_env: LAMP_EMBEDDINGS_KEY
+      model: enterprise-embed
+      # embedding_dimensions: 1536  # Enable when the model supports dimension selection.
+      timeout: 20s
+      max_concurrency: 4
+    image:
+      protocol: openai-images
+      base_url: https://media.example.com/v1
+      api_key_env: LAMP_MEDIA_KEY
+      model: enterprise-image
+      media_download_origins: ["https://assets.example.com"]
+      timeout: 120s
+      max_concurrency: 8
+    speech:
+      protocol: openai-speech
+      base_url: https://media.example.com/v1
+      api_key_env: LAMP_MEDIA_KEY
+      model: enterprise-speech
+      voice: alloy
+      timeout: 60s
+      max_concurrency: 8
+    video:
+      protocol: async-video
+      base_url: https://render.example.com/v1
+      api_key_env: LAMP_VIDEO_KEY
+      model: enterprise-video
+      # Enable only when the remote gateway durably deduplicates POST /videos by Idempotency-Key.
+      media_idempotent: true
+      media_download_origins: ["https://assets.example.com"]
+      timeout: 90s
+      max_concurrency: 8
+  routes:
+    dot.economy: [economy]
+    # dot.frontier: [claude]
+    # Add a separately configured equivalent endpoint after text for failover.
+    dot.chat: [text]
+    dot.compactor: [text]
+    memory.weaver: [text]
+    dot.realtime: [call]
+    subagent.worker: [text]
+    eval.judge: [text]
+    evolution.architect: [text]
+    security.verifier: [text]
+    memory.embedding: [embed]
+    media.image: [image]
+    media.audio: [speech]
+    media.video: [video]

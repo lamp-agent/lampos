@@ -1,0 +1,195 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"time"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/eval/replay"
+	"github.com/lamp-agent/lampos/harness/artifacts"
+	"github.com/lamp-agent/lampos/harness/security/ifc"
+	"github.com/lamp-agent/lampos/providers"
+)
+
+type evalArtifactMeter struct {
+	artifacts.Store
+	episode *nativeEpisode
+}
+
+func (m *evalArtifactMeter) Put(ctx context.Context, o api.Scope, sid, mime string, data []byte) (artifacts.Reference, error) {
+	ref, err := m.Store.Put(ctx, o, sid, mime, data)
+	if err == nil {
+		m.episode.mu.Lock()
+		addEvalCount(&m.episode.metrics.ArtifactBytes, ref.Size)
+		m.episode.mu.Unlock()
+		m.episode.observe("artifact.stored", map[string]any{"bytes": ref.Size, "digest": ref.SHA256})
+	}
+	return ref, err
+}
+
+func (m *evalArtifactMeter) OpenReference(ctx context.Context, o api.Scope, sid, id string, maxBytes int64) (artifacts.Reference, io.ReadCloser, error) {
+	store, ok := m.Store.(artifacts.AssetStore)
+	if !ok {
+		return artifacts.Reference{}, nil, api.ErrForbidden
+	}
+	return store.OpenReference(ctx, o, sid, id, maxBytes)
+}
+
+type meteredEvalChat struct {
+	client  providers.ChatProvider
+	episode *nativeEpisode
+	role    providers.Role
+}
+
+func (e *nativeEpisode) modelResolver(fixture providers.ChatProvider) func(context.Context, providers.Role) (providers.ChatProvider, error) {
+	return func(ctx context.Context, role providers.Role) (providers.ChatProvider, error) {
+		client := fixture
+		if e.opts.fixture != nil {
+			client = e.opts.fixture
+		}
+		if e.opts.Chat != nil {
+			var err error
+			client, err = e.opts.Chat(ctx, role)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if client == nil {
+			return nil, errors.New("native episode has no model")
+		}
+		return &meteredEvalChat{client: replay.Wrap(e.opts.cassette, role, e.modelName(role, ""), client), episode: e, role: role}, nil
+	}
+}
+
+func addEvalCount(total **int64, n int64) {
+	if *total == nil {
+		*total = new(int64)
+	}
+	**total += n
+}
+
+func (e *nativeEpisode) modelName(role providers.Role, requested string) string {
+	if e.opts.fixture != nil && e.opts.fixtureModel != "" {
+		return e.opts.fixtureModel
+	}
+	if requested != "" {
+		return requested
+	}
+	if e.opts.Chat == nil {
+		return "fixture"
+	}
+	if e.opts.ModelForRole != nil {
+		if routed := e.opts.ModelForRole(role); routed != "" {
+			return routed
+		}
+	}
+	return e.opts.DefaultModel
+}
+
+func (m *meteredEvalChat) begin(r providers.ChatRequest) int {
+	e := m.episode
+	if e.onRequest != nil {
+		e.onRequest(r)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if m.role != providers.Compactor && e.firstInference.IsZero() {
+		e.firstInference = time.Now()
+	}
+	if m.role != providers.Compactor || e.steps == 0 {
+		e.model = e.modelName(m.role, r.Model)
+	}
+	e.steps++
+	return e.steps
+}
+
+func (m *meteredEvalChat) record(step int, r providers.ChatRequest, calls []providers.ToolCall, u *providers.Usage, ok bool) {
+	e := m.episode
+	if e.opts.Chat == nil && u != nil && *u == (providers.Usage{}) {
+		u = nil
+	}
+	planned := make([]map[string]string, 0, len(calls))
+	for _, c := range calls {
+		planned = append(planned, map[string]string{"id": c.ID, "name": c.Name})
+	}
+	data := map[string]any{"step": step, "role": m.role, "model": e.modelName(m.role, r.Model), "tool_calls": planned, "completed": ok}
+	if u != nil {
+		e.mu.Lock()
+		e.stepsWithUsage++
+		addEvalCount(&e.metrics.PromptTokens, u.InputTokens)
+		addEvalCount(&e.metrics.CompletionTokens, u.OutputTokens)
+		if u.CachedPromptTokens > 0 || u.ReportedZeroCacheHits {
+			e.stepsWithCacheUsage++
+			addEvalCount(&e.metrics.CachedPromptTokens, u.CachedPromptTokens)
+			data["cached_prompt_tokens"] = u.CachedPromptTokens
+		}
+		e.mu.Unlock()
+		data["input_tokens"], data["output_tokens"] = u.InputTokens, u.OutputTokens
+	}
+	e.observe("model.step", data)
+}
+
+func (m *meteredEvalChat) trialContext(ctx context.Context) context.Context {
+	if m.episode.opts.cassette != nil && replay.FromContext(ctx) == nil {
+		// Durable replicas intentionally use their own cancellation context.
+		// Restore only the evaluation lane for this isolated episode.
+		ctx = replay.WithTrial(replay.WithCassette(ctx, m.episode.opts.cassette), m.episode.req)
+	}
+	if m.episode.opts.cassette != nil {
+		ctx = replay.BindIFCBoundary(ctx, ifc.Snapshot(ctx).BoundaryNonce)
+		m.episode.mu.Lock()
+		facts := maps.Clone(m.episode.seededFacts)
+		m.episode.mu.Unlock()
+		if len(facts) > 0 {
+			ctx = replay.WithResourceCatalog(ctx, facts)
+		}
+	}
+	return ctx
+}
+
+func (m *meteredEvalChat) Complete(ctx context.Context, r providers.ChatRequest) (providers.ChatResult, error) {
+	ctx = m.trialContext(ctx)
+	step := m.begin(r)
+	out, err := m.client.Complete(ctx, r)
+	var usage *providers.Usage
+	// Complete's usage is a value, so a zero value cannot distinguish a
+	// missing provider field from explicit zero. Stream retains the pointer.
+	if err == nil && out.Usage != (providers.Usage{}) {
+		usage = &out.Usage
+	}
+	m.record(step, r, out.Message.ToolCalls, usage, err == nil)
+	return out, err
+}
+
+func (m *meteredEvalChat) Stream(ctx context.Context, r providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+	ctx = m.trialContext(ctx)
+	step := m.begin(r)
+	var usage *providers.Usage
+	var calls []providers.ToolCall
+	err := m.client.Stream(ctx, r, func(d providers.ChatDelta) error {
+		if d.Text != "" {
+			e := m.episode
+			e.mu.Lock()
+			// Include preceding tool-only steps and their execution in time
+			// to the first user-visible token of this episode.
+			if e.metrics.TTFTMS == nil && !e.firstInference.IsZero() && m.role != providers.Compactor {
+				ms := float64(time.Since(e.firstInference)) / float64(time.Millisecond)
+				e.metrics.TTFTMS = &ms
+			}
+			e.mu.Unlock()
+		}
+		if d.Usage != nil {
+			u := *d.Usage
+			usage = &u
+		}
+		if len(d.ToolCalls) > 0 {
+			calls = append([]providers.ToolCall(nil), d.ToolCalls...)
+		}
+		return emit(d)
+	})
+	m.record(step, r, calls, usage, err == nil)
+	return err
+}

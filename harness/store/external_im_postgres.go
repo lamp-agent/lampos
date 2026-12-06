@@ -1,0 +1,180 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/pkg/telemetry"
+)
+
+// Committed receipts remain readable while the run owns its writer lease.
+// Bind lookup and current authorization to the same database snapshot.
+func (p *Postgres) LookupIngressReceipt(ctx context.Context, m ExternalMessage) (IngressReceipt, bool, error) {
+	if err := m.normalize(); err != nil {
+		return IngressReceipt{}, false, err
+	}
+	var rec IngressReceipt
+	var hash []byte
+	var topology string
+	err := p.db.QueryRowContext(ctx, `SELECT s.id,e.id,e.seq_no,COALESCE(q.run_id::text,''),q.delivery_mode,q.request_hash,s.topology
+		FROM external_message_receipts q JOIN session_events e USING(session_id,external_message_id)
+		JOIN sessions s ON s.id=q.session_id JOIN dots d ON d.id=s.dot_id JOIN users u ON u.id=d.user_id
+		JOIN tenant_apps app ON app.id=s.app_id JOIN user_agent_bindings b ON b.user_id=u.id AND b.agent_id=s.agent_id
+		JOIN agent_definitions a ON a.id=s.agent_id LEFT JOIN users creator ON creator.id=a.owner_user_id
+		WHERE q.session_id=$1 AND q.external_message_id=$2 AND u.tenant_id=$3 AND u.subject=$4
+		AND s.status='ACTIVE' AND s.external_session_key IS NOT NULL AND s.app_id=$5 AND s.agent_id=$6
+		AND app.status='ACTIVE' AND app.allowed_agent_ids ? s.agent_id AND b.enabled AND a.status='ACTIVE'
+		AND ((a.visibility='SYSTEM' AND a.owner_user_id IS NULL) OR a.owner_user_id=u.id OR (a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id))`,
+		m.SessionID, m.ExternalMessageID, tenantDigest(m.Owner.TenantID), m.Owner.UserID, m.AppID, m.AgentID).
+		Scan(&rec.SessionID, &rec.EventID, &rec.Seq, &rec.RunID, &rec.DeliveryMode, &hash, &topology)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IngressReceipt{}, false, nil
+	}
+	if err != nil {
+		return IngressReceipt{}, false, pgError(err)
+	}
+	expected := m.digest()
+	if !bytes.Equal(hash, expected[:]) || m.Topology != "" && m.Topology != topology {
+		return IngressReceipt{}, false, api.ErrConflict
+	}
+	rec.Duplicate = true
+	return rec, true, nil
+}
+
+// Ingress serializes one room and commits the canonical message, optional
+// queued run and retry receipt together. An ambiguous commit can be retried
+// from any replica using the business message ID.
+func (p *Postgres) Ingress(ctx context.Context, m ExternalMessage) (IngressReceipt, error) {
+	if err := m.normalize(); err != nil {
+		return IngressReceipt{}, err
+	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return IngressReceipt{}, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT status='ACTIVE' AND allowed_agent_ids ? $2 FROM tenant_apps WHERE id=$1 FOR SHARE`, m.AppID, m.AgentID).Scan(&allowed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return IngressReceipt{}, pgError(err)
+	}
+	if !allowed {
+		return IngressReceipt{}, api.ErrForbidden
+	}
+	if m.UpsertSession {
+		// Check the established owner's agent binding. A shared lock fences
+		// revocation/publication without serializing distinct active rooms.
+		var dotID string
+		err = tx.QueryRowContext(ctx, pgOwnedDot, tenantDigest(m.Owner.TenantID), m.Owner.UserID).Scan(&dotID)
+		if errors.Is(err, sql.ErrNoRows) {
+			d, _, e := EnsurePostgresDotTx(ctx, tx, m.Owner)
+			if e != nil {
+				return IngressReceipt{}, e
+			}
+			dotID = d.ID
+		} else if err != nil {
+			return IngressReceipt{}, pgError(err)
+		}
+		topology := m.Topology
+		if topology == "" {
+			topology = "DIRECT"
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,dot_id,kind,agent_id,app_id,external_session_key,topology)
+			VALUES($1,$2,'TASK_SUBSESSION',$3,$4,$5,$6) ON CONFLICT(app_id,agent_id,external_session_key) DO NOTHING`, m.SessionID, dotID, m.AgentID, m.AppID, m.ExternalSessionKey, topology)
+		if err != nil {
+			return IngressReceipt{}, pgError(err)
+		}
+	}
+	s, err := pgSession(ctx, tx, m.Owner, m.SessionID, " FOR UPDATE")
+	if err != nil {
+		return IngressReceipt{}, err
+	}
+	if s.AppID != m.AppID || s.AgentID != m.AgentID || s.ExternalSessionKey == "" {
+		return IngressReceipt{}, ErrNotFound
+	}
+	if m.Topology != "" && m.Topology != s.Topology {
+		return IngressReceipt{}, api.ErrConflict
+	}
+	var version int
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(pin.version,a.latest_version) FROM user_agent_bindings b JOIN agent_definitions a ON a.id=b.agent_id
+		JOIN dots d ON d.user_id=b.user_id JOIN sessions s ON s.dot_id=d.id AND s.agent_id=a.id AND s.id=$3`+sessionPinJoin+`		JOIN users u ON u.id=b.user_id LEFT JOIN users creator ON creator.id=a.owner_user_id
+		WHERE b.agent_id=$1 AND d.id=$2 AND b.enabled AND a.status='ACTIVE'
+		AND ((a.visibility='SYSTEM' AND a.owner_user_id IS NULL) OR a.owner_user_id=u.id OR (a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id))
+		FOR SHARE OF b,a`, m.AgentID, s.DotID, s.ID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IngressReceipt{}, api.ErrUnauthorizedForAgent
+	}
+	if err != nil {
+		return IngressReceipt{}, pgError(err)
+	}
+	hash := m.digest()
+	var got []byte
+	rec := IngressReceipt{SessionID: s.ID}
+	err = tx.QueryRowContext(ctx, `SELECT q.request_hash,e.id,e.seq_no,COALESCE(q.run_id::text,''),q.delivery_mode
+		FROM external_message_receipts q JOIN session_events e USING(session_id,external_message_id)
+		WHERE q.session_id=$1 AND q.external_message_id=$2`, s.ID, m.ExternalMessageID).Scan(&got, &rec.EventID, &rec.Seq, &rec.RunID, &rec.DeliveryMode)
+	if err == nil {
+		if !bytes.Equal(got, hash[:]) {
+			return IngressReceipt{}, api.ErrConflict
+		}
+		rec.Duplicate = true
+		return rec, pgError(tx.Commit())
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return IngressReceipt{}, pgError(err)
+	}
+	if m.ExpectedVersion != 0 && m.ExpectedVersion != version || m.EffectiveVersion != 0 && m.EffectiveVersion != version {
+		return IngressReceipt{}, api.ErrConflict
+	}
+	parentHop := -1
+	if m.Participant.ActorType == "AGENT" && m.Participant.ReplyToExternalMessageID != "" {
+		reply := m.Participant.ReplyToExternalMessageID
+		if id := platformParentID(reply); id != "" {
+			// The platform event UUID is unique across agents. Only its hop
+			// count can be inherited within this owner's logical business room.
+			err = tx.QueryRowContext(ctx, `SELECT e.bot_hop_count FROM session_events e JOIN sessions room ON room.id=e.session_id
+				WHERE e.id=$1 AND e.external_message_id=$2 AND e.role='assistant'
+				AND room.dot_id=$3 AND room.app_id=$4 AND room.external_session_key=$5`, id, reply, s.DotID, s.AppID, s.ExternalSessionKey).Scan(&parentHop)
+		} else {
+			err = tx.QueryRowContext(ctx, "SELECT bot_hop_count FROM session_events WHERE session_id=$1 AND external_message_id=$2", s.ID, reply).Scan(&parentHop)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return IngressReceipt{}, pgError(err)
+		}
+	}
+	e, mode := m.makeEvent(s, parentHop)
+	e, err = pgAppendInTx(ctx, tx, s, e, s.LastSeq)
+	if err != nil {
+		return IngressReceipt{}, err
+	}
+	rec.EventID, rec.Seq, rec.DeliveryMode, rec.event = e.ID, e.Seq, mode, e
+	if mode == TriggerRun {
+		r, err := m.makeRun(s, e)
+		if err != nil {
+			return IngressReceipt{}, err
+		}
+		parent, state := telemetry.Serialize(ctx)
+		_, err = tx.ExecContext(ctx, `INSERT INTO agent_runs(id,user_id,tenant_subject,dot_id,session_id,mode,input,run_overrides,trigger_external_message_id,origin_event_seq,trace_parent,trace_state,bot_hop_count,agent_version)
+			SELECT $1,user_id,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13 FROM dots WHERE id=$3`, r.ID, []byte(r.Owner.TenantID), s.DotID, s.ID, r.Mode, string(r.Input), string(r.Overrides), e.ExternalMessageID, e.Seq, parent, state, e.BotHopCount, s.AgentVersion)
+		if err != nil {
+			return IngressReceipt{}, pgError(err)
+		}
+		if err = pgRunEvent(ctx, tx, r, runStatusEvent(r)); err != nil {
+			return IngressReceipt{}, err
+		}
+		if err = pgAdmitTurn(ctx, tx, r, explicitQueue(ctx)); err != nil {
+			return IngressReceipt{}, err
+		}
+		rec.RunID = r.ID
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO external_message_receipts(session_id,external_message_id,request_hash,delivery_mode,run_id) VALUES($1,$2,$3,$4,$5)", s.ID, m.ExternalMessageID, hash[:], mode, nilID(rec.RunID))
+	if err != nil {
+		return IngressReceipt{}, pgError(err)
+	}
+	return rec, pgError(tx.Commit())
+}
+
+var _ ExternalIngress = (*Postgres)(nil)

@@ -1,0 +1,196 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/harness/engine"
+	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/providers"
+	"github.com/lamp-agent/lampos/realtime"
+)
+
+type testLiveKitWire struct {
+	in   chan realtime.LiveKitPacket
+	out  chan outboundCallFrame
+	pcm  chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func (p *testLiveKitWire) Receive(ctx context.Context) (realtime.LiveKitPacket, error) {
+	select {
+	case <-ctx.Done():
+		return realtime.LiveKitPacket{}, ctx.Err()
+	case <-p.done:
+		return realtime.LiveKitPacket{}, io.EOF
+	case packet := <-p.in:
+		return packet, nil
+	}
+}
+
+func (p *testLiveKitWire) PublishData(ctx context.Context, raw []byte) error {
+	var f outboundCallFrame
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return err
+	}
+	select {
+	case p.out <- f:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *testLiveKitWire) PublishAudio(ctx context.Context, pcm []byte, _ time.Time) error {
+	select {
+	case p.pcm <- bytes.Clone(pcm):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *testLiveKitWire) Close() error {
+	p.once.Do(func() { close(p.done) })
+	return nil
+}
+
+func (p *testLiveKitWire) next(t *testing.T, ctx context.Context, kind providers.MediaKind) outboundCallFrame {
+	t.Helper()
+	for {
+		select {
+		case f := <-p.out:
+			if f.Type == kind {
+				return f
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", kind, ctx.Err())
+		}
+	}
+}
+
+func newLiveKitFixture(t *testing.T, signer *liveKitSigner) (*service, *testLiveKitWire, *callTaskWire, api.Scope) {
+	t.Helper()
+	owner := api.Scope{TenantID: "private-tenant", UserID: "private-user"}
+	transport := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 32), out: make(chan outboundCallFrame, 32), pcm: make(chan []byte, 32), done: make(chan struct{})}
+	model := newCallTaskWire()
+	repo := store.NewMemory()
+	kernel, err := engine.NewProfileFixture(engine.Config{Store: repo, Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+		return providers.Loopback{}, nil
+	}, Realtime: func(context.Context, providers.Role) (providers.RealtimeProvider, error) { return model, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := &access{keys: []credentials{{owner, sha256.Sum256([]byte("person"))}, {api.Scope{TenantID: "other", UserID: owner.UserID}, sha256.Sum256([]byte("other"))}}, signingKey: []byte(strings.Repeat("k", 32))}
+	s := &service{roles: Roles{Gateway: true, Harness: true, Realtime: true}, repo: repo, kernel: kernel, access: key, roomSigner: signer}
+	s.liveKitCalls = newLiveKitCalls(t.Context(), func(_ context.Context, url, token, user string) (realtime.LiveKitMediaTransport, error) {
+		if url != signer.url || token == "" || len(user) != 43 {
+			return nil, api.ErrInvalid
+		}
+		return transport, nil
+	})
+	t.Cleanup(s.close)
+	return s, transport, model, owner
+}
+
+func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
+	for _, syncContext := range []bool{true, false} {
+		name, request := "synced", `{"mode":"VIDEO_CALL","transport":"auto","sync_call_context":true}`
+		if !syncContext {
+			name, request = "private", `{"mode":"VIDEO_CALL","transport":"livekit","sync_call_context":false}`
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			s, wire, model, owner := newLiveKitFixture(t, &liveKitSigner{"wss://sfu.example.test", "unit-api-key", []byte(strings.Repeat("k", 32))})
+			handler := s.handler(func() bool { return true })
+			const endpoint = "/v1/realtime/calls"
+			res := requestAPI(t, handler, "POST", endpoint, "person", request, "", 201)
+			var access callAccess
+			if json.Unmarshal(res.Body.Bytes(), &access) != nil || access.LiveKit == nil || access.Transport != "livekit" || access.LiveKit.AgentIdentity == "" {
+				t.Fatal("invalid LiveKit access")
+			}
+			_, primary, err := s.control().EnsureDot(ctx, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			room := realtime.Room{ID: access.CallID, Owner: owner, PrimarySessionID: primary.ID, Mode: providers.Video}
+			if err := s.callRooms.JoinLiveKit(ctx, room); err == nil {
+				t.Fatal("second room join succeeded")
+			}
+			requestAPI(t, handler, "DELETE", endpoint+"/"+access.CallID, "other", "", "", 404)
+			wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.ready"}`)}
+			wire.next(t, ctx, "call.ready")
+			pcm := bytes.Repeat([]byte{30, 0}, liveKitPCMFrame/2)
+			wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.AudioChunk, Data: pcm}}
+			if e := waitCallEvent(t, ctx, model, providers.AudioChunk); !bytes.Equal(e.Data, pcm) {
+				t.Fatal("input audio changed")
+			}
+			var jpg bytes.Buffer
+			if err := jpeg.Encode(&jpg, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+				t.Fatal(err)
+			}
+			wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.ScreenFrame, Data: jpg.Bytes(), Format: providers.MediaFormat{MIME: "image/jpeg"}}}
+			// The shared media buffer forwards its selected screen frame before a commit.
+			wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"audio.commit"}`)}
+			waitCallEvent(t, ctx, model, providers.ScreenFrame)
+			waitCallEvent(t, ctx, model, providers.CommitAudio)
+			model.in <- providers.RealtimeEvent{Kind: providers.TranscriptFinal, Role: api.User, TurnID: "user", Text: "What do you see?"}
+			wire.next(t, ctx, providers.TranscriptFinal)
+			model.in <- providers.RealtimeEvent{Kind: providers.TranscriptDelta, Role: api.Assistant, TurnID: "agent", Text: "abcdefghij"}
+			wire.next(t, ctx, providers.TranscriptDelta)
+			model.in <- providers.RealtimeEvent{Kind: providers.AudioChunk, Role: api.Assistant, TurnID: "agent", Data: pcm}
+			f := wire.next(t, ctx, providers.AudioChunk)
+			if f.OffsetMS != 20 || len(f.Data) != 0 {
+				t.Fatal("invalid audio timeline marker", f)
+			}
+			select {
+			case raw := <-wire.pcm:
+				if !bytes.Equal(raw, pcm) {
+					t.Fatal("output audio changed")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.barge_in","turn_id":"agent","played_audio_ms":6}`)}
+			if e := waitCallEvent(t, ctx, model, providers.Interrupt); e.Offset != 6*time.Millisecond || e.Text != "abc [interrupted]" {
+				t.Fatal(e)
+			}
+			wire.next(t, ctx, providers.AudioClear)
+			if f := wire.next(t, ctx, providers.TranscriptFinal); f.Text != "abc [interrupted]" {
+				t.Fatal(f)
+			}
+			requestAPI(t, handler, "DELETE", endpoint+"/"+access.CallID, "person", "", "", 204)
+			select {
+			case <-wire.done:
+			case <-ctx.Done():
+				t.Fatal("room remained active after owner hangup")
+			}
+			s.liveKitCalls.close()
+			window, err := s.repo.Recall(ctx, owner, primary.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var turns []string
+			for _, e := range window.Events {
+				if e.Call != nil {
+					turns = append(turns, e.Text)
+				}
+			}
+			if syncContext && strings.Join(turns, "|") != "What do you see?|abc [interrupted]" || !syncContext && len(turns) != 0 {
+				t.Fatal(turns)
+			}
+		})
+	}
+}

@@ -1,0 +1,17 @@
+telemetry:
+  exporter: none
+  content_capture_mode: NONE
+scheduler:
+  # Bind this port on the private service network.
+  listen: "0.0.0.0:8093"
+  poll_interval: 1s
+  batch_size: 32
+  memory_weave_idle_after: 10m
+  # Enable periodic maintenance of memories for idle sessions.
+  # memory_consolidation_interval: 24h
+  outbox_max_attempts: 8
+  # Poll the Runtime on the same PostgreSQL primary using Scheduler's workload identity.
+  media_runtime_url: "http://lamp-runtime:8081"
+  # Optional HMAC key for an authorized app and its listed Agents.
+  # stream_signing_keys:
+  #   - {ref: change-feed, app_id: shop, agent_ids: [dot-default], key_env: SHOP_FEED_KEY}

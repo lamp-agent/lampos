@@ -1,0 +1,20 @@
+apiVersion: v2
+name: lampos
+description: Enterprise cloud-native Personal Agent OS (Gateway, Durable Runtime, Realtime WebRTC, Scheduler, Bounded RSI Evolution, BFF, and Web Workbench)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - ai-agent
+  - personal-agent
+  - durable-execution
+  - webrtc
+  - mcp
+  - a2a
+  - rsi
+home: https://github.com/lamp-agent/lampos
+sources:
+  - https://github.com/lamp-agent/lampos
+maintainers:
+  - name: LampOS Maintainers
+    url: https://github.com/lamp-agent/lampos

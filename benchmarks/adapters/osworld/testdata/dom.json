@@ -1,0 +1,13 @@
+{
+  "id": "osworld-fill-field",
+  "instruction": "Type \"Saturn\" into field \"#planet\".",
+  "config":[
+    {"type":"upload_file","parameters":{"files":[{"local_path":"assets/form.html","path":"/home/user/form.html"}]}},
+    {"type":"open","parameters":{"path":"/home/user/form.html"}}
+  ],
+  "evaluator":{
+    "func":"exact_match",
+    "result":{"type":"dom_text","selector":"#planet"},
+    "expected":{"type":"rule","rules":{"expected":"Saturn"}}
+  }
+}

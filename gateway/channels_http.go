@@ -1,0 +1,343 @@
+package gateway
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lamp-agent/lampos/api"
+	wire "github.com/lamp-agent/lampos/api/outbox"
+	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/gateway/channels"
+	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/pkg/crypto/envelope"
+	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
+)
+
+type channelBinding struct {
+	config  channels.Config
+	adapter channels.Adapter
+}
+
+type channelService struct {
+	bindings map[string]channelBinding
+	signing  map[string][]byte
+	state    channelState
+	client   *http.Client
+	now      func() time.Time
+}
+
+func (s *service) initChannels(getenv func(string) string) error {
+	if !s.roles.Gateway || len(s.config.Channels) == 0 {
+		return nil
+	}
+	adapters, err := channels.NewRegistry(s.config.Channels, getenv)
+	if err != nil {
+		return err
+	}
+	c := &channelService{
+		bindings: make(map[string]channelBinding, len(adapters)), signing: map[string][]byte{},
+		state: channelState{redis: s.cache}, now: time.Now,
+		client: &http.Client{Timeout: 4 * time.Second},
+	}
+	if s.config.Storage.Driver == "postgres" && s.cache == nil {
+		return errors.New("channels require Valkey for split delivery receipts")
+	}
+	apps := make(map[string]TenantAppConfig, len(s.config.TenantApps))
+	signingApps := make(map[[32]byte]string)
+	for _, app := range s.config.TenantApps {
+		apps[app.ID] = app
+	}
+	for _, binding := range s.config.Channels {
+		app, found := apps[binding.AppID]
+		secretEnv := binding.ReplySigningSecretEnv
+		if found {
+			if app.WebhookURL == "" || !slices.Contains(app.Allowed, binding.AgentID) || secretEnv != "" && secretEnv != app.SigningEnv {
+				return errors.New("channel requires an allowed Agent and a signed tenant application webhook")
+			}
+			secretEnv = app.SigningEnv
+		}
+		secret := []byte(getenv(secretEnv))
+		if secretEnv == "" || len(secret) < 32 || len(secret) > 1024 || string(secret) == getenv(binding.SecretEnv) || string(secret) == getenv(binding.BotTokenEnv) {
+			return errors.New("channel requires a distinct tenant application reply signing secret")
+		}
+		if previous := c.signing[binding.AppID]; previous != nil && !hmac.Equal(previous, secret) {
+			return errors.New("channel reply signing secrets differ for the same application")
+		}
+		digest := sha256.Sum256(secret)
+		if previous := signingApps[digest]; previous != "" && previous != binding.AppID {
+			return errors.New("channel applications share a reply signing secret")
+		}
+		signingApps[digest] = binding.AppID
+		c.signing[binding.AppID] = secret
+		c.bindings[binding.ID] = channelBinding{config: binding, adapter: adapters[binding.ID]}
+		if binding.Provider == "discord" && s.cache != nil && c.state.keys == nil {
+			c.state.keys, err = envelope.FromEnvironment()
+			if err != nil {
+				return errors.New("discord channel requires LAMP_ENVELOPE_KEYS for shared follow-up credentials")
+			}
+		}
+	}
+	s.channels = c
+	return nil
+}
+
+func (s *service) mountChannels(mux *http.ServeMux) {
+	if s.channels == nil {
+		return
+	}
+	for _, provider := range []string{"telegram", "slack", "discord", "feishu"} {
+		mux.HandleFunc("POST /v1/channels/"+provider+"/{channel_id}/"+channels.ValidPath(provider), func(w http.ResponseWriter, r *http.Request) {
+			s.ingestChannel(w, r, provider)
+		})
+	}
+	mux.HandleFunc("POST /v1/channels/replies/{app_id}", s.deliverChannelReply)
+}
+
+func channelDigest(values ...string) string {
+	return sha256Hex(envelope.Context(values...))
+}
+
+func sha256Hex(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
+func (b channelBinding) owner(room string) api.Scope {
+	return api.Scope{TenantID: "app." + b.config.AppID, UserID: "im-" + channelDigest(b.config.Provider, b.config.ID, room)}
+}
+
+func (s *service) ingestChannel(w http.ResponseWriter, r *http.Request, provider string) {
+	c := s.channels
+	binding, found := c.bindings[r.PathValue("channel_id")]
+	if !found || binding.config.Provider != provider {
+		http.NotFound(w, r)
+		return
+	}
+	const bodyLimit = 256 << 10
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
+	if err != nil {
+		rejectJSONBody(w, err)
+		return
+	}
+	incoming, err := binding.adapter.Decode(r.Header, body, c.now())
+	if errors.Is(err, channels.ErrUnauthorized) {
+		callProblem(w, http.StatusUnauthorized, "invalid_channel_signature")
+		return
+	}
+	if err != nil {
+		callProblem(w, http.StatusBadRequest, "invalid_channel_message")
+		return
+	}
+	if m := incoming.Message; m != nil {
+		if provider == "discord" || provider == "slack" {
+			// Both providers require acknowledgement within three seconds.
+			ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+		if !s.submitChannelMessage(w, r, binding, *m) {
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case incoming.Response != nil:
+		writeJSON(w, http.StatusOK, incoming.Response)
+	case incoming.PlainText != "":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, incoming.PlainText)
+	default:
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (s *service) submitChannelMessage(w http.ResponseWriter, r *http.Request, b channelBinding, m channels.Message) bool {
+	if !api.ValidExternalID(m.ID) || !api.ValidExternalID(m.Room) || m.Target.Room != m.Room ||
+		m.Thread != "" && !api.ValidExternalID(m.Thread) || m.Target.Thread != "" && !api.ValidExternalID(m.Target.Thread) {
+		fail(w, api.ErrInvalid)
+		return false
+	}
+	owner := b.owner(m.Room)
+	if !s.admit(w, r, owner) {
+		return false
+	}
+	policy, err := s.lookupApp(r.Context(), appLookup{ID: b.config.AppID})
+	if err != nil {
+		workbenchError(w, err)
+		return false
+	}
+	if !slices.Contains(policy.Allowed, b.config.AgentID) {
+		fail(w, api.ErrForbidden)
+		return false
+	}
+	actor := api.Participant{ActorType: "HUMAN", ActorID: m.ActorID, DisplayName: m.DisplayName}
+	if actor.Validate() != nil {
+		actor.DisplayName = actor.ActorID
+		if actor.Validate() != nil {
+			fail(w, api.ErrInvalid)
+			return false
+		}
+	}
+	mode, topology := store.IngestOnly, "GROUP"
+	if m.Trigger {
+		mode = store.TriggerRun
+	}
+	if m.Direct {
+		topology = "DIRECT"
+	}
+	key := "im." + b.config.ID + "." + owner.UserID + "." + channelDigest(m.Thread)
+	messageID := "im-" + channelDigest(m.ID)
+	ctx := r.Context()
+	if m.Trigger {
+		now := s.channels.now()
+		ttl := channelReplyTTL
+		if m.Target.Credential != "" {
+			seconds, _ := strconv.ParseInt(r.Header.Get("X-Signature-Timestamp"), 10, 64)
+			ttl = min(14*time.Minute, time.Unix(seconds, 0).Add(14*time.Minute).Sub(now))
+		}
+		if err := s.channels.state.recordTarget(ctx, owner, key, messageID, m.Target, now, ttl); err != nil {
+			callProblem(w, http.StatusServiceUnavailable, "channel_delivery_unavailable")
+			return false
+		}
+	}
+	principal := appPrincipal{Policy: policy, Owner: owner, Actor: actor.ActorID, ActorType: actor.ActorType, AgentID: b.config.AgentID}
+	ctx = context.WithValue(ctx, appContextKey{}, principal)
+	res, err := s.workbench(ctx, workbenchRequest{
+		Action: "interactive.submit", Owner: owner, AgentID: b.config.AgentID, OperationID: messageID, Input: turnInput{Text: m.Text},
+		External: &store.ExternalMessage{
+			AppID: b.config.AppID, AgentID: b.config.AgentID, Owner: owner, ExternalSessionKey: key, ExternalMessageID: messageID,
+			Participant: actor, Topology: topology, DeliveryMode: mode, UpsertSession: true,
+		},
+	})
+	if err != nil {
+		workbenchError(w, err)
+		return false
+	}
+	if res.Receipt == nil {
+		callProblem(w, http.StatusBadGateway, "runtime_unavailable")
+		return false
+	}
+	return true
+}
+
+func verifyChannelReply(key, body []byte, raw string) bool {
+	tag, ok := strings.CutPrefix(raw, "sha256=")
+	if !ok || len(key) == 0 || len(tag) != sha256.Size*2 {
+		return false
+	}
+	provided, err := hex.DecodeString(tag)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(body)
+	return hmac.Equal(provided, mac.Sum(nil))
+}
+
+func validDigestID(value string) bool {
+	_, err := hex.DecodeString(value)
+	return len(value) == sha256.Size*2 && err == nil
+}
+
+func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
+	c := s.channels
+	app := r.PathValue("app_id")
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if err != nil {
+		rejectJSONBody(w, err)
+		return
+	}
+	if len(r.Header.Values("X-Lamp-Signature-256")) != 1 || !verifyChannelReply(c.signing[app], body, r.Header.Get("X-Lamp-Signature-256")) {
+		callProblem(w, http.StatusUnauthorized, "invalid_reply_signature")
+		return
+	}
+	var event wire.Event
+	if err := json.Unmarshal(body, &event); err != nil || event.AppID != app || !validCallID(event.ID) ||
+		len(r.Header.Values("X-Lamp-Event-ID")) != 1 || event.ID != r.Header.Get("X-Lamp-Event-ID") {
+		callProblem(w, http.StatusBadRequest, "invalid_channel_reply")
+		return
+	}
+	parts := strings.Split(event.ExternalSessionKey, ".")
+	if len(parts) != 4 || parts[0] != "im" || event.Type != "run.completed" || event.TriggerExternalMessageID == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	b, ok := c.bindings[parts[1]]
+	ownerDigest, ownerOK := strings.CutPrefix(parts[2], "im-")
+	messageDigest, messageOK := strings.CutPrefix(event.TriggerExternalMessageID, "im-")
+	if !ok || b.config.AppID != app || b.config.AgentID != event.AgentID || !ownerOK || !validDigestID(ownerDigest) ||
+		!validDigestID(parts[3]) || !messageOK || !validDigestID(messageDigest) ||
+		event.SessionID != store.ExternalSessionID(app, b.config.AgentID, event.ExternalSessionKey) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		callProblem(w, http.StatusBadRequest, "invalid_channel_reply")
+		return
+	}
+	if strings.TrimSpace(payload.Text) == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	owner := api.Scope{TenantID: "app." + app, UserID: parts[2]}
+	if _, err := traffic.ForRequest(r.Context(), owner.TenantID, owner.UserID); err != nil {
+		fail(w, err)
+		return
+	}
+	if !s.allowActiveOwner(w, r, owner) {
+		return
+	}
+	if err := defcon.CheckWrite(); err != nil {
+		fail(w, err)
+		return
+	}
+	policy, err := s.lookupApp(r.Context(), appLookup{ID: app})
+	if err != nil {
+		workbenchError(w, err)
+		return
+	}
+	if !slices.Contains(policy.Allowed, b.config.AgentID) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	target, present, err := c.state.target(ctx, owner, event.ExternalSessionKey, event.TriggerExternalMessageID, c.now(), b.config.Provider == "discord")
+	if err != nil {
+		callProblem(w, http.StatusServiceUnavailable, "channel_delivery_unavailable")
+		return
+	}
+	if !present || b.owner(target.Room) != owner {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := c.state.deliver(ctx, owner, event.ID, c.now, func() error {
+		if err := defcon.CheckWrite(); err != nil {
+			return err
+		}
+		parts := channels.WithReplyParts(ctx, func(part int, send func() error) error {
+			if err := defcon.CheckWrite(); err != nil {
+				return err
+			}
+			return c.state.deliverPart(ctx, owner, event.ID, part, c.now, send)
+		})
+		return b.adapter.Reply(parts, c.client, target, event.ID, payload.Text)
+	}); err != nil {
+		callProblem(w, http.StatusBadGateway, "channel_delivery_unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

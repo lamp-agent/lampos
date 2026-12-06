@@ -1,0 +1,192 @@
+{{- $root := . -}}
+{{- $full := include "lampos.fullname" . -}}
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-{{ $name }}
+  labels:
+    {{- include "lampos.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  replicas: {{ $svc.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "lampos.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      serviceAccountName: {{ include "lampos.serviceAccountName" $root }}
+      terminationGracePeriodSeconds: {{ $root.Values.config.terminationGracePeriodSeconds | default 45 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: {{ $name }}
+          image: "{{ $root.Values.global.imageRegistry }}/{{ $svc.image }}:{{ $root.Values.global.imageTag }}"
+          imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          {{- if ne $name "web" }}
+          args:
+            - "--config"
+            - {{ $root.Values.config.configPath | quote }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          env:
+            - name: LAMP_RELEASE
+              value: {{ $root.Values.global.release | quote }}
+            {{- if eq $name "web" }}
+            - name: LAMP_APP_URL
+              value: "http://{{ $full }}-app:{{ $root.Values.services.app.port }}"
+            {{- else }}
+            - name: LAMP_LISTEN
+              value: "0.0.0.0:{{ $svc.port }}"
+            - name: LAMP_DRAIN_WINDOW
+              value: {{ $root.Values.config.drainWindow | quote }}
+            {{- if $svc.gomemlimitMiB }}
+            - name: LAMP_GOMEMLIMIT_MB
+              value: {{ $svc.gomemlimitMiB | quote }}
+            {{- end }}
+            - name: LAMP_RUNTIME_URL
+              value: "http://{{ $full }}-runtime:{{ $root.Values.services.runtime.port }}"
+            - name: LAMP_GATEWAY_URL
+              value: "http://{{ $full }}-gateway:{{ $root.Values.services.gateway.port }}"
+            - name: LAMP_REALTIME_URL
+              value: "http://{{ $full }}-realtime:{{ $root.Values.services.realtime.port }}"
+            - name: LAMP_SCHEDULER_URL
+              value: "http://{{ $full }}-scheduler:{{ $root.Values.services.scheduler.port }}"
+            - name: LAMP_EVOLUTION_URL
+              value: "http://{{ $full }}-evolved:{{ $root.Values.services.evolved.port }}"
+            {{- if eq $name "gateway" }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: LAMP_EDGE_GATEWAY_ID
+              value: "$(POD_NAME)"
+            - name: LAMP_EDGE_ADVERTISE_URL
+              value: "https://$(POD_IP):{{ $svc.port }}"
+            {{- end }}
+            {{- end }}
+          {{- if and (ne $name "web") $root.Values.secrets.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ $root.Values.secrets.existingSecret }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ if eq $name "web" }}/{{ else }}/healthz{{ end }}
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: {{ if eq $name "web" }}/{{ else }}/readyz{{ end }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          {{- if ne $name "web" }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/lampos
+              readOnly: true
+            - name: jwks
+              mountPath: /etc/lampos/jwks
+              readOnly: true
+            - name: signing-keys
+              mountPath: /etc/lampos/keys
+              readOnly: true
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+      {{- if ne $name "web" }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $root.Values.config.existingConfigMap }}
+        - name: jwks
+          configMap:
+            name: {{ $root.Values.secrets.jwksConfigMap }}
+        - name: signing-keys
+          secret:
+            secretName: {{ $root.Values.secrets.signingKeysSecret }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-{{ $name }}
+  labels:
+    {{- include "lampos.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/component: {{ $name }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      protocol: TCP
+{{- if and $svc.hpa $svc.hpa.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $full }}-{{ $name }}
+  labels:
+    {{- include "lampos.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $full }}-{{ $name }}
+  minReplicas: {{ $svc.hpa.minReplicas | default 2 }}
+  maxReplicas: {{ $svc.hpa.maxReplicas | default 10 }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $svc.hpa.targetCPUUtilizationPercentage | default 70 }}
+{{- end }}
+{{- if and $svc.pdb $svc.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $full }}-{{ $name }}
+  labels:
+    {{- include "lampos.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  minAvailable: {{ $svc.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+{{- end }}
+{{- end }}
+{{- end }}

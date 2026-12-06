@@ -1,0 +1,38 @@
+BEGIN;
+DROP TRIGGER evolution_completed_rewind ON session_timeline_operations;
+DROP FUNCTION lamp_observe_evolution_rewind();
+DROP TRIGGER evolution_rewind_source ON session_timeline_operations;
+DROP FUNCTION lamp_link_evolution_rewind();
+ALTER TABLE session_timeline_operations DROP COLUMN evolution_affected_run_id;
+DROP TRIGGER evolution_explicit_feedback ON run_stream_events;
+DROP FUNCTION lamp_observe_feedback();
+DROP INDEX evolution_friction_journal;
+DROP INDEX evolution_feedback_once;
+DROP TRIGGER evolution_finished_turn ON agent_runs;
+DROP FUNCTION lamp_observe_finished_turn();
+DROP FUNCTION lamp_observe_evolution_run(uuid,text);
+DROP TABLE evolution_observation_inbox;
+DROP INDEX evolution_outcomes_recent;
+
+DROP FUNCTION lamp_enqueue_evolution_cycle(text,uuid,text,text,boolean);
+DROP TRIGGER supersede_evolution_campaigns ON agent_definitions;
+DROP FUNCTION lamp_supersede_evolution_campaigns();
+DROP TABLE evolution_run_outcomes,friction_signals,evolution_candidates,evolution_campaigns;
+DROP TRIGGER pin_existing_evolution_sessions ON agent_definitions;
+DROP FUNCTION lamp_pin_existing_evolution_sessions();
+DROP TRIGGER pin_evolution_session ON sessions;
+DROP FUNCTION lamp_pin_evolution_session();
+DROP TRIGGER protect_agent_blueprint ON agent_versions;
+DROP FUNCTION lamp_protect_agent_blueprint();
+ALTER TABLE sessions DROP COLUMN evolution_version, DROP CONSTRAINT session_agent_fk;
+ALTER TABLE triggers DROP CONSTRAINT triggers_agent_id_fkey;
+ALTER TABLE agent_definitions DROP COLUMN evolution_policy;
+ALTER TABLE agent_versions DROP COLUMN parent_version;
+DELETE FROM agent_versions v USING agent_definitions d WHERE d.id=v.agent_id AND v.version<>d.latest_version;
+DROP INDEX one_active_version;
+DROP INDEX one_canary_version;
+ALTER TABLE agent_versions DROP COLUMN rolled_back,DROP COLUMN lifecycle_state,
+ DROP CONSTRAINT agent_versions_pkey, ADD PRIMARY KEY(agent_id);
+ALTER TABLE sessions ADD CONSTRAINT session_agent_fk FOREIGN KEY(agent_id) REFERENCES agent_versions(agent_id);
+ALTER TABLE triggers ADD CONSTRAINT triggers_agent_id_fkey FOREIGN KEY(agent_id) REFERENCES agent_versions(agent_id);
+COMMIT;

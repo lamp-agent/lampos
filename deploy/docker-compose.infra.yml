@@ -1,0 +1,156 @@
+name: lamp
+x-migration: &migration
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+services:
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
+    profiles: ["tracing"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:16686:16686"
+  searxng:
+    image: ghcr.io/searxng/searxng@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a
+    ports: ["127.0.0.1:8888:8080"]
+    volumes:
+      - ./searxng/settings.yml:/usr/local/searxng/settings.template.yml:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/searxng/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).read()"]
+      interval: 15s
+      timeout: 3s
+      retries: 8
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: lamp
+      POSTGRES_USER: lamp
+      POSTGRES_PASSWORD: ${LAMP_POSTGRES_PASSWORD:?set LAMP_POSTGRES_PASSWORD}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - <<: *migration
+        source: ./postgres/migrations/0001_core_identity_and_runs.up.sql
+        target: /docker-entrypoint-initdb.d/0001_core_identity_and_runs.sql
+      - <<: *migration
+        source: ./postgres/migrations/0002_durable_run_recovery.up.sql
+        target: /docker-entrypoint-initdb.d/0002_durable_run_recovery.sql
+      - <<: *migration
+        source: ./postgres/migrations/0003_call_and_eval_timelines.up.sql
+        target: /docker-entrypoint-initdb.d/0003_call_and_eval_timelines.sql
+      - <<: *migration
+        source: ./postgres/migrations/0004_computer_cluster.up.sql
+        target: /docker-entrypoint-initdb.d/0004_computer_cluster.sql
+      - <<: *migration
+        source: ./postgres/migrations/0005_multi_agent_platform.up.sql
+        target: /docker-entrypoint-initdb.d/0005_multi_agent_platform.sql
+      - <<: *migration
+        source: ./postgres/migrations/0006_interactive_business_api.up.sql
+        target: /docker-entrypoint-initdb.d/0006_interactive_business_api.sql
+      - <<: *migration
+        source: ./postgres/migrations/0007_scheduler_and_temporal_memory.up.sql
+        target: /docker-entrypoint-initdb.d/0007_scheduler_and_temporal_memory.sql
+      - <<: *migration
+        source: ./postgres/migrations/0008_plans_and_swarms.up.sql
+        target: /docker-entrypoint-initdb.d/0008_plans_and_swarms.sql
+      - <<: *migration
+        source: ./postgres/migrations/0009_edge_devices_and_mounts.up.sql
+        target: /docker-entrypoint-initdb.d/0009_edge_devices_and_mounts.sql
+      - <<: *migration
+        source: ./postgres/migrations/0010_session_timeline_and_mission_control.up.sql
+        target: /docker-entrypoint-initdb.d/0010_session_timeline_and_mission_control.sql
+      - <<: *migration
+        source: ./postgres/migrations/0011_coediting_canvas_and_mediagen.up.sql
+        target: /docker-entrypoint-initdb.d/0011_coediting_canvas_and_mediagen.sql
+      - <<: *migration
+        source: ./postgres/migrations/0012_eval_v2_metrics.up.sql
+        target: /docker-entrypoint-initdb.d/0012_eval_v2_metrics.sql
+      - <<: *migration
+        source: ./postgres/migrations/0013_bounded_rsi_evolution.up.sql
+        target: /docker-entrypoint-initdb.d/0013_bounded_rsi_evolution.sql
+      - <<: *migration
+        source: ./postgres/migrations/0014_trace_context_propagation.up.sql
+        target: /docker-entrypoint-initdb.d/0014_trace_context_propagation.sql
+      - <<: *migration
+        source: ./postgres/migrations/0015_ifc_taint_tracking.up.sql
+        target: /docker-entrypoint-initdb.d/0015_ifc_taint_tracking.sql
+      - <<: *migration
+        source: ./postgres/migrations/0016_speculative_generations.up.sql
+        target: /docker-entrypoint-initdb.d/0016_speculative_generations.sql
+      - <<: *migration
+        source: ./postgres/migrations/0017_browser_trace_crystallization.up.sql
+        target: /docker-entrypoint-initdb.d/0017_browser_trace_crystallization.sql
+      - <<: *migration
+        source: ./postgres/migrations/0018_agent_interop_mcp_a2a.up.sql
+        target: /docker-entrypoint-initdb.d/0018_agent_interop_mcp_a2a.sql
+      - <<: *migration
+        source: ./postgres/migrations/0019_extension_packages.up.sql
+        target: /docker-entrypoint-initdb.d/0019_extension_packages.sql
+      - <<: *migration
+        source: ./postgres/migrations/0020_storage_hygiene_and_erasure.up.sql
+        target: /docker-entrypoint-initdb.d/0020_storage_hygiene_and_erasure.sql
+      - <<: *migration
+        source: ./postgres/migrations/0021_multiagent_observability.up.sql
+        target: /docker-entrypoint-initdb.d/0021_multiagent_observability.sql
+      - <<: *migration
+        source: ./postgres/migrations/0022_system_specialist_catalog.up.sql
+        target: /docker-entrypoint-initdb.d/0022_system_specialist_catalog.sql
+      - <<: *migration
+        source: ./postgres/migrations/0023_platform_schema_version.up.sql
+        target: /docker-entrypoint-initdb.d/0023_platform_schema_version.sql
+      - <<: *migration
+        source: ./postgres/migrations/0024_synthetic_drill_isolation.up.sql
+        target: /docker-entrypoint-initdb.d/0024_synthetic_drill_isolation.sql
+      - <<: *migration
+        source: ./postgres/migrations/0025_scaling_hnsw_and_retention.up.sql
+        target: /docker-entrypoint-initdb.d/0025_scaling_hnsw_and_retention.sql
+      - <<: *migration
+        source: ./postgres/migrations/0026_edge_mount_capabilities.up.sql
+        target: /docker-entrypoint-initdb.d/0026_edge_mount_capabilities.sql
+      - <<: *migration
+        source: ./postgres/migrations/0027_cognitive_graph_memory.up.sql
+        target: /docker-entrypoint-initdb.d/0027_cognitive_graph_memory.sql
+      - <<: *migration
+        source: ./postgres/migrations/0028_evolution_generations.up.sql
+        target: /docker-entrypoint-initdb.d/0028_evolution_generations.sql
+      - <<: *migration
+        source: ./postgres/migrations/0029_enterprise_iam_oauth_and_channels.up.sql
+        target: /docker-entrypoint-initdb.d/0029_enterprise_iam_oauth_and_channels.sql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "lamp", "-d", "lamp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes: ["valkey:/data"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  minio:
+    build:
+      context: ./minio
+      args:
+        - GOPROXY
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${LAMP_MINIO_USER:?set LAMP_MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${LAMP_MINIO_PASSWORD:?set LAMP_MINIO_PASSWORD}
+    ports: ["127.0.0.1:9000:9000","127.0.0.1:9001:9001"]
+    volumes: ["media:/data"]
+  livekit:
+    image: livekit/livekit-server:v1.9.0
+    command: ["--dev","--bind","0.0.0.0","--node-ip","127.0.0.1"]
+    ports: ["127.0.0.1:7880:7880","127.0.0.1:7881:7881","127.0.0.1:7882:7882/udp"]
+volumes:
+  postgres: {}
+  valkey: {}
+  media: {}

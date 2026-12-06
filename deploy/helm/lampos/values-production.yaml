@@ -1,0 +1,61 @@
+# Production high-availability overrides (multi-AZ, PgBouncer transaction pool + direct primary DSN)
+config:
+  drainWindow: "5s"
+  terminationGracePeriodSeconds: 60
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 15s
+
+services:
+  gateway:
+    replicas: 3
+    hpa:
+      enabled: true
+      minReplicas: 3
+      maxReplicas: 40
+    pdb:
+      enabled: true
+      minAvailable: 2
+  runtime:
+    replicas: 4
+    hpa:
+      enabled: true
+      minReplicas: 4
+      maxReplicas: 60
+    pdb:
+      enabled: true
+      minAvailable: 2
+  realtime:
+    replicas: 3
+    hpa:
+      enabled: true
+      minReplicas: 3
+      maxReplicas: 30
+    pdb:
+      enabled: true
+      minAvailable: 2
+  app:
+    replicas: 3
+    hpa:
+      enabled: true
+      minReplicas: 3
+      maxReplicas: 24
+    pdb:
+      enabled: true
+      minAvailable: 2
+  scheduler:
+    replicas: 3
+    pdb:
+      enabled: true
+      minAvailable: 2
+  web:
+    replicas: 3
+    hpa:
+      enabled: true
+      minReplicas: 3
+      maxReplicas: 20
+    pdb:
+      enabled: true
+      minAvailable: 2

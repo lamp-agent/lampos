@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-label="LampOS Distributed Architecture">
+  <defs>
+    <linearGradient id="canvasBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#09120e"/>
+      <stop offset="100%" stop-color="#0d1b15"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#5ad5a0"/>
+    </marker>
+    <style>
+      .title { font: 700 18px/1.2 Inter, -apple-system, 'Segoe UI', sans-serif; fill: #ecf7f0; }
+      .layer { font: 700 11px/1 Inter, -apple-system, 'Segoe UI', sans-serif; fill: #75d9ae; letter-spacing: 1.4px; }
+      .box-title { font: 700 14px/1.2 Inter, -apple-system, 'Segoe UI', sans-serif; fill: #f1faf4; }
+      .box-sub { font: 400 11.5px/1.35 Inter, -apple-system, 'Segoe UI', sans-serif; fill: #a4bfb0; }
+      .tag { font: 600 10.5px/1 Inter, -apple-system, 'Segoe UI', sans-serif; fill: #c6f4df; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="660" rx="18" fill="url(#canvasBg)" stroke="#234536" stroke-width="1.5"/>
+
+  <text x="34" y="42" class="title">LampOS Distributed Architecture — Zero-State Scale-Out Planes</text>
+  <text x="892" y="42" class="box-sub">Single binary (`lampd`) OR 7 K8s services</text>
+
+  <!-- Layer 1: Clients & Channels -->
+  <rect x="30" y="64" width="1140" height="90" rx="12" fill="#0f211a" stroke="#254c3b"/>
+  <text x="48" y="86" class="layer">1 · CLIENTS, CHANNELS &amp; INTEROP</text>
+
+  <rect x="48" y="98" width="210" height="44" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="62" y="117" class="box-title">Web Workbench</text>
+  <text x="62" y="133" class="box-sub">Next.js 16 · LiveKit · noVNC</text>
+
+  <rect x="272" y="98" width="210" height="44" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="286" y="117" class="box-title">Official SDKs</text>
+  <text x="286" y="133" class="box-sub">@lampos/sdk · lampos-sdk</text>
+
+  <rect x="496" y="98" width="220" height="44" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="510" y="117" class="box-title">24/7 IM Channels</text>
+  <text x="510" y="133" class="box-sub">Telegram · Slack · Discord · Feishu</text>
+
+  <rect x="730" y="98" width="205" height="44" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="744" y="117" class="box-title">Open Protocols</text>
+  <text x="744" y="133" class="box-sub">MCP Streamable HTTP · A2A</text>
+
+  <rect x="949" y="98" width="205" height="44" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="963" y="117" class="box-title">Enterprise IAM</text>
+  <text x="963" y="133" class="box-sub">OIDC PKCE/JWKS · Org RBAC</text>
+
+  <!-- Connector Arrows 1 -> 2 -->
+  <line x1="250" y1="154" x2="250" y2="178" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="600" y1="154" x2="600" y2="178" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="950" y1="154" x2="950" y2="178" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Layer 2: Stateless Ingress & Realtime -->
+  <rect x="30" y="182" width="1140" height="96" rx="12" fill="#0f211a" stroke="#254c3b"/>
+  <text x="48" y="204" class="layer">2 · STATELESS INGRESS, BFF &amp; FULL-DUPLEX MEDIA PLANE (HPA SCALE-OUT)</text>
+
+  <rect x="48" y="216" width="356" height="48" rx="8" fill="#16362a" stroke="#3c8264"/>
+  <text x="62" y="236" class="box-title">lamp-gateway</text>
+  <text x="62" y="253" class="box-sub">Auth · Rate Limit · Valkey MCP/Drill · SSE Last-Event-ID · OAuth Vault</text>
+
+  <rect x="422" y="216" width="356" height="48" rx="8" fill="#16362a" stroke="#3c8264"/>
+  <text x="436" y="236" class="box-title">lamp-realtime</text>
+  <text x="436" y="253" class="box-sub">LiveKit WebRTC SFU (Opus + VP8) · Multi-Feature VAD · Semantic EOU</text>
+
+  <rect x="796" y="216" width="356" height="48" rx="8" fill="#16362a" stroke="#3c8264"/>
+  <text x="810" y="236" class="box-title">lamp-app (BFF)</text>
+  <text x="810" y="253" class="box-sub">Hydrated Cards · Canvas · Mission Control · Degraded Fallback</text>
+
+  <!-- Connector Arrows 2 -> 3 -->
+  <line x1="300" y1="278" x2="300" y2="302" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="600" y1="278" x2="600" y2="302" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="900" y1="278" x2="900" y2="302" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Layer 3: Durable Cognitive Kernel -->
+  <rect x="30" y="306" width="1140" height="106" rx="12" fill="#11281f" stroke="#398364" stroke-width="1.5"/>
+  <text x="48" y="328" class="layer">3 · DURABLE COGNITIVE KERNEL (`lamp-runtime` — LEASE-FENCED STATE MACHINE)</text>
+
+  <rect x="48" y="340" width="266" height="56" rx="8" fill="#183d2e" stroke="#4da37e"/>
+  <text x="62" y="360" class="box-title">DynamicHarness &amp; Swarm</text>
+  <text x="62" y="376" class="box-sub">PG Lease Epochs · Crash Takeover</text>
+  <text x="62" y="390" class="box-sub">HITL · Fork/Rewind · Specialists</text>
+
+  <rect x="328" y="340" width="266" height="56" rx="8" fill="#183d2e" stroke="#4da37e"/>
+  <text x="342" y="360" class="box-title">4-Layer Bi-Temporal Memory</text>
+  <text x="342" y="376" class="box-sub">Core · Episodic · Procedural · KG</text>
+  <text x="342" y="390" class="box-sub">2-Hop PPR + HNSW RRF · Sleep Sync</text>
+
+  <rect x="608" y="340" width="266" height="56" rx="8" fill="#183d2e" stroke="#4da37e"/>
+  <text x="622" y="360" class="box-title">Multi-Provider Model Router</text>
+  <text x="622" y="376" class="box-sub">OpenAI Responses · Anthropic · Gemini</text>
+  <text x="622" y="390" class="box-sub">Ollama/vLLM · Role &amp; Cost Routing</text>
+
+  <rect x="888" y="340" width="264" height="56" rx="8" fill="#183d2e" stroke="#4da37e"/>
+  <text x="902" y="360" class="box-title">Zero-Trust Security &amp; IFC</text>
+  <text x="902" y="376" class="box-sub">Taint Tracking · Intent Verifier</text>
+  <text x="902" y="390" class="box-sub">DEFCON · GDPR Erasure Saga</text>
+
+  <!-- Connector Arrows 3 -> 4 -->
+  <line x1="220" y1="412" x2="220" y2="436" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="600" y1="412" x2="600" y2="436" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="980" y1="412" x2="980" y2="436" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Layer 4: Execution, Scheduler & Bounded RSI -->
+  <rect x="30" y="440" width="1140" height="96" rx="12" fill="#0f211a" stroke="#254c3b"/>
+  <text x="48" y="462" class="layer">4 · SANDBOX COMPUTE, PROACTIVE SCHEDULER &amp; SELF-EVOLUTION PLANES</text>
+
+  <rect x="48" y="474" width="376" height="48" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="62" y="494" class="box-title">lamp-computerd + lamp-edge</text>
+  <text x="62" y="511" class="box-sub">Firecracker vsock · gVisor · AXTree+SoM · OS GUI · Edge RW/Exec/Preview</text>
+
+  <rect x="440" y="474" width="320" height="48" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="454" y="494" class="box-title">lamp-scheduler</text>
+  <text x="454" y="511" class="box-sub">Proactive Pulse · Transactional Outbox · Sleep Memory</text>
+
+  <rect x="776" y="474" width="376" height="48" rx="8" fill="#143025" stroke="#316b52"/>
+  <text x="790" y="494" class="box-title">lamp-evolved (Bounded RSI 2.0)</text>
+  <text x="790" y="511" class="box-sub">Seccomp Skill Synth · Counterfactual Mining · Pareto · SPRT Canary</text>
+
+  <!-- Connector Arrows 4 -> 5 -->
+  <line x1="250" y1="536" x2="250" y2="558" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="600" y1="536" x2="600" y2="558" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="950" y1="536" x2="950" y2="558" stroke="#5ad5a0" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Layer 5: Shared Data Plane -->
+  <rect x="30" y="562" width="1140" height="74" rx="12" fill="#0d1c16" stroke="#285440"/>
+  <text x="48" y="582" class="layer">5 · SHARED DATA &amp; OBSERVABILITY PLANE</text>
+
+  <rect x="48" y="592" width="270" height="32" rx="7" fill="#142d22" stroke="#2c664d"/>
+  <text x="62" y="612" class="tag">PostgreSQL 17 + pgvector HNSW (29 migrations)</text>
+
+  <rect x="332" y="592" width="260" height="32" rx="7" fill="#142d22" stroke="#2c664d"/>
+  <text x="346" y="612" class="tag">Valkey 8 / Cluster (Cache · MCP · Peers)</text>
+
+  <rect x="606" y="592" width="260" height="32" rx="7" fill="#142d22" stroke="#2c664d"/>
+  <text x="620" y="612" class="tag">S3 / MinIO (CAS Skills · Snapshots · Media)</text>
+
+  <rect x="880" y="592" width="272" height="32" rx="7" fill="#142d22" stroke="#2c664d"/>
+  <text x="894" y="612" class="tag">OpenTelemetry · Prometheus · Grafana · Langfuse</text>
+</svg>

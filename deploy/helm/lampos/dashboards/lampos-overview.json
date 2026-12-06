@@ -1,0 +1,85 @@
+{
+  "uid": "lampos-overview",
+  "title": "LampOS — Enterprise Personal Agent Platform Overview",
+  "tags": ["lampos", "agents", "sre", "genai"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Current DEFCON Level",
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
+      "targets": [{ "expr": "max(lamp_defcon_level)", "legendFormat": "DEFCON" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Prompt Prefix Cache Hit Ratio",
+      "gridPos": { "x": 4, "y": 0, "w": 5, "h": 4 },
+      "targets": [{ "expr": "sum(rate(lamp_tokens_cached_total[5m])) / clamp_min(sum(rate(lamp_tokens_input_total[5m])), 1)", "legendFormat": "Cache Hit %" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Durable Run Leases",
+      "gridPos": { "x": 9, "y": 0, "w": 5, "h": 4 },
+      "targets": [{ "expr": "sum(lamp_active_runs)", "legendFormat": "Active Runs" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "IFC / SSRF Security Blocks (5m)",
+      "gridPos": { "x": 14, "y": 0, "w": 5, "h": 4 },
+      "targets": [{ "expr": "sum(increase(lamp_security_blocks_total[5m]))", "legendFormat": "Blocked" }]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Cache Degraded Fallbacks (5m)",
+      "gridPos": { "x": 19, "y": 0, "w": 5, "h": 4 },
+      "targets": [{ "expr": "sum(increase(lamp_cache_degraded_total[5m]))", "legendFormat": "Fallbacks" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Model Time-to-First-Token (TTFT P50 / P95)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(lamp_ttft_seconds_bucket[5m])) by (le))", "legendFormat": "P50 TTFT" },
+        { "expr": "histogram_quantile(0.95, sum(rate(lamp_ttft_seconds_bucket[5m])) by (le))", "legendFormat": "P95 TTFT" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Realtime Voice Time-to-First-Audio (TTFA P50 / P95)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(lamp_ttfa_seconds_bucket[5m])) by (le))", "legendFormat": "P50 TTFA" },
+        { "expr": "histogram_quantile(0.95, sum(rate(lamp_ttfa_seconds_bucket[5m])) by (le))", "legendFormat": "P95 TTFA" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Sandbox Wake & Warm-Pool Claim Latency (P95)",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(lamp_sandbox_wake_seconds_bucket[5m])) by (le))", "legendFormat": "P95 Sandbox Wake" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Token Throughput by Model Tier (Economy / Standard / Frontier)",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum(rate(lamp_tokens_input_total[5m])) by (tier)", "legendFormat": "Input {{tier}}" },
+        { "expr": "sum(rate(lamp_tokens_output_total[5m])) by (tier)", "legendFormat": "Output {{tier}}" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+api_version: lampos.dev/v1alpha1
+kind: Extension
+metadata:
+  name: incident-triage-pack
+  version: 1.0.0
+  description: "Adds read-only PagerDuty & Grafana incident lookup tools and live incident cards."
+
+tools:
+  - name: incidents.lookup
+    summary: "Fetch active PagerDuty/Grafana incident summary by service or incident ID."
+    risk_tier: READ_ONLY
+    endpoint:
+      url: "${INCIDENT_BRIDGE_URL}/v1/incidents/lookup"
+      timeout_ms: 5000
+    input_schema:
+      type: object
+      required: ["service"]
+      properties:
+        service:
+          type: string
+          description: "Service name (e.g. checkout-api)"
+        include_timeline:
+          type: boolean
+          default: false
+
+enrichers:
+  - card_type: incident-summary
+    endpoint: "${INCIDENT_BRIDGE_URL}/v1/cards/incident"
+    timeout_ms: 2500
+    fallback_mode: render_minimal

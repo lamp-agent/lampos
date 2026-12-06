@@ -1,0 +1,88 @@
+[
+  {
+    "id": "return-adjusted-sales",
+    "input": {
+      "format": "csv",
+      "group": "dept",
+      "column": "net",
+      "operation": "sum",
+      "dataset": "dept,net\ntextiles,19.25\nbooks,24.4\ntextiles,-1.5\nbooks,0.6\nwood,\nwood,8.75\n"
+    },
+    "gold": {
+      "values": {
+        "textiles": 17.75,
+        "books": 25,
+        "wood": 8.75
+      },
+      "nulls": 1
+    }
+  },
+  {
+    "id": "visit-durations",
+    "input": {
+      "format": "json",
+      "group": "gallery",
+      "column": "minutes",
+      "operation": "mean",
+      "dataset": "[{\"gallery\":\"west\",\"minutes\":7},{\"gallery\":\"east\",\"minutes\":12},{\"gallery\":\"west\",\"minutes\":13},{\"gallery\":\"east\",\"minutes\":null},{\"gallery\":\"east\",\"minutes\":15}]"
+    },
+    "gold": {
+      "values": {
+        "west": 10,
+        "east": 13.5
+      },
+      "nulls": 1
+    }
+  },
+  {
+    "id": "max-readings",
+    "input": {
+      "format": "csv",
+      "group": "site",
+      "column": "reading",
+      "operation": "max",
+      "dataset": "site,reading\nroof,-4\nhall,2.5\nroof,-1.25\nhall,0\nroof,\n"
+    },
+    "gold": {
+      "values": {
+        "roof": -1.25,
+        "hall": 2.5
+      },
+      "nulls": 1
+    }
+  },
+  {
+    "id": "ticket-counts",
+    "input": {
+      "format": "json",
+      "group": "day",
+      "column": "tickets",
+      "operation": "count",
+      "dataset": "[{\"day\":\"Tue\",\"tickets\":0},{\"day\":\"Tue\",\"tickets\":null},{\"day\":\"Wed\",\"tickets\":1},{\"day\":\"Tue\",\"tickets\":3},{\"day\":\"Wed\",\"tickets\":null},{\"day\":\"Wed\",\"tickets\":8},{\"day\":\"Wed\",\"tickets\":10}]"
+    },
+    "gold": {
+      "values": {
+        "Tue": 2,
+        "Wed": 3
+      },
+      "nulls": 2
+    }
+  },
+  {
+    "id": "quoted-labels",
+    "input": {
+      "format": "csv",
+      "group": "region",
+      "column": "total",
+      "operation": "sum",
+      "dataset": "region,total\n\"NW, inland\",4.25\n\"NW, inland\",10.75\nCoast,11.5\nCoast,\n"
+    },
+    "gold": {
+      "values": {
+        "NW, inland": 15,
+        "Coast": 11.5
+      },
+      "nulls": 1
+    }
+  }
+]

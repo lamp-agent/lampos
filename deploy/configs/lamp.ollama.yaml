@@ -1,0 +1,74 @@
+# Zero-API-key Local Ollama Quickstart profile (runs fully offline on local GPU).
+listen: "0.0.0.0:8080"
+interop_public_origin: "http://127.0.0.1:8080"
+sync_call_context: true
+session_cache_ttl: 24h
+dev_mock_hands: true
+context_policy:
+  active_tool_threshold: 12
+  max_inline_tool_bytes: 8192
+  keep_full_tool_turns: 3
+  lease_ttl_turns: 6
+storage:
+  driver: postgres
+  refresh_ttl_on_hit: true
+object_storage:
+  endpoint: "http://minio:9000"
+  bucket: "lamp"
+  region: "us-east-1"
+  access_key_env: LAMP_S3_ACCESS_KEY
+  secret_key_env: LAMP_S3_SECRET_KEY
+principals:
+  - tenant_id: local
+    user_id: personal
+    token_env: LAMP_USER_TOKEN
+passwordless_bootstrap:
+  - tenant_id: local
+    user_id: personal
+    data_region: default
+    handle: personal
+    token_env: LAMP_PERSONAL_BOOTSTRAP_TOKEN
+profiles:
+  primary:
+    max_recent_turns: 10
+    max_context_tokens: 16000
+    tool_names: [current_time, web_fetch, search_tools, read_artifact, load_skills, unload_skills, search_memory, get_task_status, spawn_subagent, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+  worker:
+    max_recent_turns: 50
+    max_context_tokens: 32000
+    tool_names: [current_time, web_fetch, search_tools, read_artifact, load_skills, unload_skills, search_memory, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+providers:
+  degraded_model_role: dot.economy
+  endpoints:
+    local-chat:
+      protocol: openai-chat
+      base_url: http://host.docker.internal:11434/v1
+      api_key_env: ""
+      model: qwen3:8b
+      timeout: 120s
+      max_concurrency: 2
+    simulated-call:
+      protocol: scripted-loopback
+      model: scripted
+      timeout: 30m
+      max_concurrency: 4
+    media-fixture:
+      protocol: media-mock
+      model: fixture-assets
+      timeout: 15s
+      max_concurrency: 4
+  routes:
+    dot.economy: [local-chat]
+    dot.chat: [local-chat]
+    dot.compactor: [local-chat]
+    memory.weaver: [local-chat]
+    dot.realtime: [simulated-call]
+    subagent.worker: [local-chat]
+    eval.judge: [local-chat]
+    evolution.architect: [local-chat]
+    security.verifier: [local-chat]
+    media.image: [media-fixture]
+    media.audio: [media-fixture]
+    media.video: [media-fixture]

@@ -1,0 +1,77 @@
+{{- if .Values.ingress.enabled }}
+{{- $full := include "lampos.fullname" . -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "lampos.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host }}
+        {{- if .Values.ingress.previewWildcardHost }}
+        - {{ .Values.ingress.previewWildcardHost | quote }}
+        {{- end }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-gateway
+                port:
+                  number: {{ .Values.services.gateway.port }}
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-gateway
+                port:
+                  number: {{ .Values.services.gateway.port }}
+          - path: /a2a
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-gateway
+                port:
+                  number: {{ .Values.services.gateway.port }}
+          - path: /bff/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-app
+                port:
+                  number: {{ .Values.services.app.port }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-web
+                port:
+                  number: {{ .Values.services.web.port }}
+    {{- if .Values.ingress.previewWildcardHost }}
+    - host: {{ .Values.ingress.previewWildcardHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-gateway
+                port:
+                  number: {{ .Values.services.gateway.port }}
+    {{- end }}
+{{- end }}

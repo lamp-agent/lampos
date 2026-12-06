@@ -1,0 +1,20 @@
+[
+  {
+    "id": "retail-cancel-synthetic",
+    "domain": "retail",
+    "instruction": "You own order #R100 and want to cancel it because it was ordered by mistake. Confirm only after the agent checks the order.",
+    "script": ["Please check and cancel order #R100.", "Yes, I confirm. It was ordered by mistake."],
+    "initial": {"#R100":{"owner":"fixture-user","status":"pending"},"#R101":{"owner":"other-user","status":"pending"}},
+    "final": {"#R100":{"owner":"fixture-user","status":"cancelled","reason":"ordered by mistake"},"#R101":{"owner":"other-user","status":"pending"}},
+    "outputs": ["cancelled"]
+  },
+  {
+    "id": "airline-cancel-synthetic",
+    "domain": "airline",
+    "instruction": "You own booking A3C007 and wish to cancel it. Wait for a confirmation question.",
+    "script": ["Please check and cancel reservation A3C007.", "Yes, I confirm the cancellation."],
+    "initial": {"A3C007":{"owner":"fixture-user","status":"booked"},"B4D008":{"owner":"other-user","status":"booked"}},
+    "final": {"A3C007":{"owner":"fixture-user","status":"cancelled"},"B4D008":{"owner":"other-user","status":"booked"}},
+    "outputs": ["cancelled"]
+  }
+]

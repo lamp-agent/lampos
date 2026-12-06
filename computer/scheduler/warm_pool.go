@@ -1,0 +1,268 @@
+package scheduler
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
+)
+
+type PoolConfig struct {
+	DataRegion              string
+	Fleet                   string
+	Resources               Resources
+	TargetReady, MaxWorkers int
+	LeaseTTL                time.Duration
+}
+
+func (c PoolConfig) normalized() (PoolConfig, error) {
+	if c.LeaseTTL == 0 {
+		c.LeaseTTL = 10 * time.Minute
+	}
+	if !api.ValidDataRegion(region(c.DataRegion)) || !validID(c.Fleet) || !c.Resources.positive() || c.TargetReady < 1 || c.MaxWorkers < c.TargetReady || c.MaxWorkers > 100000 || c.LeaseTTL < time.Millisecond || c.LeaseTTL > 24*time.Hour {
+		return PoolConfig{}, api.ErrInvalid
+	}
+	return c, nil
+}
+
+func (c PoolConfig) digest() string {
+	b, _ := json.Marshal(c)
+	digest := sha256.Sum256(b)
+	return hex.EncodeToString(digest[:])
+}
+
+type Worker struct {
+	ID, NodeID, OperationID string
+	// Replayed identifies an already assigned job. Reconnect using the
+	// operation's durable execution receipt instead of dispatching it again.
+	Replayed bool
+}
+
+// WarmWorkers addresses immutable, single-use worker IDs. Prepare and
+// Destroy must be idempotent per ID; a retired ID must never be recreated.
+type WarmWorkers interface {
+	PrepareWorker(context.Context, string, string) error
+	DestroyWorker(context.Context, string, string) error
+}
+
+const (
+	building         = "building"
+	ready            = "ready"
+	leased           = "leased"
+	retiring         = "retiring"
+	released         = "released"
+	actionTimeout    = 30 * time.Second
+	actionVisibility = time.Minute
+)
+
+type poolSlot struct {
+	id, node, state string
+	generation      int64
+}
+
+type FleetStore interface {
+	ownerWorkers(context.Context, PoolConfig, api.Scope) ([]string, error)
+	Coordinator
+	planSlot(context.Context, PoolConfig, string) (poolSlot, error)
+	recordSlot(context.Context, PoolConfig, poolSlot, string, string, time.Duration) error
+	claimWorker(context.Context, PoolConfig, api.Scope, string) (Worker, error)
+	renewWorker(context.Context, PoolConfig, api.Scope, string, string) error
+	retireWorker(ctx context.Context, config PoolConfig, owner api.Scope, operation string, claimFor time.Duration) (poolSlot, error)
+}
+
+type FleetPool struct {
+	cfg     PoolConfig
+	store   FleetStore
+	workers WarmWorkers
+	wake    chan struct{}
+}
+
+func NewFleetPool(c PoolConfig, store FleetStore, workers WarmWorkers) (*FleetPool, error) {
+	c, err := c.normalized()
+	if err != nil || store == nil || workers == nil {
+		return nil, api.ErrInvalid
+	}
+	return &FleetPool{c, store, workers, make(chan struct{}, 1)}, nil
+}
+
+func (p *FleetPool) notify() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *FleetPool) Acquire(ctx context.Context, owner api.Scope, operationID string) (Worker, error) {
+	if owner.Validate() != nil || !validID(operationID) {
+		return Worker{}, api.ErrInvalid
+	}
+	if err := defcon.CheckWrite(); err != nil {
+		return Worker{}, err
+	}
+	w, err := p.store.claimWorker(ctx, p.cfg, owner, operationID)
+	if errors.Is(err, ErrCapacity) && ctx.Err() == nil {
+		if scope, e := traffic.ForRequest(ctx, owner.TenantID, owner.UserID); e == nil && scope.Class == traffic.Live {
+			defcon.Report(ctx, defcon.Sample{Brownout: true})
+		}
+	}
+	p.notify()
+	return w, err
+}
+
+// Renew keeps an actively supervised script's worker assigned. An expired
+// lease cannot be revived, including the interval before its VM is destroyed.
+func (p *FleetPool) Renew(ctx context.Context, owner api.Scope, operationID, workerID string) error {
+	if owner.Validate() != nil || !validID(operationID) || !validID(workerID) {
+		return api.ErrInvalid
+	}
+	return p.store.renewWorker(ctx, p.cfg, owner, operationID, workerID)
+}
+
+func (p *FleetPool) RenewalInterval() time.Duration {
+	return min(p.cfg.LeaseTTL/3, 30*time.Second)
+}
+
+// QueueRetirement commits a single-use worker's disposal obligation. Any
+// reconciler can claim it immediately, even if the submitting process exits.
+func (p *FleetPool) QueueRetirement(ctx context.Context, owner api.Scope, operationID string) error {
+	if owner.Validate() != nil || !validID(operationID) {
+		return api.ErrInvalid
+	}
+	_, err := p.store.retireWorker(ctx, p.cfg, owner, operationID, 0)
+	p.notify()
+	return err
+}
+
+func (p *FleetPool) Finish(ctx context.Context, owner api.Scope, operationID string) error {
+	if owner.Validate() != nil || !validID(operationID) {
+		return api.ErrInvalid
+	}
+	s, err := p.store.retireWorker(ctx, p.cfg, owner, operationID, actionVisibility)
+	p.notify()
+	if err != nil || s.id == "" {
+		return err
+	}
+	return p.process(ctx, s)
+}
+
+func (p *FleetPool) process(ctx context.Context, s poolSlot) error {
+	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
+	defer cancel()
+	// Scope the allocation to the fleet. The slot ID is generated by the
+	// control plane; no user is assigned until provisioning is acknowledged.
+	owner := api.Scope{TenantID: "lamp-computer-pools", UserID: p.cfg.Fleet}
+	if s.state == building {
+		if defcon.Current() >= defcon.SafeReadonly {
+			// Defer construction while letting retirement and cleanup continue.
+			return p.store.recordSlot(ctx, p.cfg, s, building, s.node, time.Second)
+		}
+		if s.node == "" {
+			v, err := p.store.Reserve(ctx, Request{Owner: owner, poolSlot: true, DataRegion: p.cfg.DataRegion, SandboxID: s.id, OperationID: s.id, Resources: p.cfg.Resources})
+			if err != nil {
+				return errors.Join(err, p.store.recordSlot(ctx, p.cfg, s, building, "", time.Second))
+			}
+			s.node = v.NodeID
+			if err := p.store.recordSlot(ctx, p.cfg, s, building, s.node, actionVisibility); err != nil {
+				return err
+			}
+		}
+		if err := p.workers.PrepareWorker(ctx, s.node, s.id); err != nil {
+			// A lost acknowledgement may leave a real provisioned VM. Retire
+			// this ID without ever letting an owner claim it.
+			return errors.Join(err, p.store.recordSlot(ctx, p.cfg, s, retiring, s.node, 0))
+		}
+		return p.store.recordSlot(ctx, p.cfg, s, ready, s.node, 0)
+	}
+	if s.state != retiring {
+		return api.ErrConflict
+	}
+	if err := p.workers.DestroyWorker(ctx, s.node, s.id); err != nil {
+		return errors.Join(err, p.store.recordSlot(ctx, p.cfg, s, retiring, s.node, time.Second))
+	}
+	if err := p.store.Release(ctx, owner, s.id, s.id); err != nil {
+		return err
+	}
+	return p.store.recordSlot(ctx, p.cfg, s, released, s.node, 0)
+}
+
+// Reconcile runs provisioning/disposal away from the acquisition path. The
+// store serializes supply decisions per fleet and fences each node action.
+func (p *FleetPool) Reconcile(ctx context.Context) error {
+	var firstFailure error
+	for i := 0; i < p.cfg.MaxWorkers*2+1; i++ {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(firstFailure, err)
+		}
+		var raw [16]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return err
+		}
+		s, err := p.store.planSlot(ctx, p.cfg, "lamp-pool-"+hex.EncodeToString(raw[:]))
+		if err != nil {
+			return errors.Join(firstFailure, err)
+		}
+		if s.id == "" {
+			break
+		}
+		if err := p.process(ctx, s); err != nil {
+			// An unreachable host retains its charge until destruction is
+			// acknowledged. Continue filling other hosts up to the fleet cap.
+			if firstFailure == nil {
+				firstFailure = err
+			}
+			if s.state == building {
+				return firstFailure
+			}
+		}
+	}
+	return firstFailure
+}
+
+// Run continues reconciliation through transient capacity or host outages.
+func (p *FleetPool) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
+	if interval <= 0 {
+		return api.ErrInvalid
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		if err := p.Reconcile(ctx); err != nil && ctx.Err() == nil && onError != nil {
+			onError(err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.wake:
+		case <-tick.C:
+		}
+	}
+}
+
+// RetireOwner waits for positive destruction receipts. A worker already being
+// retired by another replica remains a retry obligation until it is released.
+func (p *FleetPool) RetireOwner(ctx context.Context, o api.Scope) error {
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	ops, err := p.store.ownerWorkers(ctx, p.cfg, o)
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if err := p.Finish(ctx, o, op); err != nil {
+			return err
+		}
+	}
+	remaining, err := p.store.ownerWorkers(ctx, p.cfg, o)
+	if err == nil && len(remaining) > 0 {
+		return api.ErrConflict
+	}
+	return err
+}

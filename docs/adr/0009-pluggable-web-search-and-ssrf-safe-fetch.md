@@ -1,0 +1,9 @@
+# ADR 0009 — Web search and public page fetch
+
+The development stack runs SearXNG at `127.0.0.1:8888`. Its container generates a private instance key on initialization. The checked-in settings enable JSON responses. A self-hosted deployment can use this provider without credentials. Its enabled SearXNG engines determine where queries are sent. [SearXNG Docker deployment](https://docs.searxng.org/admin/installation-docker.html) · [Search settings](https://docs.searxng.org/admin/settings/settings_search.html)
+
+The runtime reads the ordered `web_tools.providers` list. The production example starts with SearXNG and declares Tavily and Brave as optional fallbacks. A managed provider gets the query only when reached in this chain and its configured credential exists. Timeout, rate limiting, service unavailability and transient upstream errors allow fallback. A valid empty response completes the search. Credentials travel over HTTPS outside literal loopback test endpoints. Logs record the provider, status and fallback reason.
+
+The scoped cache key covers tenant, user, configured chain, query, result limit, topic and freshness. Successful normalized results remain available in Valkey for ten minutes, or two minutes for daily or news searches. Each runtime also keeps a bounded local cache and coalesces identical concurrent lookups. A caller can cancel independently. The last departing caller cancels the shared request.
+
+The deployment and the current Agent blueprint authorize `web_search` and `web_fetch`. Their schemas remain available above the deferred-tool threshold when both policies grant them. Fetch validates the public HTTP(S) authority and all addresses from DNS before dialing the validated address. It repeats these checks on redirects, bounds response headers, body and extracted text, and treats page text as untrusted. Large tool results follow the shared artifact-offload path.

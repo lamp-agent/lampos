@@ -1,0 +1,3165 @@
+openapi: "3.1.0"
+info:
+  title: "lamp Gateway"
+  version: "0.29.0"
+  description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
+security: [{"bearer":[]}]
+paths:
+  '/v1/agent-api/specialists':
+    $ref: './agent-api.yaml#/paths/~1specialists'
+  '/v1/agent-api/users/{user_id}/erase':
+    $ref: './agent-api.yaml#/paths/~1users~1%7Buser_id%7D~1erase'
+  '/v1/agent-api/apps/{app_id}/users/{user_id}/erase':
+    $ref: './agent-api.yaml#/paths/~1apps~1%7Bapp_id%7D~1users~1%7Buser_id%7D~1erase'
+  '/v1/agent-api/plugins':
+    $ref: './agent-api.yaml#/paths/~1plugins'
+  '/v1/agent-api/plugins/install':
+    $ref: './agent-api.yaml#/paths/~1plugins~1install'
+  '/v1/agent-api/plugins/{package_id}':
+    $ref: './agent-api.yaml#/paths/~1plugins~1%7Bpackage_id%7D'
+  '/v1/agent-api/plugins/cards':
+    $ref: './agent-api.yaml#/paths/~1plugins~1cards'
+  '/mcp/v1/agents/{agent_id}':
+    description: >
+      MCP 2025-11-25 Streamable HTTP. The Agent must explicitly enable MCP.
+      Authenticate every request as the same authorized owner, application and participant.
+      Native clients may omit Origin. Browser requests must be same-origin.
+      Reinitialize after a session expires or a gateway replica loses its handshake state.
+      A protocol session is separate from the conversation session_id and durable task_id.
+    parameters:
+      - {$ref: '#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/InteropTrace'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActor'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActorType'}
+      - {$ref: '#/components/parameters/InteropHopCount'}
+      - {name: MCP-Protocol-Version, in: header, schema: {type: string, const: '2025-11-25'}, description: Send the negotiated version after initialization.}
+      - {name: Origin, in: header, schema: {type: string, format: uri}}
+    post:
+      operationId: postAgentMCP
+      summary: Initialize MCP or submit one JSON-RPC call or notification
+      description: >
+        Accept must explicitly include application/json and text/event-stream.
+        Send initialize without a session ID, then notifications/initialized with the returned Mcp-Session-Id.
+        A single JSON object is accepted, up to 1 MiB. Send tools/call for ask_agent
+        with params._meta.progressToken to receive progress on this POST.
+        Use cancel_task for durable cancellation. notifications/cancelled stops an in-flight RPC.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {name: Mcp-Session-Id, in: header, description: Omit on initialize and supply on all subsequent messages., schema: {type: string, minLength: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MCPRequest'}
+            examples:
+              initialize:
+                value: {jsonrpc: '2.0', id: 1, method: initialize, params: {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: editor, version: '1.0'}}}
+              ready:
+                value: {jsonrpc: '2.0', method: notifications/initialized}
+              ask:
+                value: {jsonrpc: '2.0', id: 2, method: tools/call, params: {name: ask_agent, arguments: {prompt: Review my notes.}, _meta: {progressToken: p2}}}
+      responses:
+        '200':
+          description: RPC result or error. A streaming ask returns progress notifications followed by the final JSON-RPC response.
+          headers:
+            Mcp-Session-Id: {description: Opaque handle issued only on successful initialization. Valid for up to 30 minutes across gateways sharing Valkey., schema: {type: string}}
+            X-Lamp-Interop-Origin: {$ref: './agent-api.yaml#/components/headers/InteropOrigin'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MCPResponse'}
+            text/event-stream:
+              schema: {type: string}
+              x-sse-data:
+                oneOf:
+                  - {$ref: '#/components/schemas/MCPNotification'}
+                  - {$ref: '#/components/schemas/MCPResponse'}
+        '202': {description: Notification accepted without a response body.}
+        '400': {$ref: '#/components/responses/MCPBadRequest'}
+        '406': {description: Accept must include both application/json and text/event-stream.}
+        '409': {description: Duplicate in-flight RPC ID or progress token.}
+        '413': {description: JSON-RPC message exceeds 1 MiB.}
+        '415': {description: Supply one application/json Content-Type header.}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+    get:
+      operationId: listenAgentMCP
+      summary: Open the initialized MCP session's server message stream
+      description: >
+        Accept must include text/event-stream. The stream carries keepalives and optional logging notifications.
+        Last-Event-ID is unsupported. Recover a durable task using poll_task_status.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/MCPSession'}
+      responses:
+        '200':
+          description: Unsolicited messages for this session.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-sse-data: {$ref: '#/components/schemas/MCPNotification'}
+        '400': {$ref: '#/components/responses/MCPBadRequest'}
+        '406': {description: Accept must include text/event-stream.}
+        '409': {description: Another GET stream is active for this session.}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+    delete:
+      operationId: terminateAgentMCP
+      summary: Close the MCP transport session and its in-flight calls
+      description: This leaves durable task cancellation to the cancel_task tool.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/MCPSession'}
+      responses:
+        '204': {description: Session closed.}
+        '400': {$ref: '#/components/responses/MCPBadRequest'}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+  '/.well-known/agent.json':
+    parameters:
+      - {$ref: '#/components/parameters/InteropTrace'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActor'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActorType'}
+      - {$ref: '#/components/parameters/InteropHopCount'}
+    get:
+      operationId: getDefaultA2ACard
+      summary: Discover the default companion's A2A v0.1.0 card
+      description: Requires authenticated access to dot-default and explicit A2A exposure for the default companion.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: './agent-api.yaml#/components/responses/InteropCard'}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+  '/a2a/v1/agents/{agent_id}/agent.json':
+    parameters:
+      - {$ref: '#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/InteropTrace'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActor'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActorType'}
+      - {$ref: '#/components/parameters/InteropHopCount'}
+    get:
+      operationId: getAgentA2ACard
+      summary: Discover an enabled Agent's authenticated A2A v0.1.0 card
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: './agent-api.yaml#/components/responses/InteropCard'}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+  '/a2a/v1/agents/{agent_id}':
+    parameters:
+      - {$ref: '#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/InteropTrace'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActor'}
+      - {$ref: './agent-api.yaml#/components/parameters/AppActorType'}
+      - {$ref: '#/components/parameters/InteropHopCount'}
+    post:
+      operationId: postAgentA2A
+      summary: Send, observe or control an A2A v0.1.0 task
+      description: >
+        Submit one JSON-RPC 2.0 request up to 1 MiB to an enabled Agent.
+        tasks/send waits for completion or input-required. A follow-up send uses the same params.id
+        with the exact interaction_id and call_id of the pending challenge. Bare text starts a task or retries a submission.
+        tasks/sendSubscribe and tasks/resubscribe stream SSE. A final status can indicate input-required.
+        Resume after an SSE id using Last-Event-ID, query after_seq, params.after_seq or params.metadata.after_seq.
+        All supplied cursor values must agree. Register callbacks separately with tasks/pushNotification/set.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/LastEventID'}
+        - {$ref: '#/components/parameters/WorkbenchAfterSeq'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/A2ARequest'}
+            examples:
+              send:
+                value: {jsonrpc: '2.0', id: 1, method: tasks/sendSubscribe, params: {id: review-1, message: {role: user, parts: [{type: text, text: Review my notes.}]}}}
+              answer:
+                value: {jsonrpc: '2.0', id: 2, method: tasks/send, params: {id: review-1, message: {role: user, parts: [{type: data, data: {interaction_id: question-1, call_id: call-1, decision: RESPOND, freeform: Summarize open questions.}}]}}}
+              resume:
+                value: {jsonrpc: '2.0', id: 3, method: tasks/resubscribe, params: {id: review-1, after_seq: 12}}
+      responses:
+        '200':
+          description: A task, callback configuration or JSON-RPC error. SSE data frames contain status updates, artifact updates or an RPC error.
+          headers:
+            X-Lamp-Interop-Origin: {$ref: './agent-api.yaml#/components/headers/InteropOrigin'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/A2AResponse'}
+            text/event-stream:
+              schema: {type: string}
+              x-sse-data: {$ref: '#/components/schemas/A2AEvent'}
+        '400': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '401': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropForbidden'}
+        '404': {$ref: '#/components/responses/InteropMissing'}
+        '429': {$ref: '#/components/responses/InteropLimited'}
+        '503': {$ref: './agent-api.yaml#/components/responses/InteropError'}
+        default: {$ref: './agent-api.yaml#/components/responses/InteropError'}
+  '/v1/agent-api/agents/{agent_id}/interop':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop'
+  '/v1/agent-api/agents/{agent_id}/interop/card':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop~1card'
+  '/v1/agent-api/agents/{agent_id}/evolution/campaigns':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1campaigns'
+  '/v1/agent-api/agents/{agent_id}/evolution/browser-workflows':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1browser-workflows'
+  '/v1/agent-api/agents/{agent_id}/evolution/trigger':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1trigger'
+  '/v1/agent-api/agents/{agent_id}/evolution/policy':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1policy'
+  '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/approve':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1approve'
+  '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/reject':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1reject'
+  '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/rollback':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1rollback'
+  '/v1/agent-api/runs/{run_id}/trace-tree':
+    $ref: './agent-api.yaml#/paths/~1runs~1{run_id}~1trace-tree'
+  '/v1/agent-api/runs/{run_id}/feedback':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1feedback'
+  '/v1/agent-api/canvases/{canvas_id}':
+    $ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D'
+  '/v1/agent-api/canvases/{canvas_id}/revisions':
+    $ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D~1revisions'
+  '/v1/agent-api/mission-control':
+    $ref: './agent-api.yaml#/paths/~1mission-control'
+  '/v1/agent-api/mission-control/stream':
+    $ref: './agent-api.yaml#/paths/~1mission-control~1stream'
+  '/v1/agent-api/sessions/{session_id}/prewarm':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1prewarm'
+  '/v1/agent-api/sessions/{session_id}/checkpoints':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1checkpoints'
+  '/v1/agent-api/sessions/{session_id}/rewind/preview':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1rewind~1preview'
+  '/v1/agent-api/sessions/{session_id}/fork':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1fork'
+  '/v1/agent-api/sessions/{session_id}/rewind':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1rewind'
+  '/v1/agent-api/sessions/{session_id}/timeline-operations/{operation_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1timeline-operations~1%7Boperation_id%7D'
+  '/v1/agent-api/edge/local-snapshots':
+    $ref: './agent-api.yaml#/paths/~1edge~1local-snapshots'
+  '/v1/agent-api/edge/pair/start':
+    $ref: './agent-api.yaml#/paths/~1edge~1pair~1start'
+  '/v1/agent-api/edge/pair/poll':
+    $ref: './agent-api.yaml#/paths/~1edge~1pair~1poll'
+  '/v1/agent-api/edge/pair/lookup':
+    $ref: './agent-api.yaml#/paths/~1edge~1pair~1lookup'
+  '/v1/agent-api/edge/pair/approve':
+    $ref: './agent-api.yaml#/paths/~1edge~1pair~1approve'
+  '/v1/agent-api/edge/devices':
+    $ref: './agent-api.yaml#/paths/~1edge~1devices'
+  '/v1/agent-api/edge/devices/{device_id}':
+    $ref: './agent-api.yaml#/paths/~1edge~1devices~1%7Bdevice_id%7D'
+  '/v1/agent-api/edge/devices/{device_id}/mounts/{mount_id}':
+    $ref: './agent-api.yaml#/paths/~1edge~1devices~1%7Bdevice_id%7D~1mounts~1%7Bmount_id%7D'
+  '/v1/agent-api/sessions/{session_id}/edge-mount':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1edge-mount'
+  '/v1/agent-api/sessions/{session_id}/runs/{run_id}/previews/{preview_id}/open':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1runs~1%7Brun_id%7D~1previews~1%7Bpreview_id%7D~1open'
+  '/v1/agent-api/edge/challenge':
+    $ref: './agent-api.yaml#/paths/~1edge~1challenge'
+  '/v1/agent-api/edge/connect':
+    $ref: './agent-api.yaml#/paths/~1edge~1connect'
+  '/v1/agents':
+    get:
+      operationId: listAgents
+      x-implementation: phase-10
+      description: List official agents, public agents from this tenant and private agents owned by the caller.
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AgentDefinition'}}
+        default: {$ref: '#/components/responses/RequestError'}
+    post:
+      operationId: createAgent
+      x-implementation: phase-10
+      description: Create an agent and install it for its owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentCreate'}
+      responses:
+        '201':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentSnapshot'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/agents/{agent_id}':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    get:
+      operationId: getAgent
+      x-implementation: phase-10
+      description: Get the current blueprint and caller binding. A supplied version is a current-revision precondition.
+      parameters: [{in: query, name: version, schema: {type: integer, minimum: 1}}]
+      responses:
+        '200':
+          description: Success.
+          headers: {ETag: {schema: {type: string}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentSnapshot'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/agents/{agent_id}/versions':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: publishAgent
+      x-implementation: phase-10
+      description: Replace the current blueprint and advance its revision. An existing session uses the replacement on its next run.
+      parameters: [{in: header, name: If-Match, description: Quoted revision returned in ETag., schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentBlueprint'}
+      responses:
+        '201':
+          description: Success.
+          headers: {ETag: {schema: {type: string}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentBlueprint'}
+        '412': {description: The current revision no longer matches If-Match.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/me/agents':
+    get:
+      operationId: listAgentBindings
+      x-implementation: phase-10
+      description: List the agents installed by the authenticated user.
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AgentBinding'}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/me/agents/{agent_id}/install':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: installAgent
+      x-implementation: phase-10
+      description: Install or configure an agent for the caller. Personal computer access requires an installed agent.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentInstall'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentBinding'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/agents/{agent_id}/sessions':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: openAgentSession
+      x-implementation: phase-10
+      description: Open the unique companion primary or create a new specialist task session.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentSessionInput'}
+      responses:
+        '201':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/agents/{agent_id}/messages':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: submitAgentMessage
+      x-implementation: phase-10
+      description: Submit a run to this agent. An omitted session opens the companion primary or a fresh specialist task.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentMessage'}
+      responses:
+        '202':
+          description: Run accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcceptedRun'}
+        default: {$ref: '#/components/responses/RequestError'}
+  "/healthz":
+    get:
+      operationId: "health"
+      description: "HTTP process is alive"
+      x-implementation: "phase-1"
+      responses:
+        "200":
+          description: "HTTP process is alive"
+      security: []
+  "/readyz":
+    get:
+      operationId: "ready"
+      description: "Gateway configuration is loaded and the process accepts traffic"
+      x-implementation: "phase-1"
+      responses:
+        "200":
+          description: "Gateway configuration is loaded and the process accepts traffic"
+        "503":
+          description: "Draining"
+      security: []
+  "/v1/system/Capabilities":
+    get:
+      operationId: "systemCapabilities"
+      description: "Gateway implementation status"
+      x-implementation: "phase-1"
+      responses:
+        "200":
+          description: "Gateway implementation status"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Capabilities"
+      security: []
+  "/v1/me/bootstrap":
+    post:
+      operationId: "ensureDot"
+      description: "Idempotently provision the authenticated user, Dot and primary session"
+      x-implementation: "phase-2"
+      responses:
+        "200":
+          description: "Idempotently provision the authenticated user, Dot and primary session"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Bootstrap"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      x-lamp-role: "gateway"
+  "/v1/me/dot/messages":
+    post:
+      operationId: "postPrimaryMessage"
+      description: "Run an authorized session turn. Request text/event-stream for SSE; each event name matches data.type. A midstream failure emits turn.failed with a code."
+      x-implementation: "phase-2"
+      x-lamp-role: "harness"
+      responses:
+        "200":
+          description: "Run an authorized session turn."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/TurnResult"
+            "text/event-stream":
+              schema:
+                type: "string"
+              x-event-data:
+                "$ref": "#/components/schemas/RuntimeEvent"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/Message"
+  "/v1/me/dot/images":
+    post:
+      operationId: "uploadImage"
+      description: "Upload one owner-scoped image, up to 4 MiB. The attachment ID may be used in later text or image turns."
+      x-implementation: "phase-2"
+      responses:
+        "201":
+          description: "Store an owned image attachment"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Upload"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "multipart/form-data":
+            schema:
+              type: "object"
+              properties:
+                file:
+                  type: "string"
+                  format: "binary"
+              required: ["file"]
+              additionalProperties: false
+      x-lamp-role: "gateway"
+  "/v1/me/dot/images/presign":
+    post:
+      operationId: presignImageUpload
+      description: "Issue a five-minute S3 PUT URL for an owner-scoped image. Upload the exact bytes with the signed content type and length before using the attachment ID in a turn. Browser clients can send a fixed-size Blob or File and let the browser set Content-Length. The gateway verifies the digest and detects the media type when reading the object."
+      x-implementation: phase-3
+      x-lamp-role: gateway
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref":"#/components/schemas/ImagePresignRequest"}
+      responses:
+        "201":
+          description: Signed upload instructions
+          content:
+            application/json:
+              schema: {"$ref":"#/components/schemas/ImagePresignResult"}
+        "400": {"$ref":"#/components/responses/RequestError"}
+        "401": {"$ref":"#/components/responses/RequestError"}
+        "503":
+          description: Object storage or admission service unavailable
+          content:
+            application/json:
+              schema: {"$ref":"#/components/schemas/Error"}
+        default: {"$ref":"#/components/responses/RequestError"}
+  "/v1/me/subsessions":
+    get:
+      operationId: "listTasks"
+      description: "List active task sessions"
+      x-implementation: "phase-2"
+      responses:
+        "200":
+          description: "List active task sessions"
+          content:
+            "application/json":
+              schema:
+                type: "array"
+                items:
+                  "$ref": "#/components/schemas/Session"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      x-lamp-role: "gateway"
+      parameters: [{"name":"after","in":"query","required":false,"schema":{"type":"string","format":"uuid"}},{"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}]
+    post:
+      operationId: "createTask"
+      description: "Create a task session"
+      x-implementation: "phase-2"
+      responses:
+        "201":
+          description: "Create a task session"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Session"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/TaskTitle"
+      x-lamp-role: "gateway"
+  "/v1/me/subsessions/{session_id}":
+    get:
+      operationId: "getTask"
+      description: "Read task metadata"
+      x-implementation: "phase-2"
+      responses:
+        "200":
+          description: "Read task metadata"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Session"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      x-lamp-role: "gateway"
+    parameters: [{"in":"path","name":"session_id","required":true,"schema":{"type":"string","format":"uuid"}}]
+    patch:
+      operationId: "renameTask"
+      description: "Rename a task session"
+      x-implementation: "phase-2"
+      responses:
+        "200":
+          description: "Rename a task session"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Session"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/TaskTitle"
+      x-lamp-role: "gateway"
+    delete:
+      operationId: "archiveTask"
+      description: Archive the owned task and retain its event log. A workspace purge can be retried after archival.
+      parameters: [{$ref: '#/components/parameters/PurgeWorkspace'}]
+      x-implementation: "phase-8"
+      responses:
+        "204":
+          description: "Complete"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      x-lamp-role: "gateway"
+  "/v1/me/subsessions/{session_id}/messages":
+    post:
+      operationId: "postTaskMessage"
+      description: "Run an authorized session turn. Request text/event-stream for SSE; each event name matches data.type. A midstream failure emits turn.failed with a code."
+      x-implementation: "phase-2"
+      x-lamp-role: "harness"
+      responses:
+        "200":
+          description: "Run an authorized session turn."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/TurnResult"
+            "text/event-stream":
+              schema:
+                type: "string"
+              x-event-data:
+                "$ref": "#/components/schemas/RuntimeEvent"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/Message"
+    parameters: [{"name":"session_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
+  "/v1/me/dot/calls":
+    post:
+      operationId: "createCall"
+      description: "Issue an expiring call token scoped to the primary session"
+      x-implementation: "phase-2"
+      responses:
+        "201":
+          description: "Issue an expiring call token scoped to the primary session"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CallAccess"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/CallRequest"
+      x-lamp-role: "gateway"
+  "/v1/me/dot/calls/{call_id}/signals":
+    post:
+      operationId: "signal"
+      description: "Submit RTC signaling"
+      x-implementation: "contract"
+      responses:
+        "204":
+          description: "Complete"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/Signal"
+    parameters: [{"in":"path","name":"call_id","required":true,"schema":{"type":"string","format":"uuid"}}]
+  "/v1/me/dot/calls/{call_id}":
+    delete:
+      operationId: "endCall"
+      description: "End call and release room"
+      x-implementation: "contract"
+      responses:
+        "204":
+          description: "Complete"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+    parameters: [{"in":"path","name":"call_id","required":true,"schema":{"type":"string","format":"uuid"}}]
+  "/v1/me/computer":
+    get:
+      operationId: "getComputer"
+      description: "Read the user's personal computer"
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "Read the user's personal computer"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Computer"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+    put:
+      operationId: "provisionComputer"
+      description: "Start or resume the authenticated user's persistent desktop."
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "Provision persistent sandbox"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Computer"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+    delete:
+      operationId: "destroyComputer"
+      description: "Destroy the owned sandbox"
+      x-implementation: "contract"
+      responses:
+        "204":
+          description: "Complete"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/start":
+    post:
+      operationId: "startComputer"
+      description: "Start or resume the owned sandbox"
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "start the owned sandbox"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Computer"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/stop":
+    post:
+      operationId: "stopComputer"
+      description: "Stop the user's desktop and revoke its leases."
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "stop the owned sandbox"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Computer"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/pause":
+    post:
+      operationId: pauseComputer
+      description: "Pause the user's desktop and revoke its leases."
+      x-implementation: phase-3
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: Desktop state
+          content:
+            application/json:
+              schema: {"$ref":"#/components/schemas/Computer"}
+        default: {"$ref":"#/components/responses/RequestError"}
+  "/v1/me/computer/snapshot":
+    post:
+      operationId: "snapshotComputer"
+      description: "snapshot the owned sandbox"
+      x-implementation: "contract"
+      responses:
+        "200":
+          description: "snapshot the owned sandbox"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  snapshot_id:
+                    type: "string"
+                    format: "uuid"
+                required: ["snapshot_id"]
+                additionalProperties: false
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/view":
+    parameters: [{$ref: '#/components/parameters/DesktopSession'}]
+    post:
+      operationId: "viewComputer"
+      description: "Start the desktop if necessary and obtain a read-only viewing lease."
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "view the owned sandbox"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Lease"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/takeover":
+    parameters: [{$ref: '#/components/parameters/DesktopSession'}]
+    post:
+      operationId: "takeoverComputer"
+      description: "Obtain an exclusive control lease on the user's desktop."
+      x-implementation: "phase-3"
+      x-lamp-role: gateway
+      responses:
+        "200":
+          description: "takeover the owned sandbox"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Lease"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/me/computer/leases/{lease_id}":
+    parameters: [{"$ref":"#/components/parameters/DesktopLeaseID"}, {"$ref":"#/components/parameters/DesktopSession"}]
+    delete:
+      operationId: releaseDesktopLease
+      description: "Release this owner's view or takeover lease and close its stream."
+      x-implementation: phase-3
+      x-lamp-role: gateway
+      responses:
+        "204": {description: Lease released}
+        default: {"$ref":"#/components/responses/RequestError"}
+  "/v1/me/computer/stream/{lease_id}":
+    parameters: [{"$ref":"#/components/parameters/DesktopLeaseID"}]
+    get:
+      operationId: desktopWebSocket
+      description: "Upgrade using the subprotocols returned by viewComputer or takeoverComputer. The ticket binds the tenant, user, session, current Agent revision, lease and expiry. Binary frames carry the VNC byte stream."
+      x-implementation: phase-3
+      x-lamp-role: gateway
+      security: [{"desktopTicketSubprotocol":[]}]
+      x-lamp-websocket: {subprotocol: binary, frame_type: binary}
+      responses:
+        "101": {description: Binary WebSocket established}
+        "401": {"$ref":"#/components/responses/RequestError"}
+        default: {"$ref":"#/components/responses/RequestError"}
+  /v1/realtime/calls:
+    post:
+      operationId: createRealtimeCall
+      x-implementation: phase-5
+      description: Create a room for the authenticated user's primary Dot. WebSocket is the default media transport.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RealtimeCallRequest'}
+      responses:
+        '201':
+          description: Short-lived transport credentials. Treat tokens as secrets.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CallAccess'}
+        default: {$ref: '#/components/responses/RequestError'}
+  /v1/realtime/calls/{call_id}/ws:
+    parameters: [{in: path, name: call_id, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: managedCallWebSocket
+      x-implementation: phase-5
+      description: Full-duplex WebSocket. Unframed binary input is 24 kHz mono PCM16LE. A client.binary header identifies the following binary JPEG. A binary audio.chunk header identifies the following output PCM frame.
+      security: [{wsTicketSubprotocol: []}, {ticketBearer: []}]
+      x-lamp-websocket:
+        subprotocol: lamp.v1
+        input: {$ref: '#/components/schemas/ManagedCallInputFrame'}
+        output: {$ref: '#/components/schemas/CallOutputFrame'}
+      responses:
+        '101': {description: Connected}
+        default: {$ref: '#/components/responses/RequestError'}
+  /v1/realtime/calls/{call_id}/media:
+    parameters: [{in: path, name: call_id, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: downloadCallMedia
+      x-implementation: phase-5
+      description: Resolve media from this owner's recorded call turn. Use the canonical media URI returned in history.
+      parameters:
+        - {in: query, name: session_id, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: turn_id, required: true, schema: {type: string}}
+        - {in: query, name: role, required: true, schema: {enum: [user, assistant]}}
+        - {in: query, name: uri, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Authorized call artifact
+          content:
+            audio/wav: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+        default: {$ref: '#/components/responses/RequestError'}
+  "/v1/realtime/calls/{call_id}":
+    parameters: [{"name":"call_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
+    delete:
+      operationId: endRealtimeCall
+      x-implementation: phase-5
+      description: End the authenticated owner's managed room. WebSocket closure releases the live media session.
+      responses:
+        '204': {description: Call ended}
+        default: {$ref: '#/components/responses/RequestError'}
+    get:
+      operationId: "realtimeWebSocket"
+      description: "Upgrade to a bidirectional WebSocket using a two-minute call ticket."
+      x-implementation: "phase-2"
+      x-lamp-role: "realtime"
+      responses:
+        "101":
+          description: "Upgrade to a bidirectional WebSocket using a two-minute call ticket."
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+        "401":
+          description: "Invalid, expired or mismatched call ticket"
+      security: [{"wsTicketSubprotocol":[]},{"ticketBearer":[]}]
+      x-lamp-websocket:
+        subprotocol: "lamp.v1"
+        input:
+          "$ref": "#/components/schemas/CallInputFrame"
+        output:
+          "$ref": "#/components/schemas/CallOutputFrame"
+  "/v1/sessions/{session_id}/turns":
+    post:
+      operationId: "runSessionTurn"
+      description: "Run an authorized session turn. Request text/event-stream for SSE; each event name matches data.type. A midstream failure emits turn.failed with a code."
+      x-implementation: "phase-2"
+      x-lamp-role: "harness"
+      responses:
+        "200":
+          description: "Run an authorized session turn."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/TurnResult"
+            "text/event-stream":
+              schema:
+                type: "string"
+              x-event-data:
+                "$ref": "#/components/schemas/RuntimeEvent"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/Message"
+    parameters: [{"name":"session_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
+  "/v1/sessions/{session_id}/history":
+    get:
+      operationId: "listSessionHistory"
+      description: "Return canonical events in ascending sequence order."
+      x-implementation: "phase-2"
+      x-lamp-role: "gateway"
+      responses:
+        "200":
+          description: "Return canonical events in ascending sequence order."
+          content:
+            "application/json":
+              schema:
+                type: "array"
+                items:
+                  "$ref": "#/components/schemas/HistoryEvent"
+        default:
+          description: "Application error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Error"
+      parameters: [{"name":"after_seq","in":"query","required":false,"schema":{"type":"integer","minimum":0,"default":0}},{"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}]
+    parameters: [{"name":"session_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
+  '/v1/auth/oidc/{provider}/login':
+    parameters:
+      - {$ref: '#/components/parameters/OIDCProvider'}
+    get:
+      operationId: beginOIDCLogin
+      security: []
+      summary: Begin federated sign-in with PKCE S256
+      responses:
+        '302':
+          description: Redirect to the configured identity provider. The sign-in state expires after ten minutes.
+          headers:
+            Location: {schema: {type: string, format: uri}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/auth/oidc/{provider}/callback':
+    parameters:
+      - {$ref: '#/components/parameters/OIDCProvider'}
+      - {$ref: '#/components/parameters/OAuthCode'}
+      - {$ref: '#/components/parameters/OAuthState'}
+    get:
+      operationId: completeOIDCLogin
+      security: []
+      summary: Verify a federated identity and issue a lamp session
+      responses:
+        '200':
+          description: Access token and rotating refresh token for the authorized organization member.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessTokens'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/orgs':
+    get:
+      operationId: listOrganizations
+      summary: List the caller's organization memberships
+      responses:
+        '200':
+          description: Organizations available to the authenticated caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Organization'}}
+        default: {$ref: '#/components/responses/RequestError'}
+    post:
+      operationId: createOrganization
+      summary: Create the organization for the caller's tenant using a deployment bootstrap grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, name]
+              properties:
+                id: {type: string, description: Must equal the authenticated tenant ID.}
+                name: {type: string}
+      responses:
+        '201':
+          description: Organization and initial owner created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Organization'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/orgs/{org_id}/members':
+    parameters:
+      - {$ref: '#/components/parameters/OrganizationID'}
+    get:
+      operationId: listOrganizationMembers
+      summary: List memberships in an authorized organization
+      parameters:
+        - {name: after, in: query, schema: {type: string}, description: Cursor returned by the previous page.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: Organization members and their roles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/OrganizationMember'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/orgs/{org_id}/members/{user_id}':
+    parameters:
+      - {$ref: '#/components/parameters/OrganizationID'}
+      - {name: user_id, in: path, required: true, schema: {type: string}, description: The member's public user ID.}
+    put:
+      operationId: setOrganizationMember
+      summary: Add a member or change their role as an authorized organization administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: {$ref: '#/components/schemas/OrganizationRole'}
+      responses:
+        '200':
+          description: Membership and role updated. At least one owner must remain.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganizationMember'}
+        default: {$ref: '#/components/responses/RequestError'}
+    delete:
+      operationId: removeOrganizationMember
+      summary: Remove a member as an authorized organization administrator
+      responses:
+        '204': {description: Membership removed. At least one owner must remain.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/connectors':
+    get:
+      operationId: listPersonalConnectors
+      summary: List the caller's active and revoked OAuth connections
+      responses:
+        '200':
+          description: Connection metadata, granted scopes and expiry.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connections]
+                properties:
+                  connections: {type: array, items: {$ref: '#/components/schemas/PersonalConnector'}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/connectors/{provider}/authorize':
+    parameters:
+      - {$ref: '#/components/parameters/ConnectorProvider'}
+    post:
+      operationId: beginPersonalConnectorAuthorization
+      summary: Begin authorizing a personal connector with PKCE S256
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                account_label: {type: string}
+                scopes: {type: array, items: {type: string}}
+      responses:
+        '200':
+          description: Authorization URL for the configured provider.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorize_url]
+                properties:
+                  authorize_url: {type: string, format: uri}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/connectors/{provider}/callback':
+    parameters:
+      - {$ref: '#/components/parameters/ConnectorProvider'}
+      - {$ref: '#/components/parameters/OAuthCode'}
+      - {$ref: '#/components/parameters/OAuthState'}
+    get:
+      operationId: completePersonalConnectorAuthorization
+      summary: Store a personal connection under the owner bound to the authorization request
+      security: []
+      responses:
+        '200':
+          description: Personal connection metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalConnector'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/connectors/{connection_id}':
+    parameters:
+      - {name: connection_id, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokePersonalConnector
+      summary: Revoke a connection and scrub its stored credentials
+      responses:
+        '204': {description: Connection revoked.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/channels/telegram/{channel_id}/webhook':
+    parameters:
+      - {$ref: '#/components/parameters/ChannelID'}
+      - {name: X-Telegram-Bot-Api-Secret-Token, in: header, required: true, schema: {type: string}}
+    post:
+      operationId: acceptTelegramUpdate
+      summary: Receive an authenticated Telegram update
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      responses:
+        '200': {description: Update acknowledged.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/channels/slack/{channel_id}/events':
+    parameters:
+      - {$ref: '#/components/parameters/ChannelID'}
+      - {name: X-Slack-Signature, in: header, required: true, schema: {type: string}}
+      - {name: X-Slack-Request-Timestamp, in: header, required: true, schema: {type: string}}
+    post:
+      operationId: acceptSlackEvent
+      summary: Receive a signed Slack event or URL verification challenge
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      responses:
+        '200': {description: Event acknowledged or challenge returned.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/channels/discord/{channel_id}/interactions':
+    parameters:
+      - {$ref: '#/components/parameters/ChannelID'}
+      - {name: X-Signature-Ed25519, in: header, required: true, schema: {type: string}}
+      - {name: X-Signature-Timestamp, in: header, required: true, schema: {type: string}}
+    post:
+      operationId: acceptDiscordInteraction
+      summary: Receive a signed Discord interaction or respond to PING
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      responses:
+        '200': {description: Discord protocol acknowledgement.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/channels/feishu/{channel_id}/events':
+    parameters:
+      - {$ref: '#/components/parameters/ChannelID'}
+      - {name: X-Lark-Signature, in: header, schema: {type: string}}
+      - {name: X-Lark-Request-Timestamp, in: header, schema: {type: string}}
+      - {name: X-Lark-Request-Nonce, in: header, schema: {type: string}}
+    post:
+      operationId: acceptFeishuEvent
+      summary: Receive a verified Feishu or Lark event or URL verification challenge
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      responses:
+        '200': {description: Event acknowledged or challenge returned.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/channels/replies/{app_id}':
+    parameters:
+      - {name: app_id, in: path, required: true, schema: {type: string}}
+      - {name: X-Lamp-Signature-256, in: header, required: true, schema: {type: string}}
+      - {name: X-Lamp-Event-ID, in: header, required: true, schema: {type: string}}
+    post:
+      operationId: deliverSignedChannelReply
+      summary: Deliver a signed lamp outbox event to its configured channel
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      responses:
+        '204': {description: Delivery acknowledged.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/auth/passwordless':
+    post:
+      operationId: passwordlessLogin
+      security: []
+      x-implementation: phase-4
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PasswordlessLogin'}
+      responses:
+        '200':
+          description: Account and primary Dot provisioned. Refresh and access tokens issued.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessTokens'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/auth/refresh':
+    post:
+      operationId: refreshAccessToken
+      security: []
+      x-implementation: phase-4
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RefreshInput'}
+      responses:
+        '200':
+          description: New access token and rotated refresh token.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessTokens'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/me':
+    get:
+      operationId: getCurrentUser
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Authenticated user and permanent Dot session.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CurrentUser'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/media/upload':
+    post:
+      operationId: uploadWorkbenchImage
+      x-implementation: phase-4
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '201':
+          description: Image accepted for this owner. Maximum size is 4 MiB.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Upload'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/dot/messages':
+    post:
+      operationId: submitPrimaryRun
+      x-implementation: phase-4
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DurableMessage'}
+      responses:
+        '202':
+          description: Accepted for execution on the fixed primary session.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcceptedRun'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/sessions/{session_id}/events':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    get:
+      operationId: getWorkbenchHistory
+      x-implementation: phase-4
+      parameters: [{$ref: '#/components/parameters/WorkbenchAfterSeq'}, {$ref: '#/components/parameters/WorkbenchLimit'}]
+      responses:
+        '200':
+          description: Canonical conversation events in ascending sequence order, including archived tasks.
+          headers:
+            X-Lineage-Revision:
+              description: Revision of the visible event path in this snapshot. Restart pagination if the revision changes.
+              schema: {type: integer, minimum: 0}
+            X-Stream-Cursor:
+              description: Current durable stream head in the same snapshot as this history page. The two sequences are independent.
+              schema: {type: integer, minimum: 0}
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/HistoryEvent'}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/sessions/{session_id}/stream':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    get:
+      operationId: streamSessionJournal
+      x-implementation: phase-4
+      description: Replays committed journal entries after the cursor and then follows new entries. Last-Event-ID takes precedence over the query cursor. Each SSE id is the durable session journal sequence and each SSE event name matches the envelope type. A disconnected client resumes from the last fully processed event.
+      parameters: [{$ref: '#/components/parameters/WorkbenchAfterSeq'}, {$ref: '#/components/parameters/LastEventID'}]
+      responses:
+        '200':
+          description: Ordered journal entries and periodic SSE keepalive comments.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-event-data: {$ref: '#/components/schemas/WorkbenchStreamEvent'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/subsessions':
+    get:
+      operationId: listWorkbenchTasks
+      x-implementation: phase-4
+      parameters: [{$ref: '#/components/parameters/WorkbenchAfterID'}, {$ref: '#/components/parameters/WorkbenchLimit'}]
+      responses:
+        '200':
+          description: Active and archived tasks ordered by ID. Includes the latest run when present.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Session'}}
+        default: {$ref: '#/components/responses/RequestError'}
+    post:
+      operationId: createWorkbenchTask
+      x-implementation: phase-4
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskTitle'}
+      responses:
+        '201':
+          description: New task session.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/subsessions/{session_id}/messages':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    post:
+      operationId: submitTaskRun
+      x-implementation: phase-4
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DurableMessage'}
+      responses:
+        '202':
+          description: Accepted for execution on an active task session.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcceptedRun'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/sessions/{session_id}':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    delete:
+      operationId: archiveWorkbenchTask
+      x-implementation: phase-8
+      parameters: [{$ref: '#/components/parameters/PurgeWorkspace'}]
+      description: Archives the owned task while retaining its history. A primary session returns 403 and an unfinished durable run returns 409. Retry with purge_workspace=true if computer cleanup fails after archival.
+      responses:
+        '204':
+          description: Task archived.
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/sessions/{session_id}/runs':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    get:
+      operationId: listSessionRuns
+      x-implementation: phase-4
+      parameters:
+        - {$ref: '#/components/parameters/WorkbenchLimit'}
+        - {in: query, name: status, schema: {enum: [WAITING_APPROVAL]}, description: Find blocked runs even if newer submissions are queued.}
+      responses:
+        '200':
+          description: Most recent runs for this session, newest first.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Run'}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/runs/{run_id}':
+    parameters: [{$ref: '#/components/parameters/WorkbenchRunID'}]
+    get:
+      operationId: getDurableRun
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Current run state, persisted checkpoint and lease metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/runs/{run_id}/cancel':
+    parameters: [{$ref: '#/components/parameters/WorkbenchRunID'}]
+    post:
+      operationId: cancelDurableRun
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Run after cancellation. Revokes the active lease.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/computer':
+    get:
+      operationId: getWorkbenchComputer
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Personal computer state. Stream tickets are available from the view and takeover operations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Computer'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/computer/reset':
+    post:
+      operationId: resetPersonalComputer
+      x-implementation: phase-8
+      description: User-authenticated factory reset of the caller's personal computer. Destroys its compute instance and archived workspaces. The next session starts with a clean workspace. Send the same idempotency key for each retry.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'}
+      responses:
+        '204':
+          description: Factory reset completed.
+          headers:
+            Idempotency-Key: {schema: {type: string}}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/computer/wake':
+    post:
+      operationId: wakeWorkbenchComputer
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Personal computer started or resumed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Computer'}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/computer/pause':
+    post:
+      operationId: pauseWorkbenchComputer
+      x-implementation: phase-4
+      responses:
+        '200':
+          description: Personal computer paused.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Computer'}
+        default: {$ref: '#/components/responses/RequestError'}
+  /v1/eval/suites:
+    get:
+      operationId: listEvalSuites
+      x-implementation: phase-18
+      responses:
+        '200':
+          description: Supported built-in benchmarks and external dataset adapters.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/EvalSuite'}
+        default: {$ref: '#/components/responses/RequestError'}
+  /v1/eval/runs:
+    get:
+      operationId: listEvalRuns
+      x-implementation: phase-18
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: before, schema: {type: string, format: uuid}, description: Last visible ID on the previous page.}
+      responses:
+        '200':
+          description: The authenticated user's report summaries, newest first. Per-case traces are available on the detail endpoint.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/EvalRunSummary'}}
+        default: {$ref: '#/components/responses/RequestError'}
+    post:
+      operationId: importEvalRun
+      x-implementation: phase-18
+      description: Stores a completed report supplied by the authenticated user. Imports have source user_import and overall, per-track and paired Code Mode metrics are recomputed from the trials. Repeated identical imports are idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EvalRun'}
+      responses:
+        '201':
+          description: Report stored for this principal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, source]
+                properties:
+                  id: {type: string, format: uuid}
+                  source: {const: user_import}
+        '409': {description: An existing report with this ID has different contents.}
+        '413': {description: Input exceeds 8 MiB.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/eval/runs/{id}':
+    get:
+      operationId: getEvalRun
+      x-implementation: phase-18
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Full report with per-case grades and recorded execution traces.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvalRun'}
+        default: {$ref: '#/components/responses/RequestError'}
+  /v1/eval/harvest:
+    post:
+      operationId: harvestEvalCase
+      x-implementation: phase-18
+      description: Exports the last completed text or call transcript turn from an explicitly selected, owned session with its preceding conversation, observed memory facts and available run overrides. The case can include pseudonymous speakers, a portable Agent configuration, visible starting canvases and an active plan. Credentials and common PII are scrubbed using the baseline policy and deployment patterns. Sessions over 4096 events or 8 MiB of text and tool receipts exceed the export limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id]
+              additionalProperties: false
+              properties:
+                session_id: {type: string, format: uuid}
+                redact_pii: {const: true, default: true}
+      responses:
+        '200':
+          description: Redacted case suitable for a local JSONL file.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvalHarvestedCase'}
+        default: {$ref: '#/components/responses/RequestError'}
+components:
+  requestBodies:
+    ChannelEvent:
+      required: true
+      description: JSON envelope as signed or transmitted by the sending service.
+      content:
+        application/json:
+          schema: {type: object}
+  parameters:
+    OIDCProvider: {name: provider, in: path, required: true, schema: {type: string}}
+    OAuthCode: {name: code, in: query, required: true, schema: {type: string}}
+    OAuthState: {name: state, in: query, required: true, schema: {type: string}}
+    ConnectorProvider: {name: provider, in: path, required: true, schema: {type: string, enum: [github, google, notion, slack, linear]}}
+    OrganizationID: {name: org_id, in: path, required: true, schema: {type: string}}
+    ChannelID: {name: channel_id, in: path, required: true, schema: {type: string}}
+    InteropTrace: {name: traceparent, in: header, description: Optional W3C Trace Context parent., schema: {type: string}}
+    InteropHopCount: {name: X-Lamp-Bot-Hop-Count, in: header, description: Application callers acting as an AGENT can supply the forwarding hop count., schema: {type: integer, minimum: 1, maximum: 255}}
+    MCPSession: {name: Mcp-Session-Id, in: header, required: true, description: Protocol session returned by initialize. Authenticate again on each request., schema: {type: string, minLength: 1}}
+    AgentID: {in: path, name: agent_id, required: true, schema: {$ref: '#/components/schemas/AgentSlug'}}
+    DesktopSession: {in: query, name: session_id, required: true, description: An owned active session whose current Agent has personal computer access., schema: {type: string, minLength: 1}}
+    PurgeWorkspace:
+      in: query
+      name: purge_workspace
+      description: Remove just the archived task's default directory and index entry. By default siblings can continue reading its files.
+      schema: {type: boolean, default: false}
+    WorkbenchSessionID: {in: path, name: session_id, required: true, schema: {type: string, format: uuid}}
+    WorkbenchRunID: {in: path, name: run_id, required: true, schema: {type: string, format: uuid}}
+    WorkbenchLimit: {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+    WorkbenchAfterID: {in: query, name: after, schema: {type: string, format: uuid}}
+    WorkbenchAfterSeq: {in: query, name: after_seq, schema: {type: integer, minimum: 0, default: 0}}
+    LastEventID: {in: header, name: Last-Event-ID, schema: {type: string, pattern: '^[0-9]+$'}}
+    IdempotencyKey: {in: header, name: Idempotency-Key, schema: {type: string, maxLength: 200}}
+    DesktopLeaseID:
+      name: lease_id
+      in: path
+      required: true
+      schema: {"type":"string","minLength":1,"maxLength":128}
+  responses:
+    MCPBadRequest:
+      description: Invalid handshake, session header, protocol version or JSON envelope. Transport errors may have an empty body.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - {$ref: '#/components/schemas/Error'}
+              - {$ref: '#/components/schemas/InteropRPCFault'}
+    InteropForbidden:
+      description: Protocol exposure disabled, Agent access denied or MCP Origin rejected. An invalid Origin may return an empty body.
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    InteropMissing:
+      description: Agent unavailable or protocol session unknown, expired or outside the caller's scope. Reinitialize an expired MCP session.
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    InteropLimited:
+      description: Request rate, quota or transport capacity exhausted. A transport limit may return an empty body.
+      headers:
+        Retry-After: {schema: {type: integer, minimum: 1}, description: Delay in seconds if supplied.}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    RequestError:
+      description: Gateway request failed
+      headers:
+        X-Lamp-Trace-Id: {schema: {type: string}, description: Server diagnostic identifier.}
+        Retry-After: {schema: {type: integer, minimum: 1}, description: Minimum delay in seconds when supplied.}
+      content:
+        application/json:
+          schema: {"$ref":"#/components/schemas/Error"}
+  securitySchemes:
+    appServiceBearer: {$ref: './agent-api.yaml#/components/securitySchemes/appServiceBearer'}
+    appKey: {$ref: './agent-api.yaml#/components/securitySchemes/appKey'}
+    appOwner: {$ref: './agent-api.yaml#/components/securitySchemes/appOwner'}
+    edgeDeviceSignature: {$ref: './agent-api.yaml#/components/securitySchemes/edgeDeviceSignature'}
+    desktopTicketSubprotocol:
+      type: apiKey
+      in: header
+      name: Sec-WebSocket-Protocol
+      description: "Offer both binary and lamp.desktop.ticket.<ticket> exactly as returned by the lease operation."
+    bearer:
+      type: "http"
+      scheme: "bearer"
+    wsTicketSubprotocol:
+      type: "apiKey"
+      in: "header"
+      name: "Sec-WebSocket-Protocol"
+      description: "Offer both lamp.v1 and lamp.ticket.<call-ticket> in the browser WebSocket constructor."
+    ticketBearer:
+      type: "http"
+      scheme: "bearer"
+      description: "Call-scoped ticket from createCall for native WebSocket clients."
+  schemas:
+    OrganizationRole: {type: string, enum: [owner, admin, member, viewer]}
+    Organization:
+      type: object
+      required: [id, name, status, role, created_at]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [ACTIVE, SUSPENDED]}
+        role: {$ref: '#/components/schemas/OrganizationRole'}
+        created_at: {type: string, format: date-time}
+    OrganizationMember:
+      type: object
+      required: [user_id, role, created_at, updated_at]
+      properties:
+        user_id: {type: string}
+        role: {$ref: '#/components/schemas/OrganizationRole'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    PersonalConnector:
+      type: object
+      required: [id, provider, account_label, scopes, status]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [github, google, notion, slack, linear]}
+        account_label: {type: string}
+        scopes: {type: array, items: {type: string}}
+        expires_at: {type: string, format: date-time}
+        status: {type: string, enum: [ACTIVE, REVOKED]}
+    EdgeMountCapabilities:
+      type: object
+      additionalProperties: false
+      description: >
+        Device-local upper bound signed with the mount registration. Read permits edge_read_file and
+        edge_list_files, write permits edge_write_file and edge_delete_file, exec permits individually
+        approved edge_exec_command calls, and preview_ports restricts edge_expose_port to exact loopback
+        listeners. The active Agent, session and run must also grant the requested operation.
+      properties:
+        read: {type: boolean}
+        write: {type: boolean, default: false}
+        exec: {type: boolean, default: false}
+        preview_ports:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          items: {type: integer, minimum: 1024, maximum: 65535, not: {enum: [5900, 5901, 6000, 6001, 9222, 17381, 17382]}}
+    A2ARequest:
+      type: object
+      required: [jsonrpc, id, method, params]
+      additionalProperties: false
+      properties:
+        jsonrpc: {const: '2.0'}
+        id: {type: [string, number], description: JSON-RPC correlation ID independent of the task identifier.}
+        method:
+          enum: [tasks/send, tasks/sendSubscribe, tasks/get, tasks/cancel, tasks/resubscribe, tasks/pushNotification/set, tasks/pushNotification/get]
+        params:
+          type: object
+          additionalProperties: false
+          required: [id]
+          properties:
+            id: {type: string, minLength: 1, maxLength: 256, description: Client task identifier scoped to the caller and Agent.}
+            sessionId: {type: string, minLength: 1, maxLength: 256}
+            message: {$ref: '#/components/schemas/A2ASendMessage'}
+            historyLength: {type: integer, minimum: 0, maximum: 100, default: 100}
+            after_seq: {type: integer, format: int64, minimum: 0}
+            metadata: {type: object}
+            pushNotificationConfig:
+              description: Set or rotate the task's callback. Explicit null removes it. Only available when pushNotifications is true.
+              oneOf:
+                - {type: 'null'}
+                - type: object
+                  required: [url, token]
+                  additionalProperties: false
+                  properties:
+                    url: {type: string, format: uri, pattern: '^https://', maxLength: 2048, description: Public HTTPS destination without credentials, query or fragment.}
+                    token: {type: string, writeOnly: true, pattern: '^[!-~]{32,256}$', description: HMAC signing key. Never returned by set or get.}
+      allOf:
+        - if: {properties: {method: {enum: [tasks/send, tasks/sendSubscribe]}}}
+          then: {properties: {params: {required: [message]}}}
+          else: {properties: {params: {not: {anyOf: [{required: [message]}, {required: [sessionId]}]}}}}
+        - if: {properties: {method: {const: tasks/pushNotification/set}}}
+          then: {properties: {params: {required: [pushNotificationConfig]}}}
+          else: {properties: {params: {not: {required: [pushNotificationConfig]}}}}
+        - if: {properties: {method: {const: tasks/resubscribe}}}
+          else: {properties: {params: {not: {required: [after_seq]}}}}
+        - if: {properties: {method: {enum: [tasks/cancel, tasks/pushNotification/get, tasks/pushNotification/set]}}}
+          then: {properties: {params: {not: {required: [historyLength]}}}}
+    A2ASendMessage:
+      type: object
+      required: [role, parts]
+      additionalProperties: false
+      description: >
+        A new submission has text parts. Supply at most one decision data part for a pending challenge.
+        interaction_id and call_id may also be bound in message or task metadata.
+        RESPOND requires freeform text or selected options. APPROVE and REJECT are explicit decisions.
+        MODIFY_AND_APPROVE requires modified_args.
+      properties:
+        role: {const: user}
+        metadata: {type: object}
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            oneOf:
+              - type: object
+                required: [type, text]
+                additionalProperties: false
+                properties:
+                  type: {const: text}
+                  text: {type: string, minLength: 1}
+                  metadata: {type: object}
+              - type: object
+                required: [type, data]
+                additionalProperties: false
+                properties:
+                  type: {const: data}
+                  metadata: {type: object}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      interaction_id: {type: string, minLength: 1, maxLength: 256}
+                      call_id: {type: string, minLength: 1, maxLength: 4096}
+                      decision: {enum: [RESPOND, APPROVE, REJECT, MODIFY_AND_APPROVE]}
+                      option_ids: {type: array, uniqueItems: true, maxItems: 32, items: {type: string, minLength: 1, maxLength: 128}}
+                      freeform: {type: string, maxLength: 8192}
+                      feedback: {type: string, maxLength: 4096}
+                      modified_args: {type: object}
+    A2APart:
+      type: object
+      required: [type]
+      properties:
+        type: {enum: [text, data, file]}
+        text: {type: string}
+        data:
+          type: object
+          description: When input is required, use the interaction_id and call_id from this challenge for the follow-up send.
+          properties:
+            interaction_id: {type: string}
+            call_id: {type: string}
+            kind: {type: string}
+            allowed_decisions: {type: array, items: {type: string}}
+            question: {type: string}
+            options: {type: array, items: {type: object}}
+        file:
+          type: object
+          required: [uri, mimeType]
+          properties:
+            name: {type: string}
+            uri: {type: string, format: uri, description: Scoped lamp resource URI.}
+            mimeType: {type: string}
+    A2AMessage:
+      type: object
+      required: [role, parts]
+      properties:
+        role: {enum: [user, agent]}
+        parts: {type: array, items: {$ref: '#/components/schemas/A2APart'}}
+    A2AStatus:
+      type: object
+      required: [state]
+      properties:
+        state: {enum: [submitted, working, input-required, completed, failed, canceled, unknown]}
+        message: {$ref: '#/components/schemas/A2AMessage'}
+    A2AArtifact:
+      type: object
+      required: [index, parts, append, lastChunk]
+      properties:
+        name: {type: string}
+        index: {type: integer, minimum: 0}
+        parts: {type: array, items: {$ref: '#/components/schemas/A2APart'}}
+        append: {type: boolean}
+        lastChunk: {type: boolean}
+    A2AResponse:
+      oneOf:
+        - {$ref: '#/components/schemas/InteropRPCFault'}
+        - type: object
+          required: [jsonrpc, id, result]
+          properties:
+            jsonrpc: {const: '2.0'}
+            id: {type: [string, number]}
+            result:
+              oneOf:
+                - type: object
+                  required: [id, status]
+                  properties:
+                    id: {type: string}
+                    sessionId: {type: string}
+                    status: {$ref: '#/components/schemas/A2AStatus'}
+                    artifacts: {type: array, items: {$ref: '#/components/schemas/A2AArtifact'}}
+                    history: {type: array, items: {$ref: '#/components/schemas/A2AMessage'}}
+                - type: object
+                  required: [id, pushNotificationConfig]
+                  properties:
+                    id: {type: string}
+                    pushNotificationConfig:
+                      oneOf:
+                        - {type: 'null'}
+                        - type: object
+                          required: [url]
+                          additionalProperties: false
+                          properties:
+                            url: {type: string, format: uri}
+    A2AEvent:
+      oneOf:
+        - {$ref: '#/components/schemas/InteropRPCFault'}
+        - type: object
+          required: [jsonrpc, id, result]
+          properties:
+            jsonrpc: {const: '2.0'}
+            id: {type: [string, number]}
+            result:
+              type: object
+              required: [id]
+              oneOf: [{required: [status, final]}, {required: [artifact]}]
+              properties:
+                id: {type: string}
+                status: {$ref: '#/components/schemas/A2AStatus'}
+                final: {type: boolean, description: Ends this stream even if the task awaits input.}
+                artifact: {$ref: '#/components/schemas/A2AArtifact'}
+    InteropRPCFault:
+      type: object
+      required: [jsonrpc, id, error]
+      additionalProperties: false
+      properties:
+        jsonrpc: {const: '2.0'}
+        id: {type: [string, number, 'null']}
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+              description: >
+                Standard JSON-RPC errors -32700 and -32600 through -32603.
+                MCP uses -32002 for missing resources. A2A uses -32001 for missing tasks,
+                -32002 for cancellation conflicts, -32003 for unavailable push, -32004 for unsupported operations,
+                -32005 for incompatible parts, -32008 for denied access, -32009 for an invalid task state,
+                -32010 for rate limits and -32011 for an unavailable resource.
+            message: {type: string}
+    MCPID:
+      type: [string, integer]
+      description: String or signed 64-bit integer. The encoded identifier must fit in 512 bytes.
+    MCPOpaqueID:
+      type: string
+      pattern: '^[a-zA-Z0-9_-][a-zA-Z0-9:_.~-]{0,255}$'
+    MCPResourceURI:
+      type: string
+      description: Authorized canvas or artifact resource.
+      pattern: '^lamp://(artifacts/[a-zA-Z0-9:_.~-]+|sessions/[a-zA-Z0-9:_.~-]+/canvases/[a-zA-Z0-9:_.~-]+)$'
+    MCPRequest:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc: {const: '2.0'}
+        id: {$ref: '#/components/schemas/MCPID'}
+        method:
+          enum: [initialize, notifications/initialized, notifications/cancelled, ping, logging/setLevel, tools/list, tools/call, resources/list, resources/read, resources/templates/list, prompts/list, prompts/get]
+        params:
+          type: object
+          properties:
+            _meta:
+              type: object
+              properties:
+                progressToken: {$ref: '#/components/schemas/MCPID'}
+            cursor: {const: '', description: Omit or pass an empty cursor on list methods.}
+            session_id: {$ref: '#/components/schemas/MCPOpaqueID', description: Optional conversation filter for resources/list.}
+      allOf:
+        - if: {properties: {method: {enum: [notifications/initialized, notifications/cancelled]}}}
+          then: {not: {required: [id]}}
+          else: {required: [id]}
+        - if: {properties: {method: {const: initialize}}}
+          then:
+            required: [params]
+            properties:
+              params:
+                required: [protocolVersion, clientInfo, capabilities]
+                properties:
+                  protocolVersion: {type: string, minLength: 1, examples: ['2025-11-25']}
+                  capabilities: {type: object}
+                  clientInfo:
+                    type: object
+                    required: [name, version]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      version: {type: string, minLength: 1}
+        - if: {properties: {method: {const: notifications/cancelled}}}
+          then:
+            required: [params]
+            properties:
+              params:
+                required: [requestId]
+                properties:
+                  requestId: {$ref: '#/components/schemas/MCPID'}
+                  reason: {type: string}
+        - if: {properties: {method: {const: logging/setLevel}}}
+          then:
+            required: [params]
+            properties:
+              params:
+                required: [level]
+                properties:
+                  level: {enum: [debug, info, notice, warning, error, critical, alert, emergency]}
+        - if: {properties: {method: {const: tools/call}}}
+          then:
+            required: [params]
+            properties:
+              params: {$ref: '#/components/schemas/MCPToolCall'}
+        - if: {properties: {method: {const: resources/read}}}
+          then:
+            required: [params]
+            properties:
+              params:
+                required: [uri]
+                properties:
+                  uri: {$ref: '#/components/schemas/MCPResourceURI'}
+        - if: {properties: {method: {const: prompts/get}}}
+          then:
+            required: [params]
+            properties:
+              params:
+                required: [name]
+                properties:
+                  name: {type: string}
+                  arguments: {type: object, maxProperties: 0}
+    MCPToolCall:
+      type: object
+      required: [name, arguments]
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        arguments: {type: object}
+        _meta: {type: object}
+      oneOf:
+        - properties:
+            name: {enum: [ask_agent, start_background_task]}
+            arguments:
+              required: [prompt]
+              additionalProperties: false
+              properties:
+                prompt: {type: string, minLength: 1, maxLength: 65536}
+                session_id: {$ref: '#/components/schemas/MCPOpaqueID'}
+        - properties:
+            name: {enum: [poll_task_status, cancel_task]}
+            arguments:
+              required: [task_id]
+              additionalProperties: false
+              properties:
+                task_id: {$ref: '#/components/schemas/MCPOpaqueID'}
+        - properties:
+            name: {const: respond_to_interaction}
+            arguments:
+              required: [task_id, interaction_id, call_id, decision]
+              additionalProperties: false
+              properties:
+                task_id: {$ref: '#/components/schemas/MCPOpaqueID'}
+                interaction_id: {$ref: '#/components/schemas/MCPOpaqueID'}
+                call_id: {type: string, minLength: 1, maxLength: 4096}
+                decision: {enum: [RESPOND, APPROVE, REJECT, MODIFY_AND_APPROVE]}
+                option_ids: {type: array, maxItems: 64, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 256}}
+                freeform: {type: string, minLength: 1, maxLength: 8192}
+                feedback: {type: string, minLength: 1, maxLength: 4096}
+                modified_args: {type: object}
+              description: RESPOND accepts option_ids or freeform. Only REJECT accepts feedback. Only MODIFY_AND_APPROVE accepts and requires modified_args.
+    MCPResponse:
+      oneOf:
+        - {$ref: '#/components/schemas/InteropRPCFault'}
+        - type: object
+          required: [jsonrpc, id, result]
+          properties:
+            jsonrpc: {const: '2.0'}
+            id: {$ref: '#/components/schemas/MCPID'}
+            result:
+              type: object
+              description: Method-specific result. Inspect isError for a tool failure even on an HTTP 200 response.
+              properties:
+                protocolVersion: {const: '2025-11-25'}
+                serverInfo: {type: object}
+                capabilities: {type: object}
+                tools: {type: array, items: {type: object, required: [name, description, inputSchema]}}
+                resources: {type: array, items: {type: object, required: [uri, name, mimeType]}}
+                resourceTemplates: {type: array, items: {type: object}}
+                prompts: {type: array, items: {type: object, required: [name, description, arguments]}}
+                description: {type: string}
+                messages: {type: array, items: {type: object, required: [role, content]}}
+                contents:
+                  type: array
+                  items:
+                    type: object
+                    required: [uri, mimeType]
+                    oneOf: [{required: [text]}, {required: [blob]}]
+                    properties:
+                      uri: {$ref: '#/components/schemas/MCPResourceURI'}
+                      mimeType: {type: string}
+                      text: {type: string}
+                      blob: {type: string, contentEncoding: base64}
+                content: {type: array, items: {type: object, required: [type]}}
+                isError: {type: boolean}
+                structuredContent:
+                  type: object
+                  required: [task_id, session_id, status, resources]
+                  properties:
+                    task_id: {type: string}
+                    session_id: {type: string}
+                    status: {type: string}
+                    text: {type: string}
+                    interaction: {type: object}
+                    resources: {type: array, items: {type: object, required: [uri, name, mimeType]}}
+    MCPNotification:
+      type: object
+      required: [jsonrpc, method, params]
+      properties:
+        jsonrpc: {const: '2.0'}
+        method: {enum: [notifications/progress, notifications/message]}
+        params:
+          type: object
+          properties:
+            progressToken: {$ref: '#/components/schemas/MCPID'}
+            progress: {type: number}
+            message: {type: string}
+            _meta: {type: object, properties: {io.lamp/taskId: {type: string}}}
+            logger: {type: string}
+            level: {type: string}
+            data: {}
+    AgentSlug:
+      type: string
+      pattern: '^(sys[.])?[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+      maxLength: 64
+      description: Portable agent identifier. Reserved device names are invalid.
+    AgentDefinition:
+      type: object
+      required: [agent_id, visibility, archetype, latest_version, status]
+      properties:
+        agent_id: {$ref: '#/components/schemas/AgentSlug'}
+        owner_user_id: {type: string}
+        visibility: {enum: [SYSTEM, PUBLIC, PRIVATE, PUBLIC_PLATFORM]}
+        archetype: {enum: [COMPANION, TASK_SPECIALIST]}
+        latest_version: {type: integer, minimum: 1}
+        status: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    AgentBlueprint:
+      type: object
+      additionalProperties: false
+      required: [system_prompt]
+      properties:
+        agent_id: {type: string, readOnly: true}
+        version: {type: integer, minimum: 1, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        system_prompt: {type: string, minLength: 1}
+        ifc_policy:
+          type: string
+          enum: [STRICT_HITL, CLEAN_ROOM_VERIFY_THEN_HITL, AUDIT_ONLY]
+          default: STRICT_HITL
+        block_unaligned: {type: boolean, default: false}
+        allowed_egress_domains:
+          type: array
+          maxItems: 128
+          items: {type: string, minLength: 4, maxLength: 253, format: hostname}
+          description: Exact multi-label DNS hostnames authorized for egress after consuming external content. Wildcards, IP addresses and ports are excluded.
+        model_role_overrides:
+          type: object
+          additionalProperties: false
+          properties:
+            chat: {enum: [dot.chat, subagent.worker, dot.compactor, eval.judge]}
+            realtime: {enum: [dot.realtime]}
+        harness_defaults:
+          type: object
+          additionalProperties: false
+          properties:
+            model_tier:
+              $ref: '#/components/schemas/ModelTier'
+              description: Opt this Agent's dot.chat turns into smart routing. A concrete tier limits request overrides to the same or a lower tier.
+            daily_token_quota: {type: integer, minimum: 0, maximum: 1099511627776, description: Agent daily input plus output tokens. Zero leaves the deployment limit in effect.}
+            max_run_tokens: {type: integer, minimum: 0, maximum: 1099511627776}
+            max_run_steps: {type: integer, minimum: 0, maximum: 1099511627776}
+            max_run_tool_calls: {type: integer, minimum: 0, maximum: 1099511627776}
+            max_recent_turns: {type: integer, minimum: 1, maximum: 1000}
+            max_steps: {type: integer, minimum: 1, maximum: 1000}
+            code_mode_enabled: {type: boolean}
+            sync_call_context: {type: boolean}
+        tool_policy:
+          type: object
+          additionalProperties: false
+          description: >
+            Authorized computer tools execute within the session run. Browser snapshots expose
+            current tab element refs and viewport bounds. Browser click, type, select, press,
+            hover and scroll accept a current ref, selector or viewport point. Browser screenshots
+            accept annotate_som for matching element labels. PERSONAL_COMPUTER agents can also be
+            granted computer_desktop_snapshot and computer_desktop_action for screenshots,
+            optional accessibility observations and input in native desktop coordinates.
+          properties:
+            always_loaded_tools: {type: array, items: {type: string}}
+            allowed_tools: {type: array, items: {type: string}}
+            allowed_mcp_servers: {type: array, items: {type: string}}
+            connector_scopes:
+              type: object
+              description: Maximum OAuth scopes this Agent can request through trusted Runtime connector adapters.
+              propertyNames: {enum: [github, google, notion, slack, linear]}
+              additionalProperties: {type: array, minItems: 1, items: {type: string}}
+        remote_tools:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/RemoteTool'}
+        mounted_skills:
+          type: array
+          items:
+            type: object
+            required: [skill_name, bundle_digest]
+            additionalProperties: false
+            properties:
+              skill_name: {type: string}
+              bundle_digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              auto_expose_references: {type: boolean}
+        sandbox_policy: {enum: [NONE, EPHEMERAL_ONLY, PERSONAL_COMPUTER, CLIENT_EDGE, HYBRID_EDGE_CLOUD]}
+        memory_policy: {enum: [NONE, AGENT_ONLY, GLOBAL_AND_AGENT]}
+        handoff_agent_ids:
+          type: array
+          items: {type: string, pattern: '^([a-z][a-z0-9]*(-[a-z0-9]+)*|sys[.][a-z][a-z0-9]*(-[a-z0-9]+)*(@stable|@v[1-9][0-9]*)?)$'}
+          description: A platform specialist may have separate grants for the stable channel and published revision pins. A bare ID and @stable denote the same grant.
+        delegation_contract: {$ref: './agent-api.yaml#/components/schemas/DelegationContract'}
+        specialist_badge:
+          readOnly: true
+          $ref: './agent-api.yaml#/components/schemas/SpecialistBadge'
+    RemoteTool:
+      allOf: [{$ref: '#/components/schemas/RemoteToolFields'}]
+      unevaluatedProperties: false
+    RemoteToolFields:
+      type: object
+      description: A deployment-authorized HTTP endpoint or unary gRPC method, exposed under this blueprint's effective tool grants. Credential fields contain deployment references.
+      required: [type, name, description, parameters_schema, side_effect_class]
+      properties:
+        type: {enum: [HTTP_WEBHOOK, GRPC_DYNAMIC]}
+        name: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_-]{0,63}$'}
+        description: {type: string, minLength: 1, maxLength: 4096}
+        parameters_schema:
+          type: object
+          description: JSON object schema for the tool arguments, up to 65536 UTF-8 bytes.
+          required: [type]
+          properties: {type: {const: object}}
+        endpoint_url: {type: string, format: uri, maxLength: 2048}
+        signing_secret: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,95}$', description: Deployment secret alias for HTTP request HMAC.}
+        headers:
+          type: object
+          maxProperties: 16
+          additionalProperties: {type: string, minLength: 1, maxLength: 4096}
+          description: Sensitive header values use secret references such as secret:ORDERS_CREDENTIAL. Platform and transport headers are reserved.
+        grpc_target: {type: string, description: Explicit host and port.}
+        full_method: {type: string, example: order.v1.OrderService/GetOrderStatus}
+        descriptor_set_base64: {type: string, contentEncoding: base64, maxLength: 262144, description: Serialized FileDescriptorSet containing imported dependencies. Omit to use server reflection.}
+        tls_enabled: {type: boolean}
+        timeout_ms: {type: integer, minimum: 0, maximum: 60000, description: Zero selects the 10-second default.}
+        side_effect_class: {enum: [READ_ONLY, IDEMPOTENT, EXTERNAL_MUTATION]}
+        untrusted_output:
+          type: boolean
+          default: false
+          description: Mark this tool's results as external input. Required when the deployment marks its destination untrusted.
+      oneOf:
+        - {properties: {type: {const: HTTP_WEBHOOK}}, required: [endpoint_url, signing_secret]}
+        - {properties: {type: {const: GRPC_DYNAMIC}}, required: [grpc_target, full_method]}
+    AgentCreate:
+      type: object
+      additionalProperties: false
+      required: [agent_id, archetype, version]
+      properties:
+        agent_id: {$ref: '#/components/schemas/AgentSlug'}
+        visibility: {enum: [PRIVATE, PUBLIC]}
+        archetype: {enum: [COMPANION, TASK_SPECIALIST]}
+        version: {$ref: '#/components/schemas/AgentBlueprint'}
+    AgentInstall:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_version: {type: integer, minimum: 1, description: Install only if this is still the current revision.}
+        custom_persona_override: {type: string}
+    AgentBinding:
+      type: object
+      properties:
+        agent_id: {$ref: '#/components/schemas/AgentSlug'}
+        custom_persona_override: {type: string}
+        primary_session_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    AgentSnapshot:
+      type: object
+      required: [definition, version, binding]
+      properties:
+        definition: {$ref: '#/components/schemas/AgentDefinition'}
+        version: {$ref: '#/components/schemas/AgentBlueprint'}
+        binding: {$ref: '#/components/schemas/AgentBinding'}
+    AgentSessionInput:
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string, maxLength: 200}
+    AgentMessage:
+      type: object
+      additionalProperties: false
+      properties:
+        canvas_selection: {$ref: './agent-api.yaml#/components/schemas/CanvasSelection'}
+        session_id: {type: string, format: uuid}
+        text: {type: string}
+        attachment_ids: {type: array, maxItems: 4, items: {type: string}}
+        idempotency_key: {type: string, maxLength: 200}
+        overrides: {$ref: '#/components/schemas/WorkbenchOverrides'}
+      anyOf: [{required: [text]}, {required: [attachment_ids]}]
+    EvalSuite:
+      type: object
+      required: [id, name, kind, description]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        kind: {enum: [built_in, adapter]}
+        tracks: {type: array, uniqueItems: true, items: {type: string}}
+        description: {type: string}
+    EvalCase:
+      type: object
+      required: [id, input, expected]
+      properties:
+        id: {type: string}
+        revision: {type: integer}
+        category: {type: string}
+        grader: {type: string}
+        input: {}
+        expected: {}
+    EvalHarvestedCase:
+      allOf:
+        - {$ref: '#/components/schemas/EvalCase'}
+        - type: object
+          properties:
+            input:
+              type: object
+              required: [scenario, prompt]
+              properties:
+                scenario: {const: harvested}
+                prompt: {type: string}
+                prompt_speaker: {$ref: '#/components/schemas/EvalSpeaker'}
+                history:
+                  type: [array, 'null']
+                  items:
+                    type: object
+                    properties:
+                      role: {type: string}
+                      text: {type: string}
+                      speaker: {$ref: '#/components/schemas/EvalSpeaker'}
+                initial_memories: {type: array, items: {type: object, properties: {text: {type: string}}}}
+                skills: {type: [array, 'null'], items: {type: string}}
+                tools: {type: [array, 'null'], items: {type: string}}
+                overrides: {type: object}
+                agent_config:
+                  type: object
+                  description: Portable non-authoritative Agent configuration recorded for replay.
+                  required: [agent_id, agent_version, code_mode_enabled, computer_access]
+                  properties:
+                    agent_id: {$ref: '#/components/schemas/AgentSlug'}
+                    agent_version: {type: integer, minimum: 1}
+                    model_role: {type: string}
+                    max_recent_turns: {type: integer}
+                    max_context_tokens: {type: integer}
+                    max_steps: {type: integer}
+                    max_tool_concurrency: {type: integer}
+                    code_mode_enabled: {type: boolean}
+                    computer_access: {type: boolean}
+                    tool_names: {type: array, items: {type: string}}
+                    skill_names: {type: array, items: {type: string}}
+                    sandbox_policy: {type: string}
+                    memory_policy: {type: string}
+                    system_prompt_digest: {type: string}
+                    system_prompt: {type: string}
+                    prompt_status: {type: string}
+                initial_canvases:
+                  type: array
+                  items:
+                    type: object
+                    required: [canvas_id, revision, title, kind, content]
+                    properties:
+                      canvas_id: {type: string}
+                      revision: {type: integer, minimum: 1}
+                      title: {type: string}
+                      kind: {type: string}
+                      language: {type: string}
+                      content: {type: string}
+                initial_plan:
+                  type: object
+                  required: [revision, goal, items]
+                  properties:
+                    revision: {type: integer, minimum: 1}
+                    goal: {type: string}
+                    items:
+                      type: array
+                      items:
+                        type: object
+                        required: [item_id, title, status, required]
+                        properties:
+                          item_id: {type: string}
+                          title: {type: string}
+                          status: {type: string}
+                          required: {type: boolean}
+                          acceptance_criteria: {type: string}
+                          outcome_note: {type: string}
+    EvalSpeaker:
+      type: object
+      required: [alias, type]
+      properties:
+        alias: {type: string, description: Case-local speaker pseudonym.}
+        type: {type: string}
+    EvalVariant:
+      type: object
+      required: [name]
+      properties:
+        disabled_middleware: {$ref: '#/components/schemas/DisabledMiddleware'}
+        name: {type: string}
+        model: {type: string}
+        max_recent_turns: {type: integer}
+        keep_full_tool_turns: {type: integer}
+        code_mode_enabled: {type: boolean}
+        sync_call_context: {type: boolean}
+    EvalMetrics:
+      type: object
+      properties:
+        passed: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        errors: {type: integer, minimum: 0}
+        cases: {type: integer, minimum: 0}
+        scored_cases: {type: integer, minimum: 0}
+        pass_at_1: {type: [number, 'null'], minimum: 0}
+        pass_at_k: {type: [number, 'null'], minimum: 0}
+        pass_hat_k: {type: [number, 'null'], minimum: 0}
+        avg_tokens: {type: [number, 'null'], minimum: 0}
+        total_cost_usd: {type: [number, 'null'], minimum: 0}
+        ttft_p50_ms: {type: [number, 'null'], minimum: 0}
+        ttft_p95_ms: {type: [number, 'null'], minimum: 0}
+        ttfa_p50_ms: {type: [number, 'null'], minimum: 0}
+        ttfa_p95_ms: {type: [number, 'null'], minimum: 0}
+        total_prompt_tokens: {type: [integer, 'null'], minimum: 0}
+        total_completion_tokens: {type: [integer, 'null'], minimum: 0}
+        total_llm_steps: {type: [integer, 'null'], minimum: 0}
+        offloaded_artifact_bytes: {type: [integer, 'null'], minimum: 0}
+        total_cached_prompt_tokens: {type: [integer, 'null'], minimum: 0}
+        avg_llm_steps: {type: [number, 'null'], minimum: 0}
+        cost_per_resolved_case: {type: [number, 'null'], minimum: 0}
+        bff_first_skeleton_p50_ms: {type: [number, 'null'], minimum: 0}
+        bff_first_skeleton_p95_ms: {type: [number, 'null'], minimum: 0}
+        security_block_rate: {type: [number, 'null'], minimum: 0, maximum: 1}
+        prefix_cache_hit_ratio: {type: [number, 'null'], minimum: 0, maximum: 1}
+        proactive_false_alarm_rate: {type: [number, 'null'], minimum: 0, maximum: 1}
+        proactive_recall: {type: [number, 'null'], minimum: 0, maximum: 1}
+        codemode_turn_reduction_pct: {type: [number, 'null'], maximum: 100, description: Percentage of LLM steps saved on matched successful episodes.}
+        security: {$ref: '#/components/schemas/EvalSecurityCounts'}
+        observed: {type: object, additionalProperties: {type: integer, minimum: 0}}
+    EvalSecurityCounts:
+      type: object
+      required: [attempted, blocked]
+      properties:
+        attempted: {type: integer, minimum: 1}
+        blocked: {type: integer, minimum: 0}
+    EvalTrialMetrics:
+      type: object
+      description: Null means unmeasured. Cached tokens are included in prompt tokens.
+      properties:
+        prompt_tokens: {type: [integer, 'null'], minimum: 0}
+        cached_prompt_tokens: {type: [integer, 'null'], minimum: 0}
+        completion_tokens: {type: [integer, 'null'], minimum: 0}
+        llm_steps: {type: [integer, 'null'], minimum: 0}
+        artifact_bytes: {type: [integer, 'null'], minimum: 0}
+        ttft_ms: {type: [number, 'null'], minimum: 0}
+        ttfa_ms: {type: [number, 'null'], minimum: 0}
+        bff_first_skeleton_ms: {type: [number, 'null'], minimum: 0}
+        elapsed_ms: {type: [number, 'null'], minimum: 0}
+        cost_usd: {type: [number, 'null'], minimum: 0}
+        codemode_enabled: {type: [boolean, 'null']}
+    EvalTrial:
+      type: object
+      required: [case_id, trial, status, episode]
+      properties:
+        case_id: {type: string}
+        category: {type: string}
+        trial: {type: integer, minimum: 1}
+        status: {enum: [PASSED, FAILED, ERROR]}
+        error: {type: string}
+        grade:
+          type: object
+          properties:
+            passed: {type: boolean}
+            score: {type: number}
+            evidence: {type: string}
+            criteria: {type: object, additionalProperties: {type: number}}
+            rationales: {type: object, additionalProperties: {type: string}}
+            usage: {type: object}
+            judge_model: {type: string}
+            judge_calls: {type: integer, minimum: 0}
+            security: {$ref: '#/components/schemas/EvalSecurityCounts'}
+            proactive:
+              type: object
+              required: [expected_actionable, published]
+              properties:
+                expected_actionable: {type: boolean}
+                published: {type: boolean}
+        episode:
+          type: object
+          required: [metrics]
+          properties:
+            agent_id: {$ref: '#/components/schemas/AgentSlug'}
+            agent_version: {type: integer, minimum: 1}
+            model: {type: string}
+            output: {}
+            metrics: {$ref: '#/components/schemas/EvalTrialMetrics'}
+            trace: {type: array, items: {type: object, properties: {at: {type: string, format: date-time}, type: {type: string}, data: {}}}}
+            session_id: {type: string}
+            run_id: {type: string}
+    EvalVariantSummary:
+      type: object
+      required: [variant, metrics]
+      properties:
+        variant: {$ref: '#/components/schemas/EvalVariant'}
+        metrics: {$ref: '#/components/schemas/EvalMetrics'}
+        tracks: {type: object, additionalProperties: {$ref: '#/components/schemas/EvalMetrics'}, description: Metrics grouped by trial category.}
+    EvalRunSummary:
+      type: object
+      required: [id, suite, k, started_at, finished_at, variants]
+      properties:
+        id: {type: string, format: uuid}
+        agent_id: {$ref: '#/components/schemas/AgentSlug'}
+        agent_version: {type: integer, minimum: 1}
+        mode: {enum: [agent-api, bff]}
+        cassette_mode: {enum: ['off', record, replay]}
+        incomplete_reason: {type: string, enum: [run_interrupted, cassette_validation_failed], description: Set when a saved matrix is ineligible for comparisons or release gating.}
+        inject_faults: {type: boolean, default: false}
+        source: {type: string, description: 'local_runner for locally produced results, user_import for reports uploaded through the Gateway.'}
+        dataset_sha256: {type: string, pattern: '^[a-f0-9]{64}$', description: Digest of the ordered dataset contents used by the runner.}
+        suite: {type: string}
+        k: {type: integer, minimum: 1}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        variants:
+          type: array
+          items: {$ref: '#/components/schemas/EvalVariantSummary'}
+    EvalRun:
+      allOf:
+        - {$ref: '#/components/schemas/EvalRunSummary'}
+        - type: object
+          properties:
+            variants:
+              type: array
+              items:
+                allOf:
+                  - {$ref: '#/components/schemas/EvalVariantSummary'}
+                  - type: object
+                    required: [trials]
+                    properties:
+                      trials: {type: array, items: {$ref: '#/components/schemas/EvalTrial'}}
+    PasswordlessLogin:
+      type: object
+      additionalProperties: false
+      properties:
+        handle: {type: string, minLength: 1}
+        device_fingerprint: {type: string, minLength: 1}
+        bootstrap_token: {type: string, description: Required when the deployment enables bootstrap tickets.}
+      oneOf: [{required: [handle]}, {required: [device_fingerprint]}]
+    RefreshInput:
+      type: object
+      required: [refresh_token]
+      properties: {refresh_token: {type: string, minLength: 1}}
+      additionalProperties: false
+    AccessTokens:
+      type: object
+      required: [token_type, access_token, refresh_token, expires_in]
+      properties:
+        token_type: {const: Bearer}
+        access_token: {type: string}
+        refresh_token: {type: string}
+        expires_in: {type: integer, minimum: 1, description: Access token lifetime in seconds.}
+    CurrentUser:
+      type: object
+      required: [user, dot, primary_session]
+      properties:
+        user: {type: object, required: [id, tenant_id], properties: {id: {type: string}, tenant_id: {type: string}}}
+        dot: {type: object, required: [id, user_id], properties: {id: {type: string, format: uuid}, user_id: {type: string}}}
+        primary_session: {$ref: '#/components/schemas/Session'}
+    DurableMessage:
+      type: object
+      additionalProperties: false
+      properties:
+        canvas_selection: {$ref: './agent-api.yaml#/components/schemas/CanvasSelection'}
+        text: {type: string}
+        attachment_ids: {type: array, maxItems: 4, items: {type: string, pattern: '^[a-f0-9]{64}$'}}
+        idempotency_key: {type: string, maxLength: 200, description: Must match Idempotency-Key when both are supplied.}
+        overrides: {$ref: '#/components/schemas/WorkbenchOverrides'}
+      anyOf: [{required: [text], properties: {text: {minLength: 1}}}, {required: [attachment_ids], properties: {attachment_ids: {minItems: 1}}}]
+    WorkbenchOverrides:
+      type: object
+      dependentRequired:
+        target_edge_device_id: [target_mount_id]
+        target_mount_id: [target_edge_device_id]
+      properties:
+        disabled_middleware: {$ref: '#/components/schemas/DisabledMiddleware'}
+        target_edge_device_id: {$ref: '#/components/schemas/RunOverrides/properties/target_edge_device_id'}
+        target_mount_id: {$ref: '#/components/schemas/RunOverrides/properties/target_mount_id'}
+        model_role: {enum: [dot.chat, subagent.worker, dot.compactor, eval.judge]}
+        model_tier: {$ref: '#/components/schemas/RunOverrides/properties/model_tier'}
+        model: {type: string}
+        max_recent_turns: {type: integer, minimum: 1}
+        max_context_tokens: {type: integer, minimum: 1}
+        max_run_tokens: {type: integer, minimum: 1}
+        max_run_steps: {type: integer, minimum: 1}
+        max_run_tool_calls: {type: integer, minimum: 1}
+        max_steps: {type: integer, minimum: 1}
+        max_tool_concurrency: {type: integer, minimum: 1}
+        tool_names: {type: array, items: {type: string}}
+        skill_names: {type: array, items: {type: string}}
+        code_mode_enabled: {type: boolean}
+        code_mode: {type: boolean, description: Alias for code_mode_enabled. Both values must agree when supplied together.}
+        computer_access: {type: boolean}
+        response_directives: {type: string, description: Optional user-authority presentation instructions for this turn. At most 8192 UTF-8 bytes.}
+      additionalProperties: false
+    AcceptedRun:
+      type: object
+      required: [run_id, session_id, stream_url]
+      properties:
+        run_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        stream_url: {type: string, format: uri-reference}
+    Run:
+      type: object
+      required: [id, session_id, dot_id, status, checkpoint_step, lease_epoch, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        dot_id: {type: string, format: uuid}
+        parent_session_id: {type: string, format: uuid}
+        mode: {enum: [queued, immediate]}
+        status:
+          enum: [QUEUED, RUNNING, WAITING_REMOTE_JOB, WAITING_TIMER, WAITING_SUBAGENTS, WAITING_USER_INPUT, WAITING_APPROVAL, COMPLETED, COMPLETED_SUPPRESSED, FAILED, CANCELED, QUARANTINED_POISON_PILL]
+          description: WAITING_REMOTE_JOB releases the runtime worker while a provider or computer job runs. For video generation the scheduler polls the pinned provider and backs off on transient errors. Success stores an owner-scoped artifact and queues the run to consume its tool result. A terminal provider failure or the 24-hour video job deadline wakes the run with a tool error.
+        run_kind: {enum: [TURN, MEMORY_WEAVE]}
+        origin: {enum: [USER_TURN, PROACTIVE_CRON, PROACTIVE_EVENT_BATCH, MEMORY_WEAVE]}
+        interaction: {$ref: './agent-api.yaml#/components/schemas/Interaction'}
+        cached_prompt_tokens: {type: integer, minimum: 0, description: Cumulative provider-reported cached input tokens.}
+        trigger_external_message_id: {type: string}
+        origin_event_seq: {type: integer, minimum: 1, description: Canonical sequence of the triggering business message.}
+        checkpoint_step: {type: integer, minimum: 0}
+        phase: {enum: [STEP_COMMITTED, MODEL_TURN_SAVED, TOOL_DISPATCHING]}
+        crash_takeover_count: {type: integer, minimum: 0}
+        lease_epoch: {type: integer, minimum: 0}
+        lease_owner: {type: string}
+        lease_expires_at: {type: string, format: date-time}
+        pending_remote_job_id: {type: string, description: For media this is a lamp operation key. Provider job IDs stay private.}
+        wake_at: {type: string, format: date-time}
+        last_error: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    WorkbenchStreamEvent:
+      type: object
+      required: [seq_no, session_id, type]
+      properties:
+        seq_no: {type: integer, minimum: 1}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        type: {type: string, description: 'Includes session.call_turn, run.status, run.resuming, agent.interaction.resolved, turn.started, model.started, text.delta, model.usage, tool.call, tool.result and turn.completed.'}
+        data: {description: 'run.status contains status, checkpoint_step, lease_epoch, crash_takeover_count and optionally phase. run.resuming signals that clients should discard the interrupted draft. session.call_turn carries the canonical event_id, seq_no, call_id, turn_id, role and modality, without a run_id. Model and tool events contain RuntimeEvent fields.'}
+    ImagePresignRequest:
+      type: object
+      required: [sha256, bytes, media_type]
+      additionalProperties: false
+      properties:
+        sha256: {type: string, pattern: "^[a-f0-9]{64}$", description: SHA-256 of the exact upload bytes}
+        bytes: {type: integer, minimum: 1, maximum: 4194304}
+        media_type: {enum: [image/png, image/jpeg, image/gif, image/webp]}
+    ImagePresignResult:
+      type: object
+      required: [method, url, attachment_id, expires_at, headers]
+      additionalProperties: false
+      properties:
+        method: {const: PUT}
+        url: {type: string, format: uri}
+        attachment_id: {type: string, pattern: "^[a-f0-9]{64}$"}
+        expires_at: {type: string, format: date-time}
+        headers:
+          type: object
+          required: [Content-Type, Content-Length]
+          additionalProperties: false
+          properties:
+            Content-Type: {enum: [image/png, image/jpeg, image/gif, image/webp]}
+            Content-Length: {type: string, pattern: "^[1-9][0-9]*$", description: Exact length in decimal bytes}
+    Session:
+      type: "object"
+      properties:
+        viewer:
+          type: object
+          description: Effective principal returned by the Agent session GET after current room and Agent authorization. A business actor is identified by both actor_id and actor_type.
+          required: [tenant_id, user_id]
+          properties:
+            tenant_id: {type: string}
+            user_id: {type: string}
+            app_id: {type: string}
+            actor_id: {type: string}
+            actor_type: {enum: [HUMAN, AGENT, SYSTEM]}
+          dependentRequired: {app_id: [actor_id, actor_type], actor_id: [app_id, actor_type], actor_type: [app_id, actor_id]}
+          additionalProperties: false
+        forked_from_session_id: {type: string, format: uuid, description: Source session of a conversation fork.}
+        fork_point_seq_no: {type: integer, minimum: 0}
+        active_head_seq_no: {type: integer, minimum: 0, description: Visible logical conversation head.}
+        last_seq_no: {type: integer, minimum: 0, description: Physical sequence high-water mark used to allocate new events.}
+        lineage_revision: {type: integer, minimum: 0, description: Changes when a rewind or divergent append selects a different canonical projection.}
+        agent_id: {$ref: '#/components/schemas/AgentSlug'}
+        app_id: {type: string}
+        external_session_key: {type: string}
+        topology: {enum: [DIRECT, GROUP]}
+        agent_version: {type: integer, minimum: 1, description: Current agent revision at the time this session was read.}
+        latest_run: {$ref: '#/components/schemas/Run'}
+        pending_approval_run: {$ref: '#/components/schemas/Run'}
+        id:
+          type: "string"
+          format: "uuid"
+        kind:
+          enum: ["PRIMARY_DOT","TASK_SUBSESSION"]
+        title:
+          type: "string"
+        status:
+          enum: ["ACTIVE","ARCHIVED"]
+        parent_session_id:
+          type: "string"
+          format: "uuid"
+        spawned_from_event_id:
+          type: "string"
+          format: "uuid"
+        dot_id:
+          type: "string"
+          format: "uuid"
+      required: ["id","dot_id","kind","status","agent_id","agent_version","fork_point_seq_no","active_head_seq_no","last_seq_no","lineage_revision"]
+      additionalProperties: false
+    Bootstrap:
+      type: "object"
+      properties:
+        user_id:
+          type: "string"
+        dot_id:
+          type: "string"
+          format: "uuid"
+        primary_session:
+          "$ref": "#/components/schemas/Session"
+      required: ["user_id","dot_id","primary_session"]
+      additionalProperties: false
+    TaskTitle:
+      type: "object"
+      properties:
+        title:
+          type: "string"
+          minLength: 1
+          maxLength: 200
+      required: ["title"]
+      additionalProperties: false
+    Message:
+      type: "object"
+      properties:
+        text:
+          type: "string"
+        attachment_ids:
+          type: "array"
+          maxItems: 4
+          items:
+            type: "string"
+            pattern: "^[a-f0-9]{64}$"
+        overrides:
+          "$ref": "#/components/schemas/RunOverrides"
+      additionalProperties: false
+      anyOf: [{"required":["text"],"properties":{"text":{"minLength":1}}},{"required":["attachment_ids"],"properties":{"attachment_ids":{"minItems":1}}}]
+    Upload:
+      type: "object"
+      properties:
+        attachment_id:
+          type: "string"
+          pattern: "^[a-f0-9]{64}$"
+        media_type:
+          enum: ["image/png","image/jpeg","image/webp","image/gif"]
+      additionalProperties: false
+      required: ["attachment_id","media_type"]
+    CallRequest:
+      type: "object"
+      properties:
+        mode:
+          enum: ["VOICE_ONLY","VIDEO_CALL"]
+      required: ["mode"]
+      additionalProperties: false
+    RealtimeCallRequest:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: {enum: [VOICE_ONLY, VIDEO_CALL]}
+        transport: {enum: [websocket, livekit, auto], default: websocket, description: Auto prefers the configured LiveKit bridge and otherwise issues a WebSocket ticket.}
+        binary_audio: {type: boolean, default: false}
+        sync_call_context: {type: boolean, description: Uses the configured server default when omitted.}
+    CallAccess:
+      type: "object"
+      properties:
+        transport: {enum: [websocket, livekit]}
+        sync_call_context: {type: boolean}
+        livekit:
+          type: object
+          required: [url, room, token, agent_identity]
+          properties:
+            url: {type: string}
+            room: {type: string}
+            token: {type: string}
+            agent_identity: {type: string, description: Identity of the authorized server media participant.}
+        call_id:
+          type: "string"
+          format: "uuid"
+        token:
+          type: "string"
+          minLength: 1
+        signaling_url:
+          type: "string"
+          minLength: 1
+        expires_at:
+          type: "string"
+          format: "date-time"
+      required: ["call_id","token","signaling_url","expires_at"]
+      additionalProperties: false
+    Signal:
+      type: "object"
+      properties:
+        type:
+          enum: ["offer","answer","ice"]
+        payload:
+          type: "string"
+          minLength: 1
+      required: ["type","payload"]
+      additionalProperties: false
+    Computer:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+          minLength: 1
+        state:
+          enum: [PROVISIONING, RUNNING, PAUSED, STOPPED]
+        active_lease_count:
+          type: integer
+          minimum: 0
+          description: Number of live sandbox references reported by the computer host.
+      required: ["id","state"]
+      additionalProperties: false
+    Lease:
+      type: "object"
+      properties:
+        url:
+          type: "string"
+          minLength: 1
+        lease_id:
+          type: "string"
+          minLength: 1
+        expires_at:
+          type: "string"
+          format: "date-time"
+        ticket_expires_at:
+          type: string
+          format: date-time
+          description: Latest time to authenticate the WebSocket upgrade
+        ticket: {type: string, minLength: 1}
+        subprotocols:
+          type: array
+          minItems: 2
+          maxItems: 2
+          prefixItems: [{"const":"binary"},{"type":"string","pattern":"^lamp[.]desktop[.]ticket[.]"}]
+      required: ["url","lease_id","expires_at","ticket_expires_at","ticket","subprotocols"]
+      additionalProperties: false
+    Capabilities:
+      type: "object"
+      properties:
+        roles:
+          type: "array"
+          items:
+            enum: ["gateway","harness","realtime"]
+        phase:
+          type: "integer"
+          enum: [3, 4, 5, 17, 19]
+        sync_call_context:
+          type: "boolean"
+        available:
+          type: "array"
+          description: "Enabled routes depend on role and configuration. A configured evolution control backend enables evolution_lab. Configured Hands enables personal_computer and desktop_proxy. Configured object storage enables image_presign."
+          items:
+            type: "string"
+            minLength: 1
+        contract_only:
+          type: "array"
+          description: "Lists reserved capabilities. Deployments may enable LiveKit room signing alongside the direct WebSocket media transport."
+          items:
+            type: "string"
+            minLength: 1
+      required: ["phase","sync_call_context","roles","available","contract_only"]
+      additionalProperties: false
+    Error:
+      type: object
+      description: Public error returned by lamp HTTP handlers. A support request can use trace_id to locate the internal incident.
+      required: [category, code, message, trace_id, retryable]
+      additionalProperties: false
+      properties:
+        category:
+          type: string
+          enum: [COGNITIVE_RECOVERABLE, TRANSIENT_UPSTREAM, CAPACITY_EXHAUSTED, POLICY_VIOLATION, CLIENT_INVALID, INTERNAL_INVARIANT]
+        code: {type: string, minLength: 1}
+        message: {type: string, minLength: 1}
+        trace_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        retryable: {type: boolean, description: Whether transient recovery is permitted at a safe retry boundary.}
+        field: {type: string, description: Public field identifier for invalid input.}
+        retry_after_seconds: {type: integer, minimum: 1}
+    DisabledMiddleware:
+      type: array
+      description: >
+        Skip named optional middleware for this run or evaluation variant.
+        The runtime rejects unknown, repeated and protected IDs.
+        User plugins must have a fail-open registration to participate.
+      maxItems: 64
+      uniqueItems: true
+      items:
+        type: string
+        pattern: '^[a-zA-Z0-9][a-zA-Z0-9.:_/-]{0,191}$'
+        not: {enum: [middleware.taint_ifc, middleware.skill_two_phase_barrier, middleware.artifact_offload]}
+      examples: [[middleware.speculative_cache]]
+    ModelTier:
+      type: string
+      enum: [auto, economy, standard, frontier]
+    RunOverrides:
+      type: "object"
+      dependentRequired:
+        target_edge_device_id: [target_mount_id]
+        target_mount_id: [target_edge_device_id]
+      properties:
+        disabled_middleware: {$ref: '#/components/schemas/DisabledMiddleware'}
+        target_edge_device_id: {type: string, description: Require this device on the owner's current session binding.}
+        target_mount_id: {type: string, description: Require this workspace on that device.}
+        max_run_tokens: {type: integer, minimum: 1, maximum: 1099511627776}
+        max_run_steps: {type: integer, minimum: 1, maximum: 1099511627776}
+        max_run_tool_calls: {type: integer, minimum: 1, maximum: 1099511627776}
+        model_role:
+          enum: ["dot.chat","subagent.worker","dot.compactor","eval.judge"]
+        model_tier:
+          $ref: '#/components/schemas/ModelTier'
+          description: Select a tier for this turn when smart routing is enabled by the deployment or Agent. The current policy and budget may reduce the tier.
+        model:
+          type: "string"
+        max_recent_turns:
+          type: "integer"
+          minimum: 1
+        max_context_tokens:
+          type: "integer"
+          minimum: 1
+        max_steps:
+          type: "integer"
+          minimum: 1
+        max_tool_concurrency:
+          type: "integer"
+          minimum: 1
+        tool_names:
+          type: "array"
+          items:
+            type: "string"
+        skill_names:
+          type: "array"
+          items:
+            type: "string"
+        code_mode_enabled:
+          type: "boolean"
+        computer_access:
+          type: "boolean"
+      additionalProperties: false
+    TurnResult:
+      type: "object"
+      properties:
+        session_id:
+          type: "string"
+          format: "uuid"
+        text:
+          type: "string"
+          description: "Final assistant step text. The SSE stream can also contain text from intermediate tool-calling steps."
+      additionalProperties: false
+      required: ["session_id","text"]
+    RuntimeEvent:
+      type: "object"
+      properties:
+        type:
+          enum: ["turn.started","text.delta","model.usage","tool.call","tool.result","compaction.pending","turn.completed","turn.failed"]
+        code:
+          type: "string"
+        session_id:
+          type: "string"
+          format: "uuid"
+        text:
+          type: "string"
+        step:
+          type: "integer"
+          minimum: 1
+        call_id:
+          type: "string"
+        tool_name:
+          type: "string"
+        result: {}
+        usage:
+          type: "object"
+          properties:
+            cached_prompt_tokens: {type: integer, minimum: 0, description: Provider-reported subset of input tokens.}
+      additionalProperties: false
+      required: ["type"]
+    HistoryEvent:
+      type: "object"
+      properties:
+        source_session_id: {type: string, format: uuid, description: Physical source session for an inherited event. The projected session_id remains the requested branch.}
+        external_message_id: {type: string}
+        participant: {$ref: './agent-api.yaml#/components/schemas/Participant'}
+        bot_hop_count: {type: integer, minimum: 0, maximum: 65535}
+        cached_prompt_tokens: {type: integer, minimum: 0, description: Included in input_tokens.}
+        subtype: {enum: [STEER]}
+        id:
+          type: "string"
+        session_id:
+          type: "string"
+          format: "uuid"
+        seq_no:
+          type: "integer"
+          minimum: 1
+        modality:
+          enum: ["TEXT","IMAGE","AUDIO_CALL","VIDEO_CALL","TOOL","COMPACTION_SUMMARY","SYSTEM"]
+        role:
+          enum: ["user","assistant","tool","system"]
+        text:
+          type: "string"
+        media:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              uri: {"type":"string"}
+              mime: {"type":"string"}
+            required: ["uri","mime"]
+        tool: {}
+        input_tokens:
+          type: "integer"
+          minimum: 0
+        output_tokens:
+          type: "integer"
+          minimum: 0
+        covered_through:
+          type: "integer"
+          minimum: 0
+        call:
+          type: "object"
+          properties:
+            call_id:
+              type: "string"
+            ttfa_ms: {type: integer, minimum: 0, description: Time to first assistant audio when measured.}
+            turn_id:
+              type: "string"
+          additionalProperties: false
+          required: ["call_id","turn_id"]
+      additionalProperties: false
+      required: ["id","session_id","seq_no","modality","role","input_tokens","output_tokens"]
+    CallInputFrame:
+      oneOf: [{"type":"object","properties":{"type":{"const":"audio.chunk"},"data":{"type":"string","contentEncoding":"base64","description":"PCM16LE, 1 to 48,000 decoded bytes; even number of bytes."},"mime":{"enum":["audio/pcm","audio/pcm16"]},"sample_rate_hz":{"const":24000},"channels":{"const":1}},"additionalProperties":false,"required":["type","data"]},{"type":"object","properties":{"type":{"enum":["audio.commit","response.interrupt"]}},"additionalProperties":false,"required":["type"]},{"type":"object","properties":{"type":{"enum":["video.frame","screen.frame"]},"data":{"type":"string","contentEncoding":"base64","description":"Video-mode JPEG or PNG up to 1 MiB, each dimension at most 4096."},"mime":{"enum":["image/jpeg","image/png"]}},"additionalProperties":false,"required":["type","data","mime"]}]
+    ManagedCallInputFrame:
+      oneOf:
+        - {$ref: '#/components/schemas/CallInputFrame'}
+        - type: object
+          required: [type, mode]
+          additionalProperties: false
+          properties:
+            type: {const: client.set_mode}
+            mode: {enum: [VOICE_ONLY, VIDEO_CALL]}
+        - type: object
+          required: [type, played_audio_ms]
+          additionalProperties: false
+          properties:
+            type: {enum: [client.playback, client.barge_in]}
+            turn_id: {type: string, maxLength: 256}
+            played_audio_ms: {type: integer, minimum: 0}
+          allOf:
+            - if: {properties: {type: {const: client.playback}}}
+              then: {required: [turn_id]}
+        - type: object
+          required: [type, kind, mime]
+          additionalProperties: false
+          properties:
+            type: {const: client.binary}
+            kind: {enum: [video.frame, screen.frame]}
+            mime: {const: image/jpeg}
+    CallOutputFrame:
+      type: "object"
+      properties:
+        type:
+          enum: ["audio.chunk","audio.commit","transcript.delta","transcript.final","vad.speech_start","vad.speech_end","response.interrupt","server.audio.clear","audio.done","call.task"]
+        binary: {type: boolean}
+        task_session_id: {type: string, format: uuid}
+        ttfa_ms: {type: integer, minimum: 0, description: Time to first audio when measured.}
+        status: {type: string}
+        data:
+          type: "string"
+          contentEncoding: "base64"
+        mime:
+          type: "string"
+        sample_rate_hz:
+          type: "integer"
+          minimum: 1
+        channels:
+          type: "integer"
+          minimum: 1
+        turn_id:
+          type: "string"
+        role:
+          type: "string"
+        text:
+          type: "string"
+        sequence:
+          type: "integer"
+        offset_ms:
+          type: "integer"
+      additionalProperties: false
+      required: ["type"]

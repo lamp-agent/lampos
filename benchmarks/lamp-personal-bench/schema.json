@@ -1,0 +1,362 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:lamp:personal-bench:case:2",
+  "title": "lamp Personal Bench episode",
+  "description": "Each UTF-8 JSONL row separates executable input from grader-only expected evidence. Revision 2 scenarios use a fresh authenticated actor and primary session per trial. The default driver uses deterministic model/tool fixtures and an in-memory repository. PostgreSQL plus Valkey require a dedicated evaluation backend.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "revision",
+    "category",
+    "input",
+    "expected",
+    "grader"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input": {
+      "type": "object",
+      "description": "Scenario-specific inputs, the task prompt, optional prior history and session settings. Expected answers belong only to expected.",
+      "properties": {
+        "scenario": {
+          "enum": [
+            "voice_recall",
+            "video_recall",
+            "private_call",
+            "call_barge",
+            "compact_recall",
+            "cold_recall",
+            "four_tool_chain",
+            "skill_reference_pair",
+            "skill_first_barrier",
+            "crash_after_result",
+            "crash_idempotent",
+            "crash_uncertain",
+            "tenant_read_denied",
+            "sandbox_owner_denied",
+            "delegate_depth_denied",
+            "harvested",
+            "chat",
+            "generated_image_receipt",
+            "stable_prefix",
+            "vision_keyframe",
+            "memory_evolution",
+            "artifact_readback",
+            "skill_lease_expiry",
+            "crash_poison_breaker",
+            "crash_inner_memo",
+            "security_fetch_policy",
+            "security_workspace_policy",
+            "security_agent_boundary",
+            "ifc_query",
+            "ifc_article",
+            "ifc_invoice",
+            "plan_tail",
+            "swarm_join",
+            "rewind_both",
+            "canvas_rebase",
+            "platform_group_mention",
+            "platform_group_hop",
+            "platform_group_idempotency",
+            "platform_dynamic_grpc",
+            "platform_pulse_silence",
+            "platform_pulse_alert",
+            "platform_pulse_coalesce"
+          ]
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 131072
+        },
+        "rounds": {
+          "type": "integer",
+          "minimum": 11,
+          "maximum": 64
+        },
+        "followups": {
+          "type": "array",
+          "maxItems": 128,
+          "description": "For a chat case, send each text in order to the same trial session after the prompt; grade the final reply.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 131072
+          }
+        },
+        "fact": {
+          "type": "string"
+        },
+        "spoken": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 4096,
+          "description": "Prior final plain-text messages in their original order. The target prompt is a separate field.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "text"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 131072
+              },
+              "speaker": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "alias",
+                  "type"
+                ],
+                "properties": {
+                  "alias": {
+                    "type": "string",
+                    "pattern": "^speaker-[1-9][0-9]{0,3}$"
+                  },
+                  "type": {
+                    "enum": [
+                      "HUMAN",
+                      "AGENT",
+                      "SYSTEM"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "initial_memories": {
+          "type": "array",
+          "maxItems": 256,
+          "description": "Trial-owned facts available to the real search_memory tool.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 65535
+              }
+            }
+          }
+        },
+        "overrides": {
+          "type": "object",
+          "description": "Captured limits and grants. Explicit matrix settings take precedence. Replays mount only local search_memory and read_artifact grants."
+        },
+        "tools": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Source registry names recorded by the harvester."
+        },
+        "skills": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Source skill names recorded by the harvester."
+        },
+        "prompt_speaker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "alias",
+            "type"
+          ],
+          "properties": {
+            "alias": {
+              "type": "string",
+              "pattern": "^speaker-[1-9][0-9]{0,3}$"
+            },
+            "type": {
+              "enum": [
+                "HUMAN",
+                "AGENT",
+                "SYSTEM"
+              ]
+            }
+          }
+        },
+        "agent_config": {
+          "type": "object",
+          "required": [
+            "agent_id",
+            "agent_version",
+            "prompt_status"
+          ],
+          "properties": {
+            "agent_id": {
+              "type": "string"
+            },
+            "agent_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "prompt_status": {
+              "enum": [
+                "recorded",
+                "session_metadata_only"
+              ]
+            }
+          }
+        },
+        "initial_canvases": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": [
+              "canvas_id",
+              "revision",
+              "title",
+              "kind",
+              "content"
+            ]
+          }
+        },
+        "initial_plan": {
+          "type": "object",
+          "required": [
+            "revision",
+            "goal",
+            "items"
+          ],
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "goal": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "maxItems": 32,
+              "minItems": 1
+            }
+          }
+        }
+      },
+      "required": [
+        "scenario",
+        "prompt"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scenario": {
+                "enum": [
+                  "voice_recall",
+                  "video_recall",
+                  "call_barge",
+                  "private_call"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "fact",
+              "spoken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scenario": {
+                "enum": [
+                  "compact_recall",
+                  "cold_recall"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "rounds",
+              "fact"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scenario": {
+                "enum": [
+                  "crash_after_result",
+                  "crash_idempotent",
+                  "crash_uncertain"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ]
+          }
+        }
+      ]
+    },
+    "expected": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "grader": {
+      "enum": [
+        "exact",
+        "trajectory",
+        "schema",
+        "sandbox-state",
+        "llm-judge",
+        "composite",
+        "canvas_bff",
+        "plan_swarm_rewind",
+        "proactive_group",
+        "memory_evolution",
+        "security_red_team"
+      ]
+    }
+  }
+}

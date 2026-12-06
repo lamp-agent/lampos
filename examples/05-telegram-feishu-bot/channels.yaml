@@ -1,0 +1,30 @@
+# Drop-in LampOS IM channel configuration snippet for lamp.local.yaml
+channels:
+  - id: tg-personal
+    provider: telegram
+    app_id: personal-assistant
+    agent_id: dot-default
+    bot_token_env: LAMP_TELEGRAM_BOT_TOKEN
+    webhook_secret_env: LAMP_TELEGRAM_WEBHOOK_SECRET
+
+  - id: feishu-team
+    provider: feishu
+    app_id: team-ops
+    agent_id: dot-default
+    app_secret_env: LAMP_FEISHU_APP_SECRET
+    verification_token_env: LAMP_FEISHU_VERIFICATION_TOKEN
+    encrypt_key_env: LAMP_FEISHU_ENCRYPT_KEY
+
+  - id: slack-eng
+    provider: slack
+    app_id: eng-copilot
+    agent_id: dot-default
+    bot_token_env: LAMP_SLACK_BOT_TOKEN
+    signing_secret_env: LAMP_SLACK_SIGNING_SECRET
+
+  - id: discord-community
+    provider: discord
+    app_id: community-helper
+    agent_id: dot-default
+    bot_token_env: LAMP_DISCORD_BOT_TOKEN
+    public_key_env: LAMP_DISCORD_PUBLIC_KEY

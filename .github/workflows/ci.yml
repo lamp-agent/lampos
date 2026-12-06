@@ -1,0 +1,217 @@
+name: LampOS CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod tidy
+      - run: go build ./cmd/... ./...
+      - name: Build every service for all supported platforms
+        run: make cross-build
+      - run: go vet ./...
+      - name: Install the realtime WebSocket fixture client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lamp-golden-python"
+          "$RUNNER_TEMP/lamp-golden-python/bin/pip" install 'websockets==15.0.1'
+          echo "$RUNNER_TEMP/lamp-golden-python/bin" >> "$GITHUB_PATH"
+      - name: Build the pinned local object store for the Linux golden paths
+        run: docker build -t lamp-golden-minio:ci deploy/minio
+      - name: Run the full race suite including six Linux golden paths
+        env:
+          LAMP_TEST_MINIO_IMAGE: lamp-golden-minio:ci
+          GOFLAGS: -count=1 -timeout=30m
+        run: make test
+      - name: Exercise payload, model and display boundary invariants
+        run: make planes-fuzz
+      - name: Check the native benchmark baseline and run all five external fixtures
+        run: make eval-smoke
+      - name: Verify gate exit codes for accuracy, security and cache regressions
+        run: python3 deploy/tests/phase18_eval_gate.py
+      - name: Check dependency lockfiles
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code -- go.mod go.sum
+
+  postgres-persistence:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: lamp_test
+          POSTGRES_USER: lamp_ci
+          POSTGRES_PASSWORD: ci-only-app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U lamp_ci -d lamp_test"
+          --health-interval=4s --health-timeout=3s --health-retries=30
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="valkey-cli ping"
+          --health-interval=3s --health-timeout=3s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check the PostgreSQL migration manifest against Compose
+        env:
+          LAMP_POSTGRES_PASSWORD: manifest-validation
+          LAMP_MINIO_USER: manifest-validation
+          LAMP_MINIO_PASSWORD: manifest-validation
+        run: |
+          docker compose -f deploy/docker-compose.infra.yml config --format json > "$RUNNER_TEMP/lamp-compose.json"
+          python3 - "$RUNNER_TEMP/lamp-compose.json" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path("deploy/postgres/migrations").resolve()
+          ups = sorted(root.glob("*.up.sql"))
+          assert ups and all(p.is_file() and p.name.startswith(f"{i:04}_") for i, p in enumerate(ups, 1))
+          downs = sorted(root.glob("*.down.sql"))
+          assert all(p.is_file() for p in downs)
+          assert [p.name.replace(".up.sql", ".down.sql") for p in ups] == [p.name for p in downs]
+          config = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          mounts = [v for v in config["services"]["postgres"]["volumes"] if v["target"].startswith("/docker-entrypoint-initdb.d/")]
+          assert [pathlib.Path(v["source"]).resolve() for v in mounts] == ups
+          for v, p in zip(mounts, ups):
+              assert v["target"] == "/docker-entrypoint-initdb.d/" + p.name.replace(".up.sql", ".sql")
+              assert v["read_only"] and v["type"] == "bind" and not v["bind"].get("create_host_path", False)
+          PY
+      - name: Apply, roll back and reapply PostgreSQL migrations
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          db=(docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U lamp_ci -d lamp_test)
+          up=(deploy/postgres/migrations/*.up.sql)
+          for file in "${up[@]}"; do "${db[@]}" < "$file"; done
+          for ((i=${#up[@]}-1; i>=0; i--)); do "${db[@]}" < "${up[i]%.up.sql}.down.sql"; done
+          for file in "${up[@]}"; do "${db[@]}" < "$file"; done
+      - name: Exercise PostgreSQL, pgvector, advisory locks and Valkey under the race detector
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+        run: |
+          go test -p 1 -race -count=1 -v ./computer/lifecycle ./computer/scheduler ./eval/storage ./evolution/storage ./harness/store ./harness/engine ./gateway \
+            -run '^TestPostgres|^TestSharedTenantRateLimitAcrossTwoGateways$|^TestBrowserWorkflow|^TestBrowserEvolution|^TestSpeculativeHoldAcrossReplicas$|^TestSpeculativeNodePressure$|^TestDraftRecallPostgresValkeyAcrossReplicas$|^TestRunOutboxAtomicDeliveryAndDelegatedCorrelation$|^TestOutboxPostgres|^TestLongMemEvalPostgresValkey$|^TestNativePostgres|^TestNativePlatformBusinessAndPulsePostgres$|^TestSwarm|^TestValkeyRewindSameHeadLateFill$|^TestMissionOwnerFleetProjection$'
+          go test -p 1 -race -count=1 -v ./scheduler/... ./harness/memory ./harness/quota ./gateway/preview
+          go test -race -count=1 -v ./gateway -run '^(TestInteropMCPValkey|TestMCPValkey|TestPublicDrillAcrossReplicas|TestSharedDrill|TestEdgeDiscovery)'
+          go test -race -count=1 -v ./pkg/compliance -run 'Cache|LiveStores'
+          go test -race -count=1 ./harness/store -run '^(TestCanvasRevisionLineageAndCAS|TestMutationGeneration|TestMediaJobAtomicParkingFencingAndWake)$/^postgres$'
+          go test -race -count=1 -v ./gateway/edgeregistry -run '^TestSQLDeviceRegistryReplicas$/^postgres$'
+          go test -race -count=1 -v ./computer/edge/routing
+          go test -race -count=1 -v ./pkg/crypto/envelope
+          go test -race -count=1 -v ./pkg/outbox ./gateway -run '^(TestPostgresScopedEnvelopeCredentials|TestPostgresEnvelopeRotationPreservesPushGeneration|TestPostgresA2APushAtomicSignedDelivery|TestTenantAppPostgresEncryptedWebhook|TestTenantAppPostgresRevisionRotation)$'
+      - name: Replay and repair a five-step workflow in an isolated Chromium profile
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome)"
+          test -x "$chrome" && test -x /usr/bin/python3
+          LAMP_TEST_GUEST_CHROMIUM="$chrome" go test -race -count=1 -v -run '^TestBrowserIsolatedChromium$' ./computer/guestd
+          go test -race -c -o "$RUNNER_TEMP/browserflow.test" ./internal/browserflowtest
+          cd internal/browserflowtest
+          sudo env LAMP_TEST_POSTGRES_DSN="$LAMP_TEST_POSTGRES_DSN" LAMP_TEST_GUEST_CHROMIUM="$chrome" \
+            "$RUNNER_TEMP/browserflow.test" -test.v -test.timeout=2m -test.run '^TestBrowserWorkflowRecovery$' | tee "$RUNNER_TEMP/browserflow.log"
+          grep -q '^--- PASS: TestBrowserWorkflowRecovery ' "$RUNNER_TEMP/browserflow.log"
+      - name: Verify experimental session authority and scratch database isolation
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_ARENA_SEPARATE_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_arena_test?sslmode=disable
+        run: |
+          docker exec "$PG_CONTAINER" createdb -U lamp_ci lamp_arena_test
+          go test -race -count=1 ./harness/registry -run '^(TestSessionCanaryPinAndRollback|TestAgentPublicationInstallationAndIsolation)$/^postgres$'
+          go test -race -count=1 ./gateway -run '^TestArena(DatabaseIsolation|ReapsDeadGuardOnly)$'
+      - name: Verify skill evolution, owner approval, canary routing and automatic rollback across five services
+        timeout-minutes: 8
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: make evolution-e2e
+      - name: Check PaaS, proactive output, paired workspaces and Mission Control across service processes
+        timeout-minutes: 8
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          python3 deploy/tests/phase12_paas.py
+          python3 deploy/tests/phase13_pulse.py
+          python3 deploy/tests/phase15_edge.py
+          python3 deploy/tests/phase16_mission.py
+      - name: Build Hands images for crash recovery tests
+        run: |
+          docker build -f computer/images/worker/Dockerfile -t lamp-phase41-worker:ci computer/images
+          docker build -f computer/images/desktop/Dockerfile -t lamp-phase41-desktop:ci .
+      - name: Recover durable runs across drain, abrupt process loss and repeated crashes
+        timeout-minutes: 8
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+          LAMP_TEST_HANDS_WORKER_IMAGE: lamp-phase41-worker:ci
+          LAMP_TEST_HANDS_DESKTOP_IMAGE: lamp-phase41-desktop:ci
+        run: |
+          python3 deploy/tests/phase4_recovery.py
+          python3 deploy/tests/phase41_crash.py
+          python3 deploy/tests/phase41_poison.py
+      - name: Exercise signed calls, media and specialist delegation
+        timeout-minutes: 30
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_ARENA_SEPARATE_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_arena_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+          LAMP_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          LAMP_TEST_S3_BUCKET: lamp-ci
+          LAMP_TEST_S3_REGION: us-east-1
+          LAMP_TEST_S3_ACCESS_KEY: lamp_ci
+          LAMP_TEST_S3_SECRET_KEY: ephemeral-ci-object-store
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lamp-call-tests"
+          "$RUNNER_TEMP/lamp-call-tests/bin/pip" install 'websockets==15.0.1'
+          go test -race -count=1 -run '^TestDynamicGRPCDescriptorReflectionAndBreaker$' ./harness/tools/remote
+          docker build -t lamp-phase5-minio:ci deploy/minio
+          docker run -d --name lamp-phase5-minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER="$LAMP_TEST_S3_ACCESS_KEY" -e MINIO_ROOT_PASSWORD="$LAMP_TEST_S3_SECRET_KEY" \
+            lamp-phase5-minio:ci server /data
+          trap 'docker rm -fv lamp-phase5-minio' EXIT
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 -s "$LAMP_TEST_S3_ENDPOINT/minio/health/ready"
+          docker exec lamp-phase5-minio mkdir -p "/data/$LAMP_TEST_S3_BUCKET"
+          make resilience-e2e
+          make production-e2e
+          make observability-e2e
+          make specialists-primary-e2e
+          make interop-e2e
+          go test -race -count=1 -run '^TestSplitCloudTimeline' ./gateway
+          go test -race -count=1 -run '^(TestSplitCanvasConcurrentHumanSaveAndLineage|TestSplitBusinessArtifactRoomParticipant)$' ./gateway
+          go test -race -count=1 -run '^TestGeneratedArtifactRealSQLAndMinIO$/^postgres$' ./harness/tools/media
+          "$RUNNER_TEMP/lamp-call-tests/bin/python" deploy/tests/phase5_call.py
+          python3 deploy/tests/phase17_canvas_media.py

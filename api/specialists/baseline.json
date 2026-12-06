@@ -1,0 +1,67 @@
+{
+  "sys.code-reviewer": {
+    "version": 1,
+    "track": "code_reviewer_defect_slice",
+    "cases": 5,
+    "passed": 5,
+    "pass_at_1": 1,
+    "constraint_satisfaction": 1,
+    "hallucination_rate": 0,
+    "precision": 1,
+    "recall": 1,
+    "meets_baseline": true,
+    "source": "reference"
+  },
+  "sys.cross-verifier": {
+    "version": 1,
+    "track": "cross_verifier_halu_slice",
+    "cases": 4,
+    "passed": 4,
+    "pass_at_1": 1,
+    "constraint_satisfaction": 1,
+    "hallucination_rate": 0,
+    "precision": 1,
+    "recall": 1,
+    "meets_baseline": true,
+    "source": "reference"
+  },
+  "sys.data-analyst": {
+    "version": 1,
+    "track": "data_analyst_dabench_slice",
+    "cases": 5,
+    "passed": 5,
+    "pass_at_1": 1,
+    "constraint_satisfaction": 1,
+    "hallucination_rate": 0,
+    "precision": 1,
+    "recall": 1,
+    "meets_baseline": true,
+    "source": "reference"
+  },
+  "sys.deep-researcher": {
+    "version": 1,
+    "track": "deep_research_gaia_slice",
+    "cases": 4,
+    "passed": 4,
+    "pass_at_1": 1,
+    "constraint_satisfaction": 1,
+    "hallucination_rate": 0,
+    "precision": 1,
+    "recall": 1,
+    "meets_baseline": true,
+    "source": "reference"
+  },
+  "sys.travel-planner": {
+    "version": 1,
+    "track": "travel_planner_constraint_slice",
+    "cases": 5,
+    "passed": 5,
+    "pass_at_1": 1,
+    "constraint_satisfaction": 1,
+    "hallucination_rate": 0,
+    "precision": 1,
+    "recall": 1,
+    "meets_baseline": true,
+    "source": "reference"
+  }
+}

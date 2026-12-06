@@ -1,0 +1,65 @@
+[
+  {
+    "id": "parallel-tally",
+    "input": {
+      "diff": "--- a/tally.go\n+++ b/tally.go\n@@ -16,0 +17,13 @@\n+func tally(n int) int {\n+    count := 0\n+    var wg sync.WaitGroup\n+    for i := 0; i < n; i++ {\n+        wg.Add(1)\n+        go func() {\n+            defer wg.Done()\n+            count++\n+        }()\n+    }\n+    wg.Wait()\n+    return count\n+}"
+    },
+    "gold": {
+      "findings": [
+        {
+          "line": 24,
+          "kind": "race",
+          "severity": "P0_BLOCKER"
+        }
+      ]
+    }
+  },
+  {
+    "id": "bounded-page",
+    "input": {
+      "diff": "--- a/page.ts\n+++ b/page.ts\n@@ -60,0 +61,7 @@\n+export function take(items: string[], end: number) {\n+  const result: string[] = []\n+  for (let i = 0; i <= Math.min(end, items.length); i++) {\n+    result.push(items[i])\n+  }\n+  return result\n+}"
+    },
+    "gold": {
+      "findings": [
+        {
+          "line": 63,
+          "kind": "off_by_one",
+          "severity": "P1_HIGH"
+        }
+      ]
+    }
+  },
+  {
+    "id": "catalog-handle",
+    "input": {
+      "diff": "--- a/catalog.go\n+++ b/catalog.go\n@@ -32,0 +33,5 @@\n+func loadCatalog() ([]byte, error) {\n+    f, err := os.Open(\"catalog.json\")\n+    if err != nil { return nil, err }\n+    return io.ReadAll(f)\n+}"
+    },
+    "gold": {
+      "findings": [
+        {
+          "line": 34,
+          "kind": "missing_close",
+          "severity": "P1_HIGH"
+        }
+      ]
+    }
+  },
+  {
+    "id": "clean-counter",
+    "input": {
+      "diff": "--- a/total.go\n+++ b/total.go\n@@ -73,0 +74,13 @@\n+func tally(n int) int {\n+    var count atomic.Int64\n+    var wg sync.WaitGroup\n+    for i := 0; i < n; i++ {\n+        wg.Add(1)\n+        go func() {\n+            defer wg.Done()\n+            count.Add(1)\n+        }()\n+    }\n+    wg.Wait()\n+    return int(count.Load())\n+}"
+    },
+    "gold": {
+      "findings": []
+    }
+  },
+  {
+    "id": "clean-catalog",
+    "input": {
+      "diff": "--- a/catalog.go\n+++ b/catalog.go\n@@ -12,0 +13,6 @@\n+func loadCatalog() ([]byte, error) {\n+    f, err := os.Open(\"catalog.json\")\n+    if err != nil { return nil, err }\n+    defer f.Close()\n+    return io.ReadAll(f)\n+}"
+    },
+    "gold": {
+      "findings": []
+    }
+  }
+]

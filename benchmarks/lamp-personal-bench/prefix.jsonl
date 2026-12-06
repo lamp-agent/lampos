@@ -1,0 +1,1 @@
+{"id":"stable-provider-prefix","revision":2,"category":"skill_barrier_codemode_and_offload","input":{"scenario":"stable_prefix","prompt":"Acknowledge the first note briefly.","value":"Acknowledge this second note briefly."},"expected":{"match":{"stable_prefix":true,"distinct_suffix":true}},"grader":"exact"}

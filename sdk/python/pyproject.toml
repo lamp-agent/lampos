@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lampos-sdk"
+version = "1.0.0"
+description = "Official zero-dependency Python SDK for LampOS — Enterprise Self-Evolving Personal Agent OS"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+keywords = ["lampos", "agent-os", "ai-agents", "mcp", "a2a", "durable-execution"]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/lamp-agent/lampos"
+Repository = "https://github.com/lamp-agent/lampos"
+
+[tool.setuptools.packages.find]
+include = ["lampos_sdk*"]

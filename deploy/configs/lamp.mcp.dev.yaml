@@ -1,0 +1,68 @@
+listen: "127.0.0.1:8080"
+dev_ephemeral_identity: true
+sync_call_context: true
+session_cache_ttl: 24h
+storage:
+  driver: memory
+  refresh_ttl_on_hit: true
+media_dir: "var/media"
+skills_dir: ""
+realtime_public_url: ""
+principals:
+  - tenant_id: example
+    user_id: personal
+    token_env: LAMP_USER_TOKEN
+profiles:
+  primary:
+    max_recent_turns: 10
+    max_context_tokens: 8000
+    tool_names: [mcp_clock__utc_time, search_tools, read_artifact, search_memory, get_task_status, spawn_subagent, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+  worker:
+    max_recent_turns: 50
+    max_context_tokens: 64000
+    tool_names: [mcp_clock__utc_time, search_tools, read_artifact, search_memory, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+providers:
+  endpoints:
+    text:
+      protocol: openai-chat
+      base_url: http://127.0.0.1:8081/v1
+      api_key_env: ""
+      model: local-chat
+      timeout: 90s
+      max_concurrency: 1
+    call:
+      protocol: openai-realtime
+      base_url: ws://127.0.0.1:8082/v1/realtime
+      api_key_env: ""
+      model: local-realtime
+      timeout: 10m
+      max_concurrency: 1
+    embed:
+      protocol: openai-embeddings
+      base_url: http://127.0.0.1:8083/v1
+      api_key_env: ""
+      model: local-embed
+      timeout: 20s
+      max_concurrency: 4
+  routes:
+    dot.chat: [text]
+    dot.compactor: [text]
+    dot.realtime: [call]
+    subagent.worker: [text]
+    eval.judge: [text]
+    evolution.architect: [text]
+    security.verifier: [text]
+    memory.embedding: [embed]
+mcp:
+  - name: clock
+    transport: stdio
+    url: ws://127.0.0.1:9071/mcp/stdio
+    timeout: 15s
+    tool_effects: {utc_time: READ_ONLY}
+    grants:
+      - tenant_id: example
+        user_id: personal
+        tools: [utc_time]
+        token_env: LAMP_MCP_WORKER_TOKEN

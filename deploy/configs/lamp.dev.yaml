@@ -1,0 +1,81 @@
+web_tools:
+  providers:
+    - {protocol: searxng, url: "http://127.0.0.1:8888/search"}
+listen: "127.0.0.1:8080"
+interop_public_origin: "http://127.0.0.1:8080"
+passwordless_local_fixture: true
+sync_call_context: true
+session_cache_ttl: 24h
+dev_mock_hands: true
+# Enable in the combined, loopback lampd with development signing keys.
+# edge: {enabled: true}
+context_policy:
+  active_tool_threshold: 12
+  max_inline_tool_bytes: 8192
+  keep_full_tool_turns: 3
+  lease_ttl_turns: 6
+storage:
+  driver: memory
+  refresh_ttl_on_hit: true
+media_dir: "var/media"
+skills_dir: ""
+realtime_public_url: ""
+principals:
+  - tenant_id: example
+    user_id: personal
+    token_env: LAMP_USER_TOKEN
+profiles:
+  primary:
+    max_recent_turns: 10
+    max_context_tokens: 8000
+    tool_names: [current_time, web_fetch, web_search, search_tools, read_artifact, load_skills, unload_skills, search_memory, get_task_status, spawn_subagent, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+    code_mode_enabled: true
+  worker:
+    max_recent_turns: 50
+    max_context_tokens: 64000
+    tool_names: [current_time, web_fetch, web_search, search_tools, read_artifact, load_skills, unload_skills, search_memory, run_tool_script, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup, edge_read_file, edge_list_files]
+    code_mode_enabled: true
+providers:
+  smart_routing: {enabled: false}
+  endpoints:
+    text:
+      protocol: openai-chat
+      base_url: http://127.0.0.1:8081/v1
+      api_key_env: ""
+      model: local-chat
+      timeout: 90s
+      max_concurrency: 1
+    call:
+      protocol: openai-realtime
+      base_url: ws://127.0.0.1:8082/v1/realtime
+      api_key_env: ""
+      model: local-realtime
+      timeout: 10m
+      max_concurrency: 1
+    embed:
+      protocol: openai-embeddings
+      base_url: http://127.0.0.1:8083/v1
+      api_key_env: ""
+      model: local-embed
+      timeout: 20s
+      max_concurrency: 4
+      # embedding_dimensions: 1536  # Enable when the model supports dimension selection.
+    image: {protocol: openai-images, base_url: "http://127.0.0.1:8084/v1", model: local-image, timeout: 90s, max_concurrency: 2}
+    speech: {protocol: openai-speech, base_url: "http://127.0.0.1:8085/v1", model: local-speech, voice: alloy, timeout: 60s, max_concurrency: 2}
+    # The video gateway must durably attach a repeated Idempotency-Key to its original job.
+    video: {protocol: async-video, base_url: "http://127.0.0.1:8086/v1", model: local-video, media_idempotent: true, timeout: 30s, max_concurrency: 2}
+  routes:
+    # Configure dot.economy before enabling smart routing. dot.frontier is optional.
+    # dot.economy: [text]
+    # dot.frontier: [text]
+    dot.chat: [text]
+    dot.compactor: [text]
+    dot.realtime: [call]
+    subagent.worker: [text]
+    eval.judge: [text]
+    evolution.architect: [text]
+    security.verifier: [text]
+    memory.embedding: [embed]
+    media.image: [image]
+    media.audio: [speech]
+    media.video: [video]

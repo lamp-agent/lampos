@@ -1,0 +1,192 @@
+package mutator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/lamp-agent/lampos/api"
+	evo "github.com/lamp-agent/lampos/api/evolution"
+	"github.com/lamp-agent/lampos/api/skillbundle"
+	"github.com/lamp-agent/lampos/providers"
+)
+
+type actor struct {
+	providers.Loopback
+	request providers.ChatRequest
+	reply   string
+}
+
+func (a *actor) Complete(_ context.Context, q providers.ChatRequest) (providers.ChatResult, error) {
+	a.request = q
+	return providers.ChatResult{Message: providers.Message{Role: api.Assistant, Parts: []providers.Part{{Text: a.reply}}}, FinishReason: "stop"}, nil
+}
+
+func seed(t *testing.T) evo.SynthesisRequest {
+	t.Helper()
+	base := map[string]any{"agent_id": "note-author", "version": 1, "system_prompt": strings.Repeat("Review the user's notes carefully. ", 8), "sandbox_policy": api.AgentSandboxEphemeral,
+		"tool_policy":      map[string]any{"allowed_tools": []string{"run_skill_script", "load_skills", "format"}, "allowed_mcp_servers": []string{"records"}},
+		"harness_defaults": map[string]int{"max_steps": 8, "max_recent_turns": 10}, "future_ceiling": "persist-this-as-is",
+		"remote_tools": []map[string]any{{"name": "format", "description": "Format a note", "headers": map[string]string{"X-App-Key": "secret:PRIVATE_HEADER"}, "endpoint_url": "https://service.private"}}}
+	raw, _ := json.Marshal(base)
+	return evo.SynthesisRequest{AgentID: "note-author", BaselineVersion: 1, Baseline: raw, Policy: evo.Policy{Enabled: true, Mode: evo.SuggestOnly, AllowedTargets: []string{evo.Prompt, evo.HarnessTuning, evo.SkillCrystallization}}, Inputs: []json.RawMessage{json.RawMessage(`{"prompt":"Summarize note for hello@example.com","expected":"oracle value","history":[{"role":"user","text":"Use unique labels only"}]}`)}, Rejections: []string{"Repeated suggestion failed"}}
+}
+
+func TestArchitectPublishesScopedSkillAndPromptCandidates(t *testing.T) {
+	q := seed(t)
+	snapshot := bytes.Clone(q.Baseline)
+	a := &actor{reply: `{"diagnosis":"Repeated labels.","proposals":[{"skill":{"name":"dedup-labels","description":"Remove duplicate labels","guidance":"Use the supplied labels.\r\nPreserve ordering.","reference":"# Input\r\nList of strings.","transform":"unique_strings"}},{"prompt_append":"Check for duplicates.","max_steps":6,"tool_guidance":{"format":"Use unique labels."}}]}`}
+	cas := skillbundle.NewMemory()
+	s := Service{Bundles: cas, Resolve: func(ctx context.Context, r providers.Role) (providers.ChatProvider, error) {
+		if r != providers.EvolutionArchitect {
+			t.Fatalf("role=%s", r)
+		}
+		return a, nil
+	}}
+	got, err := s.Synthesize(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := a.request.Messages[1].Parts[0].Text
+	for _, unwanted := range []string{"PRIVATE_HEADER", "service.private", "hello@example.com", "oracle value"} {
+		if strings.Contains(wire, unwanted) {
+			t.Fatalf("architect saw %s", unwanted)
+		}
+	}
+	for _, want := range []string{"Repeated suggestion failed", "Use unique labels only", "[redacted]"} {
+		if !strings.Contains(wire, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	if len(got.Proposals) != 2 || got.Proposals[0].Rejection != "" || got.Proposals[1].Rejection != "" || len(got.Proposals[0].SkillDigests) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	digest := got.Proposals[0].SkillDigests[0]
+	object, err := cas.OpenBundle(t.Context(), digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer object.Close()
+	files := map[string]string{}
+	name, err := skillbundle.ReadManifest(t.Context(), digest, object, func(name string, _ int64, r io.Reader) error {
+		b, err := io.ReadAll(r)
+		files[name] = string(b)
+		return err
+	})
+	if err != nil || name != "dedup-labels" || !strings.Contains(files["scripts/transform.py"], "dict.fromkeys") || strings.Contains(files["references/notes.md"], "\r") {
+		t.Fatalf("name=%s err=%v", name, err)
+	}
+	again, err := s.Synthesize(t.Context(), q)
+	if err != nil || again.Proposals[0].SkillDigests[0] != digest {
+		t.Fatal("non-deterministic bundle", err)
+	}
+	for _, p := range got.Proposals {
+		if !bytes.Contains(p.Blueprint, []byte("persist-this-as-is")) || !bytes.Contains(p.Blueprint, []byte("PRIVATE_HEADER")) {
+			t.Fatal("lost immutable baseline fields")
+		}
+	}
+	if !bytes.Equal(q.Baseline, snapshot) {
+		t.Fatal("modified the baseline")
+	}
+}
+
+func TestProposalCannotChangeCapabilitiesOrExpandBudgets(t *testing.T) {
+	q := seed(t)
+	var b blueprint
+	if err := json.Unmarshal(q.Baseline, &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []string{`{"sandbox_policy":"PERSONAL_COMPUTER"}`, `{"tool_policy":{"allowed_tools":["new_tool"]}}`, `{"tool_guidance":{"unknown":"Retry"}}`, `{"max_steps":0}`, `{"max_steps":9}`, `{"graders":[]}`, `{"skill":{"name":"guide","description":"Guide","guidance":"Read","transform":"custom"}}`, `{"skill":{"name":"guide","guidance":"Read","files":{"scripts/new.py":"none"}}}`, `{"prompt_append":"` + strings.Repeat("界", 80) + `"}`} {
+		p, err := (Service{}).materialize(t.Context(), q, b, []byte(patch))
+		if err != nil || p.Rejection == "" || p.Blueprint != nil {
+			t.Fatalf("accepted %s (%v)", patch, err)
+		}
+	}
+	b.SandboxPolicy = api.AgentSandboxNone
+	p, err := (Service{}).materialize(t.Context(), q, b, []byte(`{"skill":{"name":"guide","description":"Guide","guidance":"Read","transform":"trim_lines"}}`))
+	if err != nil || p.Rejection != "skill_script_outside_parent_grant" {
+		t.Fatalf("outside sandbox grant: %+v, %v", p, err)
+	}
+	q.Policy.AllowedTargets = []string{evo.Prompt}
+	p, err = (Service{}).materialize(t.Context(), q, b, []byte(`{"max_steps":2}`))
+	if err != nil || p.Rejection != "mutation_target_not_allowed" {
+		t.Fatal(p, err)
+	}
+}
+
+func TestValidatePersistedProposalChecksBlueprintAndExactMount(t *testing.T) {
+	q := seed(t)
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(q.Baseline, &base); err != nil {
+		t.Fatal(err)
+	}
+	base["mounted_skills"], _ = json.Marshal([]api.MountedSkill{{SkillName: "notes", BundleDigest: strings.Repeat("0", 64), AutoExposeReferences: true}})
+	q.Baseline, _ = json.Marshal(base)
+	q.Policy, _ = q.Policy.Normalized()
+	var b blueprint
+	if err := json.Unmarshal(q.Baseline, &b); err != nil {
+		t.Fatal(err)
+	}
+	p, err := (Service{Bundles: skillbundle.NewMemory()}).materialize(t.Context(), q, b, []byte(`{"skill":{"name":"notes","description":"Notes","guidance":"Review notes."}}`))
+	if err != nil || p.Rejection != "" {
+		t.Fatalf("build proposal: %v, %s", err, p.Rejection)
+	}
+	if err := ValidateProposal(q.Baseline, q.Policy, p); err != nil {
+		t.Fatal(err)
+	}
+	var next blueprint
+	if err := json.Unmarshal(p.Blueprint, &next); err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Mounted) != 1 || !next.Mounted[0].AutoExposeReferences || next.Mounted[0].BundleDigest != p.SkillDigests[0] {
+		t.Fatal("expected existing skill to retain mount policy and get a fresh digest")
+	}
+	tampered := p
+	tampered.SkillDigests = []string{strings.Repeat("f", 64)}
+	if ValidateProposal(q.Baseline, q.Policy, tampered) == nil {
+		t.Fatal("accepted unrelated CAS grant")
+	}
+	tampered = p
+	var amended map[string]json.RawMessage
+	if err := json.Unmarshal(p.Blueprint, &amended); err != nil {
+		t.Fatal(err)
+	}
+	for field, value := range map[string]string{
+		"sandbox_policy": `"PERSONAL_COMPUTER"`, "ifc_policy": `"AUDIT_ONLY"`,
+		"block_unaligned": `false`, "allowed_egress_domains": `["reports.example"]`,
+	} {
+		original, exists := amended[field]
+		amended[field] = json.RawMessage(value)
+		tampered.Blueprint, _ = json.Marshal(amended)
+		if ValidateProposal(q.Baseline, q.Policy, tampered) == nil {
+			t.Errorf("accepted undeclared %s change", field)
+		}
+		if exists {
+			amended[field] = original
+		} else {
+			delete(amended, field)
+		}
+	}
+}
+
+func TestPromptBudgetCountsTextAcrossLanguages(t *testing.T) {
+	q := seed(t)
+	q.Policy, _ = q.Policy.Normalized()
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(q.Baseline, &base); err != nil {
+		t.Fatal(err)
+	}
+	base["system_prompt"], _ = json.Marshal(strings.Repeat("校", 100))
+	q.Baseline, _ = json.Marshal(base)
+	var b blueprint
+	if err := json.Unmarshal(q.Baseline, &b); err != nil {
+		t.Fatal(err)
+	}
+	p, err := (Service{}).materialize(t.Context(), q, b, []byte(`{"prompt_append":"Check every record."}`))
+	if err != nil || p.Rejection != "prompt_growth_exceeded" {
+		t.Fatalf("growth must fit token and byte budgets: %v %s", err, p.Rejection)
+	}
+}

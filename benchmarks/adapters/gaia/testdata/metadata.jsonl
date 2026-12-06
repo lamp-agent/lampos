@@ -1,0 +1,1 @@
+{"task_id":"lamp-gaia-synthetic-1","Question":"What tracking label is printed in the attached manifest? Reply with the label alone.","Level":1,"Final answer":"Cedar Slate","file_name":"manifest.json","file_path":"manifest.json","Annotator Metadata":{"Steps":"Open the manifest and read its tracking label."}}

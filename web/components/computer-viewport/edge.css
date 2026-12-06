@@ -1,0 +1,22 @@
+dialog.edge-devices { width: min(520px, 94vw); max-height: min(84dvh, 760px); padding: 24px; overflow: auto; }
+.edge-devices .section-head { gap: 10px; margin-bottom: 16px; }
+.edge-devices .section-head h2 { flex: 1; }
+.edge-devices section, .edge-pair { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+.edge-devices h3 { font-size: 15px; font-weight: 650; }
+.edge-devices h4, .edge-devices strong { font-weight: 600; }
+.edge-devices small, .edge-devices time, .edge-devices label span, .edge-target > span { color: var(--sub); font-size: 13px; }
+.edge-devices p { margin: 6px 0 10px; }
+.edge-row, .edge-device li, .edge-mount-actions { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
+.edge-device, .edge-identity { padding: 12px; margin-top: 9px; border: 1px solid var(--line); border-radius: 9px; overflow-wrap: anywhere; }
+.edge-device h4 { margin: 0; }
+.edge-device code, .edge-identity code { display: block; overflow-wrap: anywhere; font-size: 12px; }
+.edge-device ul { padding: 0; list-style: none; }
+.edge-device li { padding: 10px 0; border-top: 1px solid var(--line); margin-top: 8px; }
+.edge-device li > div:first-child { min-width: 0; flex: 1; }
+.edge-devices .edge-presence { font-size: 12px; color: var(--sub); }
+.edge-devices .edge-presence[data-online="true"] { color: var(--accent); }
+.edge-pair label { display: block; margin: 8px 0; font-size: 14px; }
+.edge-pair label span, .edge-identity > span { display: block; }
+.edge-pair input { display: block; width: 100%; margin: 6px 0; padding: 8px; border-radius: 5px; border: 1px solid var(--line); color: var(--ink); background: var(--bg); }
+.edge-identity { margin-bottom: 10px; background: var(--sidebar); }
+@media (max-width: 420px) { dialog.edge-devices { padding: 16px; } .edge-mount-actions { gap: 2px; } }

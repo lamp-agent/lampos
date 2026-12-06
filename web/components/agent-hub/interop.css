@@ -1,0 +1,37 @@
+.agent-detail .evolution-tabs { flex-wrap: wrap; }
+.connect-panel {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0,1fr);
+  padding: clamp(14px, 3vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.connect-panel h3 { margin: 0 0 5px; font-size: 17px; }
+.connect-panel strong, .connect-panel h4 { font-size: 14px; font-weight: 600; }
+.connect-panel p:not(.error), .connect-panel small, .connect-panel [role=status] { color: var(--sub); }
+.connect-panel fieldset, .connect-output { min-width: 0; display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.connect-panel fieldset { padding: 0; margin: 0; border: 0; }
+.connect-panel label, .connect-panel select { min-width: 0; }
+.connect-switches { border-block: 1px solid var(--line); }
+.connect-switch { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 14px; text-align: left; min-height: 52px; padding: 13px 0; }
+.connect-switch + .connect-switch { border-top: 1px solid var(--line); }
+.connect-switch small { display: block; font-size: 13px; margin-top: 2px; }
+.connect-track { box-sizing: border-box; display: flex; flex: 0 0 38px; height: 22px; padding: 3px; border-radius: 20px; background: var(--fade); }
+.connect-track::before { display: block; content: ""; background: var(--surface); border-radius: 50%; width: 16px; height: 16px; }
+.connect-switch[aria-checked=true] .connect-track { justify-content: flex-end; background: var(--solid); }
+.connect-switch[aria-checked=true] .connect-track::before { background: var(--on-solid); }
+.connect-panel .connect-warning { border-inline-start: 3px solid var(--accent); padding: 8px 12px; background: var(--accent-bg); }
+.connect-panel summary { color: var(--accent); cursor: pointer; font-weight: 550; }
+.connect-panel details > * + * { margin-top: 12px; }
+.connect-panel fieldset.connect-prompt { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.connect-prompt legend { padding: 0 4px; color: var(--sub); }
+.connect-prompt button { justify-self: start; }
+.connect-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.connect-row .catalog-filters { margin: 0; }
+.connect-output { padding-top: 16px; border-top: 1px solid var(--line); gap: 8px; }
+.connect-output pre { border-radius: 8px; background: var(--bg); padding: 14px; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25rem; overflow: auto; }
+.connect-output code { user-select: all; }
+@media (max-width: 940px) { .connect-panel .form-pair { grid-template-columns: minmax(0,1fr); } }

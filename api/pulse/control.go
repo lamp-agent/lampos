@@ -1,0 +1,96 @@
+// Package pulse defines the authenticated time and event control plane.
+package pulse
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/lamp-agent/lampos/api"
+)
+
+const (
+	Cron        = "CRON"
+	OneShot     = "ONE_SHOT_TIMER"
+	EventStream = "EVENT_STREAM"
+	FireOnceNow = "FIRE_ONCE_NOW"
+	SkipMissed  = "SKIP_MISSED"
+)
+
+var (
+	ErrNotFound         = errors.New("trigger not found")
+	ErrRevisionConflict = errors.New("trigger revision changed")
+	ErrBufferFull       = fmt.Errorf("trigger event buffer full: %w", api.ErrQuotaExceeded)
+)
+
+type LeaseFence struct {
+	RunID        string `json:"run_id"`
+	SessionID    string `json:"session_id"`
+	AgentID      string `json:"agent_id"`
+	AgentVersion int    `json:"agent_version"`
+	Epoch        uint64 `json:"epoch"`
+}
+
+type Caller struct {
+	Owner     api.Scope   `json:"owner"`
+	ActorID   string      `json:"actor_id"`
+	ActorType string      `json:"actor_type"`
+	Fence     *LeaseFence `json:"fence,omitempty"`
+}
+
+type Spec struct {
+	SessionID         string     `json:"session_id"`
+	AgentID           string     `json:"agent_id"`
+	Kind              string     `json:"kind"`
+	Instruction       string     `json:"instruction"`
+	Cron              string     `json:"cron,omitempty"`
+	Timezone          string     `json:"timezone,omitempty"`
+	MisfirePolicy     string     `json:"misfire_policy,omitempty"`
+	MaxCatchupSeconds int        `json:"max_catchup_seconds,omitempty"`
+	FireAt            *time.Time `json:"fire_at,omitempty"`
+	CoalesceWindowMS  int        `json:"coalesce_window_ms,omitempty"`
+	MaxBatchSize      int        `json:"max_batch_size,omitempty"`
+	HMACSecretRef     string     `json:"hmac_secret_ref,omitempty"`
+	OperationID       string     `json:"operation_id,omitempty"`
+}
+
+type Trigger struct {
+	Spec
+	ID           string     `json:"id"`
+	Status       string     `json:"status"`
+	Revision     int64      `json:"revision"`
+	SignedEvents bool       `json:"signed_events"`
+	NextFireAt   *time.Time `json:"next_fire_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+type Filter struct {
+	SessionID string `json:"session_id,omitempty"`
+	AgentID   string `json:"agent_id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	After     string `json:"after,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+type Event struct {
+	ExternalEventID string          `json:"external_event_id"`
+	Adapter         string          `json:"adapter,omitempty"`
+	Payload         json.RawMessage `json:"payload"`
+}
+
+type Receipt struct {
+	ExternalEventID string `json:"external_event_id"`
+	Duplicate       bool   `json:"duplicate"`
+}
+
+type Control interface {
+	Create(context.Context, Caller, Spec) (Trigger, error)
+	Get(context.Context, Caller, string) (Trigger, error)
+	List(context.Context, Caller, Filter) ([]Trigger, error)
+	Update(context.Context, Caller, string, int64, Spec) (Trigger, error)
+	Cancel(context.Context, Caller, string, int64) error
+	Ingest(context.Context, Caller, string, []byte, string) (Receipt, error)
+}

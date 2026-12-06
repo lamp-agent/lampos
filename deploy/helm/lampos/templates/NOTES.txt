@@ -1,0 +1,14 @@
+LampOS has been deployed to namespace {{ .Release.Namespace }}.
+
+1. Verify all pods are Ready:
+   kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+2. Open the Workbench:
+   {{- if .Values.ingress.enabled }}
+   https://{{ .Values.ingress.host }}
+   {{- else }}
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "lampos.fullname" . }}-web 3000:3000
+   {{- end }}
+
+3. Import the bundled Grafana dashboard from:
+   deploy/helm/lampos/dashboards/lampos-overview.json

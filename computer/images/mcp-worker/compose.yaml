@@ -1,0 +1,23 @@
+services:
+  mcp-clock:
+    build:
+      context: ../../..
+      dockerfile: computer/images/mcp-worker/Dockerfile
+    ports:
+      - "127.0.0.1:9071:9071"
+    environment:
+      LAMP_MCP_WORKER_TOKEN: ${LAMP_MCP_WORKER_TOKEN:?set a private worker token}
+      LAMP_MCP_WORKER_TENANT: example
+      LAMP_MCP_WORKER_USER: personal
+    read_only: true
+    volumes:
+      - mcp-audit:/var/lib/lamp/audit
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 96m
+    cpus: 0.5
+    init: true
+
+volumes:
+  mcp-audit: {}

@@ -1,0 +1,33 @@
+# Offline workbench fixture. Use lamp.dev.yaml for an external inference server.
+listen: "127.0.0.1:8080"
+interop_public_origin: "http://127.0.0.1:8080"
+passwordless_local_fixture: true
+edge: {enabled: true}
+dev_mock_hands: true
+sync_call_context: true
+storage: {driver: memory}
+media_dir: "var/media"
+profiles:
+  primary:
+    tool_names: [current_time, search_tools, search_memory, get_task_status, spawn_subagent, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup]
+  worker:
+    tool_names: [current_time, search_tools, canvas_create, canvas_patch, canvas_read, generate_media, plan_write, plan_update, spawn_swarm, schedule_wakeup, list_wakeups, cancel_wakeup, edge_list_files, edge_read_file]
+providers:
+  degraded_model_role: dot.economy
+  endpoints:
+    fixture: {protocol: loopback, model: fixture, timeout: 15s, max_concurrency: 4}
+    simulated-call: {protocol: scripted-loopback, model: scripted, timeout: 30m, max_concurrency: 4}
+    media-fixture: {protocol: media-mock, model: fixture-assets, timeout: 5s, max_concurrency: 4}
+  routes:
+    dot.economy: [fixture]
+    dot.chat: [fixture]
+    dot.compactor: [fixture]
+    dot.realtime: [simulated-call]
+    subagent.worker: [fixture]
+    eval.judge: [fixture]
+    evolution.architect: [fixture]
+    security.verifier: [fixture]
+    memory.embedding: [fixture]
+    media.image: [media-fixture]
+    media.audio: [media-fixture]
+    media.video: [media-fixture]

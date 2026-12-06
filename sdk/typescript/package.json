@@ -1,0 +1,42 @@
+{
+  "name": "@lampos/sdk",
+  "version": "1.0.0",
+  "description": "Official TypeScript/JavaScript SDK for LampOS — Enterprise Self-Evolving Personal Agent OS",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/lamp-agent/lampos",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lamp-agent/lampos.git",
+    "directory": "sdk/typescript"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/client.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "lampos",
+    "agent-os",
+    "ai-agents",
+    "mcp",
+    "a2a",
+    "webrtc",
+    "durable-execution"
+  ]
+}

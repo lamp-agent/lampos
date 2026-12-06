@@ -1,0 +1,7 @@
+# The image's entrypoint generates a random instance key when installing this template.
+use_default_settings: true
+server:
+  secret_key: "ultrasecretkey"
+  limiter: false
+search:
+  formats: [html, json]

@@ -1,0 +1,1 @@
+{"id":"generated-image-reference","revision":2,"category":"cross_modal_voice_video","input":{"scenario":"generated_image_receipt","prompt":"Generate a small blue square image using generate_media. Reply with its returned markdown_tag."},"expected":{"match":{"bound_tag":true,"png_width":32,"png_height":24,"verified_digest":true}},"grader":"exact"}

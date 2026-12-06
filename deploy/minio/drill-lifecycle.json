@@ -1,0 +1,17 @@
+{
+  "Rules": [
+    {
+      "ID": "lamp-drill-expiry",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "quarantine-drill/"},
+      "Expiration": {"Days": 1},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 1}
+    },
+    {
+      "ID": "lamp-drill-expired-delete-markers",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "quarantine-drill/"},
+      "Expiration": {"ExpiredObjectDeleteMarker": true}
+    }
+  ]
+}

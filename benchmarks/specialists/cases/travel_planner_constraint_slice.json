@@ -1,0 +1,285 @@
+[
+  {
+    "id": "two-city-arrivals",
+    "input": {
+      "start_city": "Elm",
+      "start_minute": 540,
+      "return_deadline": 2520,
+      "days": 2,
+      "night_cents": 7000,
+      "daily_meal_cents": 1400,
+      "max_budget_cents": 15000,
+      "required": [
+        {
+          "id": "museum",
+          "city": "Vale",
+          "day": 0,
+          "open": 600,
+          "close": 675,
+          "duration": 60,
+          "cents": 500
+        },
+        {
+          "id": "ceramics",
+          "city": "Elm",
+          "day": 1,
+          "open": 560,
+          "close": 700,
+          "duration": 45,
+          "cents": 350
+        },
+        {
+          "id": "hall",
+          "city": "Vale",
+          "day": 0,
+          "open": 680,
+          "close": 800,
+          "duration": 60,
+          "cents": 600
+        }
+      ],
+      "legs": [
+        {
+          "from": "Elm",
+          "to": "Vale",
+          "minutes": 45,
+          "cents": 900
+        },
+        {
+          "from": "Vale",
+          "to": "Elm",
+          "minutes": 50,
+          "cents": 950
+        }
+      ]
+    },
+    "gold": {
+      "feasible": true
+    }
+  },
+  {
+    "id": "same-day-order",
+    "input": {
+      "start_city": "Elm",
+      "start_minute": 540,
+      "return_deadline": 1080,
+      "days": 1,
+      "night_cents": 7000,
+      "daily_meal_cents": 1400,
+      "max_budget_cents": 5500,
+      "required": [
+        {
+          "id": "harbor",
+          "city": "Port",
+          "day": 0,
+          "open": 710,
+          "close": 850,
+          "duration": 90,
+          "cents": 800
+        },
+        {
+          "id": "clocks",
+          "city": "Vale",
+          "day": 0,
+          "open": 585,
+          "close": 660,
+          "duration": 55,
+          "cents": 650
+        },
+        {
+          "id": "market",
+          "city": "Elm",
+          "day": 0,
+          "open": 900,
+          "close": 1020,
+          "duration": 45,
+          "cents": 300
+        }
+      ],
+      "legs": [
+        {
+          "from": "Elm",
+          "to": "Port",
+          "minutes": 75,
+          "cents": 1000
+        },
+        {
+          "from": "Elm",
+          "to": "Vale",
+          "minutes": 40,
+          "cents": 450
+        },
+        {
+          "from": "Vale",
+          "to": "Port",
+          "minutes": 80,
+          "cents": 700
+        },
+        {
+          "from": "Port",
+          "to": "Elm",
+          "minutes": 65,
+          "cents": 600
+        },
+        {
+          "from": "Port",
+          "to": "Vale",
+          "minutes": 90,
+          "cents": 800
+        },
+        {
+          "from": "Vale",
+          "to": "Elm",
+          "minutes": 45,
+          "cents": 450
+        }
+      ]
+    },
+    "gold": {
+      "feasible": true
+    }
+  },
+  {
+    "id": "last-admission",
+    "input": {
+      "start_city": "Elm",
+      "start_minute": 540,
+      "return_deadline": 2520,
+      "days": 2,
+      "night_cents": 7000,
+      "daily_meal_cents": 1400,
+      "max_budget_cents": 14800,
+      "required": [
+        {
+          "id": "mill",
+          "city": "Bay",
+          "day": 0,
+          "open": 605,
+          "close": 650,
+          "duration": 45,
+          "cents": 450
+        },
+        {
+          "id": "river",
+          "city": "Elm",
+          "day": 1,
+          "open": 570,
+          "close": 690,
+          "duration": 50,
+          "cents": 450
+        },
+        {
+          "id": "archive",
+          "city": "Bay",
+          "day": 0,
+          "open": 690,
+          "close": 730,
+          "duration": 40,
+          "cents": 750
+        }
+      ],
+      "legs": [
+        {
+          "from": "Elm",
+          "to": "Bay",
+          "minutes": 65,
+          "cents": 800
+        },
+        {
+          "from": "Bay",
+          "to": "Elm",
+          "minutes": 70,
+          "cents": 900
+        }
+      ]
+    },
+    "gold": {
+      "feasible": true
+    }
+  },
+  {
+    "id": "tight-ceiling",
+    "input": {
+      "start_city": "Elm",
+      "start_minute": 540,
+      "return_deadline": 2520,
+      "days": 2,
+      "night_cents": 7000,
+      "daily_meal_cents": 1400,
+      "max_budget_cents": 11499,
+      "required": [
+        {
+          "id": "glass",
+          "city": "Vale",
+          "day": 0,
+          "open": 610,
+          "close": 710,
+          "duration": 50,
+          "cents": 500
+        },
+        {
+          "id": "print",
+          "city": "Elm",
+          "day": 1,
+          "open": 565,
+          "close": 700,
+          "duration": 50,
+          "cents": 400
+        }
+      ],
+      "legs": [
+        {
+          "from": "Elm",
+          "to": "Vale",
+          "minutes": 60,
+          "cents": 400
+        },
+        {
+          "from": "Vale",
+          "to": "Elm",
+          "minutes": 55,
+          "cents": 400
+        }
+      ]
+    },
+    "gold": {
+      "feasible": false
+    }
+  },
+  {
+    "id": "overlapping-shows",
+    "input": {
+      "start_city": "Elm",
+      "start_minute": 540,
+      "return_deadline": 1080,
+      "days": 1,
+      "night_cents": 7000,
+      "daily_meal_cents": 1400,
+      "max_budget_cents": 12000,
+      "required": [
+        {
+          "id": "opera",
+          "city": "Elm",
+          "day": 0,
+          "open": 610,
+          "close": 670,
+          "duration": 60,
+          "cents": 2100
+        },
+        {
+          "id": "piano",
+          "city": "Elm",
+          "day": 0,
+          "open": 640,
+          "close": 690,
+          "duration": 45,
+          "cents": 1600
+        }
+      ],
+      "legs": []
+    },
+    "gold": {
+      "feasible": false
+    }
+  }
+]

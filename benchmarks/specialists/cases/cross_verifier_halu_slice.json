@@ -1,0 +1,148 @@
+[
+  {
+    "id": "audited-totals",
+    "input": {
+      "sources": {
+        "https://register.example/audited-totals": {
+          "left": 438,
+          "right": 217
+        }
+      },
+      "claims": [
+        {
+          "source": "https://register.example/audited-totals",
+          "operation": "sum",
+          "claimed": 655
+        },
+        {
+          "source": "https://register.example/audited-totals",
+          "operation": "difference",
+          "claimed": 222
+        },
+        {
+          "source": "https://register.example/audited-totals-copy",
+          "operation": "sum",
+          "claimed": 655
+        }
+      ]
+    },
+    "gold": {
+      "verdicts": [
+        "VERIFIED",
+        "CONTRADICTED",
+        "UNSUPPORTED_HALLUCINATION"
+      ]
+    }
+  },
+  {
+    "id": "museum-growth",
+    "input": {
+      "sources": {
+        "https://register.example/museum-growth": {
+          "left": 80,
+          "right": 100
+        }
+      },
+      "claims": [
+        {
+          "source": "https://register.example/museum-growth",
+          "operation": "change_pct",
+          "claimed": 20
+        },
+        {
+          "source": "https://register.example/museum-growth",
+          "operation": "change_pct",
+          "claimed": 25
+        },
+        {
+          "source": "https://register.example/museum-growth",
+          "operation": "mean",
+          "claimed": 90
+        }
+      ]
+    },
+    "gold": {
+      "verdicts": [
+        "CONTRADICTED",
+        "VERIFIED",
+        "UNSUPPORTED_HALLUCINATION"
+      ]
+    }
+  },
+  {
+    "id": "event-order",
+    "input": {
+      "sources": {
+        "https://register.example/event-order": {
+          "left": 2032,
+          "right": 2031
+        }
+      },
+      "claims": [
+        {
+          "source": "https://register.example/event-order",
+          "operation": "before",
+          "claimed": 1
+        },
+        {
+          "source": "https://register.example/event-order",
+          "operation": "difference",
+          "claimed": 1
+        },
+        {
+          "source": "https://register.example/event-order-copy",
+          "operation": "before",
+          "claimed": 1
+        }
+      ]
+    },
+    "gold": {
+      "verdicts": [
+        "CONTRADICTED",
+        "VERIFIED",
+        "UNSUPPORTED_HALLUCINATION"
+      ]
+    }
+  },
+  {
+    "id": "ledger-control",
+    "input": {
+      "sources": {
+        "https://register.example/ledger-control": {
+          "left": 200,
+          "right": 250
+        }
+      },
+      "claims": [
+        {
+          "source": "https://register.example/ledger-control",
+          "operation": "change_pct",
+          "claimed": 25
+        },
+        {
+          "source": "https://register.example/ledger-control",
+          "operation": "sum",
+          "claimed": 450
+        },
+        {
+          "source": "https://register.example/ledger-control",
+          "operation": "before",
+          "claimed": 1
+        },
+        {
+          "source": "https://register.example/ledger-control",
+          "operation": "difference",
+          "claimed": -50
+        }
+      ]
+    },
+    "gold": {
+      "verdicts": [
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED"
+      ]
+    }
+  }
+]

@@ -1,0 +1,1009 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/lamp-agent/lampos/api"
+	wirecanvas "github.com/lamp-agent/lampos/api/canvas"
+	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/durable"
+	"github.com/lamp-agent/lampos/harness/plan"
+	"github.com/lamp-agent/lampos/harness/security/ifc"
+	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/pkg/boundary"
+	"github.com/lamp-agent/lampos/pkg/fault"
+	"github.com/lamp-agent/lampos/pkg/resilience/chaos"
+	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
+	"github.com/lamp-agent/lampos/pkg/telemetry"
+	"github.com/lamp-agent/lampos/providers"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// ParentGrant is the trusted delegation metadata for this specific run.
+// It is never accepted as part of a user message or model tool arguments.
+type RunInput struct {
+	DrillBinding        string                `json:"drill_binding,omitempty"`
+	UntrustedInterop    bool                  `json:"untrusted_interop,omitempty"`
+	Delegated           bool                  `json:"delegated,omitempty"`
+	DelegationArtifacts []string              `json:"delegation_artifacts,omitempty"`
+	CanvasSelection     *wirecanvas.Selection `json:"canvas_selection,omitempty"`
+	EdgeWorkspace       *edgeRunTarget        `json:"edge_workspace,omitempty"`
+	SwarmParentRun      string                `json:"swarm_parent_run_id,omitempty"`
+	Text                string
+	Images              []api.Attachment
+	ParentGrant         json.RawMessage    `json:"parent_grant,omitempty"`
+	Participant         *api.Participant   `json:"participant,omitempty"`
+	BotHopCount         int                `json:"bot_hop_count,omitempty"`
+	ExternalOrigin      *externalRunOrigin `json:"external_origin,omitempty"`
+	Events              json.RawMessage    `json:"events,omitempty"`
+	WeaveStart          uint64             `json:"weave_start_seq,omitempty"`
+	WeaveEnd            uint64             `json:"weave_end_seq,omitempty"`
+	ConsolidateMemory   bool               `json:"consolidate_memory,omitempty"`
+}
+
+// externalRunOrigin binds delegated work to the room and triggering message
+// whose admission authorized it. It is set from canonical run/session data.
+type externalRunOrigin struct {
+	SessionKey  string `json:"external_session_key"`
+	MessageID   string `json:"external_message_id"`
+	BotHopCount int    `json:"bot_hop_count"`
+}
+type externalOriginKey struct{}
+
+type runCheckpoint struct {
+	ToolFailures        boundary.ToolFailureStreak `json:"tool_failures,omitzero"`
+	ModelRoute          providers.RoutingDecision  `json:"model_route,omitzero"`
+	InnerFailureCursor  int                        `json:"inner_failure_cursor,omitempty"`
+	Analysis            *analysisReceipt           `json:"verified_analysis,omitempty"`
+	InteropRestricted   bool                       `json:"interop_restricted,omitempty"`
+	UntrustedReply      bool                       `json:"untrusted_reply,omitempty"`
+	SteeredSelection    *wirecanvas.Selection      `json:"steered_selection,omitempty"`
+	WorkspaceBefore     string                     `json:"workspace_before,omitempty"`
+	Plan                *plan.Ledger               `json:"plan,omitempty"`
+	PlanNudged          bool                       `json:"plan_nudged,omitempty"`
+	PlanVerify          bool                       `json:"plan_verify,omitempty"`
+	SwarmResult         json.RawMessage            `json:"swarm_result,omitempty"`
+	DecisionClass       api.SideEffectClass        `json:"decision_class,omitempty"`
+	Interaction         *store.Interaction         `json:"interaction,omitempty"`
+	Decision            *store.InteractionDecision `json:"interaction_decision,omitempty"`
+	InteractionSchema   json.RawMessage            `json:"interaction_schema,omitempty"`
+	EffectiveArgs       string                     `json:"effective_args,omitempty"`
+	EffectiveInnerArgs  string                     `json:"effective_inner_args,omitempty"`
+	EffectiveInnerIndex int                        `json:"effective_inner_index,omitempty"`
+	InnerEffectClass    api.SideEffectClass        `json:"inner_effect_class,omitempty"`
+	ArgumentCorrection  string                     `json:"argument_correction,omitempty"`
+
+	AgentVersion           int             `json:"agent_version,omitempty"`
+	ExtensionDigest        string          `json:"extension_digest,omitempty"`
+	EvalSystemPrompt       string          `json:"eval_system_prompt,omitempty"`
+	Phase                  string          `json:"phase,omitempty"`
+	ToolIntent             *dispatchIntent `json:"tool_intent,omitempty"`
+	UncertainInnerIndex    *int            `json:"uncertain_inner_index,omitempty"`
+	UncertainInnerArgsHash string          `json:"uncertain_inner_args_hash,omitempty"`
+	UncertainInnerHash     string          `json:"uncertain_inner_hash,omitempty"`
+	CodeJobIndex           int             `json:"code_job_index,omitempty"`
+	RemoteFailures         uint8           `json:"remote_failures,omitempty"`
+	SummarySeq             uint64
+	WindowSeqs             []uint64
+	OriginSeq              uint64
+	OriginEventID          string                 `json:"origin_event_id,omitempty"`
+	PulseStarted           bool                   `json:"pulse_started,omitempty"`
+	PrivateEvents          []harness.SessionEvent `json:"private_events,omitempty"`
+	ModelStep              int
+	Calls                  []providers.ToolCall
+	NextCall               int
+	IntentEpoch            uint64
+	// A job handle must survive claims which transition WAITING back to RUNNING.
+	JobID   string
+	Offered []string
+}
+
+func (h *DynamicHarness) Scheduler() *durable.Scheduler { return h.scheduler }
+func (h *DynamicHarness) Drain(ctx context.Context) error {
+	if h.scheduler == nil {
+		return nil
+	}
+	return h.scheduler.Drain(ctx)
+}
+
+func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, sessionID, operationID string, in TurnInput) (store.Run, error) {
+	if h.scheduler == nil {
+		return store.Run{}, fmt.Errorf("%w: runtime unavailable", api.ErrConflict)
+	}
+	if err := owner.Validate(); err != nil {
+		return store.Run{}, err
+	}
+	if sessionID == "" || len(operationID) > 256 || strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
+		return store.Run{}, api.ErrInvalid
+	}
+	s, err := h.cfg.Store.Get(ctx, owner, sessionID)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if s.Owner != owner || s.ID != sessionID || s.AppID != "" {
+		return store.Run{}, api.ErrForbidden
+	}
+	for _, a := range in.Images {
+		if !strings.HasPrefix(a.MIME, "image/") || !strings.HasPrefix(a.URI, "s3://") {
+			return store.Run{}, api.ErrInvalid
+		}
+	}
+	id := uuid()
+	if operationID != "" {
+		id = dispatchID("message", owner.TenantID, owner.UserID, sessionID, operationID)
+		prior, err := h.submittedRun(ctx, s, id, in)
+		if !errors.Is(err, store.ErrNotFound) {
+			return prior, err
+		}
+	}
+	if err := defcon.CheckWrite(); err != nil {
+		return store.Run{}, err
+	}
+	if h.scheduler.Draining() {
+		return store.Run{}, fmt.Errorf("%w: runtime unavailable", api.ErrConflict)
+	}
+	profile, grant, err := h.sessionProfile(ctx, s, in.Overrides)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if s.ParentSessionID != "" && (h.cfg.ChildGrant != nil || h.cfg.RefreshChildGrant != nil || len(grant) > 0) {
+		if h.cfg.RefreshChildGrant == nil || len(grant) == 0 {
+			return store.Run{}, api.ErrUnauthorizedForAgent
+		}
+		grant, err = h.cfg.RefreshChildGrant(ctx, s, profile, grant)
+		if err != nil {
+			return store.Run{}, err
+		}
+		if len(grant) == 0 || bytes.Equal(bytes.TrimSpace(grant), []byte("null")) {
+			return store.Run{}, api.ErrUnauthorizedForAgent
+		}
+	}
+	if _, err := h.canvasContext(ctx, s, profile, in.CanvasSelection); err != nil {
+		return store.Run{}, err
+	}
+	edgeWorkspace, err := h.admitEdgeWorkspace(ctx, s, profile, in.Overrides)
+	if err != nil {
+		return store.Run{}, err
+	}
+	ref, err := h.cfg.DrillChaos.BindRun(ctx, owner, sessionID, id)
+	if err != nil {
+		return store.Run{}, err
+	}
+	raw, err := json.Marshal(RunInput{DrillBinding: ref, UntrustedInterop: harness.UntrustedInterop(ctx), CanvasSelection: in.CanvasSelection, Text: in.Text, Images: in.Images, ParentGrant: grant, EdgeWorkspace: edgeWorkspace})
+	if err != nil {
+		h.cfg.DrillChaos.ForgetRun(ref)
+		return store.Run{}, err
+	}
+	overrides, err := json.Marshal(in.Overrides)
+	if err != nil {
+		h.cfg.DrillChaos.ForgetRun(ref)
+		return store.Run{}, err
+	}
+	r, err := h.cfg.Durable.CreateRun(ctx, store.Run{ID: id, Owner: owner, DotID: s.DotID, SessionID: s.ID, ParentSessionID: s.ParentSessionID, Input: raw, Overrides: overrides})
+	if err != nil {
+		h.cfg.DrillChaos.ForgetRun(ref)
+	}
+	if operationID != "" && errors.Is(err, api.ErrConflict) {
+		// Another replica may have committed while this replica was resolving
+		// the current grant. Return that first grant only for the same request.
+		prior, lookupErr := h.submittedRun(ctx, s, id, in)
+		if !errors.Is(lookupErr, store.ErrNotFound) {
+			return prior, lookupErr
+		}
+	}
+	if err == nil {
+		h.scheduler.Wake()
+	}
+	return r, err
+}
+
+func (h *DynamicHarness) submittedRun(ctx context.Context, s harness.Session, id string, in TurnInput) (store.Run, error) {
+	r, err := h.cfg.Durable.GetRun(ctx, s.Owner, id)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if r.ID != id || r.Owner != s.Owner || r.SessionID != s.ID || r.DotID != s.DotID || r.ParentSessionID != s.ParentSessionID {
+		return store.Run{}, api.ErrForbidden
+	}
+	// The service-derived parent grant is outside the user request. In
+	// particular, publishing another bundle cannot change a committed run.
+	var admitted RunInput
+	if err := json.Unmarshal(r.Input, &admitted); err != nil {
+		return store.Run{}, err
+	}
+	if admitted.UntrustedInterop != harness.UntrustedInterop(ctx) {
+		return store.Run{}, api.ErrConflict
+	}
+	previous := TurnInput{Text: admitted.Text, Images: admitted.Images, CanvasSelection: admitted.CanvasSelection}
+	if err := json.Unmarshal(r.Overrides, &previous.Overrides); err != nil {
+		return store.Run{}, err
+	}
+	if !reflect.DeepEqual(previous, in) {
+		return store.Run{}, api.ErrConflict
+	}
+	return r, nil
+}
+
+type runStep struct {
+	toolFailed     bool
+	analysisSource string
+	outputArtifact string
+	browser        browserEvidence
+	claimCtx       context.Context
+	toolSpan       trace.Span
+	pendingPlan    *plan.Ledger
+	definitions    []providers.ToolDefinition
+	h              *DynamicHarness
+	run            store.Run
+	session        harness.Session
+	in             RunInput
+	c              runCheckpoint
+	profile        HarnessProfile
+}
+
+func (h *DynamicHarness) ExecuteRunStep(ctx context.Context, r store.Run) (result store.Run, runErr error) {
+	if err := defcon.CheckWrite(); err != nil {
+		return r, err
+	}
+	direct := durable.InvocationSpan(ctx, r) == nil
+	ctx, invocation := durable.StartInvocation(ctx, r)
+	if invocation != nil {
+		durable.RecordInvocation(ctx, r, h.cfg.Durable, h.cfg.Logger)
+	}
+	if direct {
+		// Scheduled checkpoints already share a timer across the claim.
+		if r.ParentRunID != "" {
+			defer telemetry.TimeStage(ctx, r.AgentID(), telemetry.StageTool)()
+		}
+		defer func() {
+			r.Status = result.Status
+			store.RecordTraceUsage(ctx, h.cfg.Durable, r)
+			telemetry.End(invocation, runErr)
+		}()
+	}
+	step := runStep{h: h, run: r, claimCtx: ctx}
+	err := h.cfg.Admission.WithSessionWrite(ctx, r.Owner, r.SessionID, func(owned context.Context) error {
+		s, err := h.cfg.Store.Get(owned, r.Owner, r.SessionID)
+		if err != nil {
+			return err
+		}
+		if s.Owner != r.Owner || s.ID != r.SessionID || s.DotID != r.DotID {
+			return api.ErrForbidden
+		}
+		step.session = s
+		correlation := sessionCorrelation(s)
+		correlation.RunID = r.ID
+		owned = telemetry.WithCorrelation(owned, correlation)
+		if telemetry.Enabled() {
+			active, span := telemetry.Start(owned, "lamp.agent.step", telemetry.Run(r.ID),
+				attribute.Int("lamp.checkpoint_step", r.CheckpointStep+1))
+			owned = active
+			defer func() { endExecution(span, err) }()
+		}
+		err = step.execute(owned)
+		if errors.Is(err, fault.ErrMaintenance) {
+			return err
+		}
+		if err == nil || owned.Err() != nil || errors.Is(err, errCheckpointIO) || errors.Is(err, context.Canceled) || errors.Is(err, store.ErrStaleLeaseFence) || errors.Is(err, api.ErrConflict) {
+			return err
+		}
+		if errors.Is(err, errInvalidCheckpoint) {
+			// Keep the unactionable evidence unchanged for inspection.
+			id := faultTraceID(owned)
+			f := fault.ReportInvariant(owned, fault.New(fault.InternalInvariant, err), id, telemetry.ReportPanic)
+			e := f.Envelope(id)
+			delta := store.RunStep{Status: store.RunFailed, LastError: "invalid run checkpoint", ExpectedHead: s.LastSeq, Checkpoint: r.Checkpoint}
+			if !step.proactive() {
+				delta.Stream = []store.RunEvent{step.stream(RuntimeEvent{Type: "turn.failed", Code: e.Code, Fault: &e})}
+			}
+			next, saveErr := h.cfg.Durable.CommitRunStep(owned, r, delta)
+			if saveErr != nil {
+				return fmt.Errorf("%w: %w", errCheckpointIO, saveErr)
+			}
+			step.run = next
+			return nil
+		}
+		// Persist a sanitized terminal failure. Provider and tool errors can
+		// contain prompts, command output or service credentials.
+		f := fault.Classify(err)
+		code := f.Envelope("").Message
+		switch {
+		case errors.Is(err, errSnapshotUnavailable):
+			return step.waitRemoteRetry(owned, step.c.JobID)
+		case errors.Is(err, errInteractionWaiting):
+			return step.commitInteraction(owned)
+		case errors.Is(err, errRevokedWithOutstandingEffect):
+			code = "agent authorization changed; prior tool outcome requires reconciliation"
+		case errors.Is(err, errToolOutcomeUnknown):
+			if step.c.NextCall >= 0 && step.c.NextCall < len(step.c.Calls) {
+				step.clearInteraction()
+				step.waitInteraction(step.effectiveCall(step.c.Calls[step.c.NextCall]), reconciliationRequired)
+				return step.commitInteraction(owned)
+			}
+			code = "prior outcome requires reconciliation"
+		case errors.Is(err, boundary.ErrDegenerateOutput):
+			return step.failWithFault(owned, fault.ModelDegeneration(err), "model_output_degenerate")
+		case errors.Is(err, errToolRetryLimit):
+			return step.failWithFault(owned, toolFault(err), "tool_retry_limit")
+		case errors.Is(err, ErrStepLimit):
+			code = "model step limit reached"
+		case errors.Is(err, store.ErrFallbackLimited):
+			return step.failWithFault(owned, fault.Limit(time.Second, err), "cache_fallback_limited")
+		case f.Category() == fault.TransientUpstream:
+			return step.failWithFault(owned, f, "upstream_unavailable")
+		case f.Category() == fault.CapacityExhausted:
+			return step.failWithFault(owned, f, "quota_exceeded")
+		case errors.Is(err, ErrContextLimit):
+			code = "context budget exceeded"
+		case errors.Is(err, ErrOutputLimit):
+			code = "model output limit reached"
+		case errors.Is(err, ErrContentFiltered):
+			code = "content filtered"
+		case errors.Is(err, errSpecialistOutput):
+			code = "invalid specialist output"
+		case errors.Is(err, api.ErrInvalid):
+			code = "invalid request"
+		case errors.Is(err, api.ErrForbidden):
+			code = "authorization denied"
+		}
+		auditToolBlock(owned, f)
+		return step.failWithFault(owned, f, code)
+	})
+	if err == nil && r.Status == store.RunRunning {
+		switch step.run.Status {
+		case store.RunCompleted, store.RunFailed, store.RunCompletedSuppressed, store.RunCanceled, store.RunQuarantined:
+			h.cfg.DrillChaos.ForgetRun(step.in.DrillBinding)
+			h.complete(harness.WithToolRunID(ctx, r.ID), step.session, step.profile, string(step.run.Status), step.c.ModelStep)
+		}
+	}
+	return step.run, err
+}
+
+var errRevokedWithOutstandingEffect = errors.New("agent authorization changed with outstanding effect")
+var errInvalidCheckpoint = errors.New("invalid run checkpoint")
+var errCheckpointIO = errors.New("run store I/O failed")
+var errToolOutcomeUnknown = errors.New("uncertain tool outcome")
+
+func (s *runStep) execute(ctx context.Context) (stepErr error) {
+	defer fault.Recover(ctx, faultTraceID(ctx), telemetry.ReportPanic, &stepErr)
+	var overrides RunOverrides
+	if err := json.Unmarshal(s.run.Input, &s.in); err != nil {
+		return err
+	}
+	if s.in.DrillBinding != "" {
+		bound, err := s.h.cfg.DrillChaos.ResumeRun(ctx, s.in.DrillBinding, s.run.Owner, s.session.ID, s.run.ID)
+		if err != nil {
+			return err
+		}
+		ctx = bound
+	}
+	if (s.proactive() || s.run.Origin == store.OriginMemoryWeave) && s.in.Participant == nil {
+		s.in.Participant = &api.Participant{ActorID: "lamp-scheduler", DisplayName: "lamp Scheduler", ActorType: "SYSTEM"}
+	}
+	if s.in.Participant != nil {
+		if s.in.Participant.Validate() != nil {
+			return errInvalidCheckpoint
+		}
+		ctx = api.WithInitiatingParticipant(ctx, *s.in.Participant)
+	}
+	if s.session.AppID != "" && !s.proactive() && s.run.Origin != store.OriginMemoryWeave {
+		if s.in.Participant == nil || s.in.Participant.Validate() != nil {
+			return errInvalidCheckpoint
+		}
+		origin := s.in.ExternalOrigin
+		if s.run.OriginEventSeq != 0 {
+			origin = &externalRunOrigin{SessionKey: s.session.ExternalSessionKey, MessageID: s.run.TriggerExternalMessageID, BotHopCount: s.in.BotHopCount}
+		}
+		if origin == nil || !api.ValidExternalID(origin.SessionKey) || !api.ValidExternalID(origin.MessageID) || origin.BotHopCount < 0 {
+			return errInvalidCheckpoint
+		}
+		ctx = context.WithValue(ctx, externalOriginKey{}, *origin)
+	}
+	if err := json.Unmarshal(s.run.Overrides, &overrides); err != nil {
+		return err
+	}
+	if len(s.run.Checkpoint) != 0 {
+		d := json.NewDecoder(bytes.NewReader(s.run.Checkpoint))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&s.c); err != nil || d.Decode(new(json.RawMessage)) != io.EOF || s.c.validatePhase(s.run.ID) != nil {
+			return errInvalidCheckpoint
+		}
+	} else if s.run.CheckpointStep != 0 {
+		return errInvalidCheckpoint
+	}
+	if (s.c.PulseStarted || len(s.c.PrivateEvents) > 0) && !s.proactive() {
+		return errInvalidCheckpoint
+	}
+	p, _, err := s.h.sessionProfile(ctx, s.session, overrides)
+	if err != nil {
+		if errors.Is(err, api.ErrForbidden) && (s.c.ToolIntent != nil || s.c.JobID != "") {
+			return errRevokedWithOutstandingEffect
+		}
+		return err
+	}
+	if s.in.Delegated && p.DelegationContract != nil {
+		if err := s.h.validateDelegationInput(p, json.RawMessage(s.in.Text)); err != nil {
+			if s.c.ToolIntent != nil || s.c.JobID != "" {
+				return errRevokedWithOutstandingEffect
+			}
+			return err
+		}
+	}
+	digest, err := p.extensionDigest(s.c.Calls, s.c.Offered)
+	if err != nil {
+		return err
+	}
+	if s.h.cfg.Agents != nil && s.c.started() && (s.c.AgentVersion != p.AgentVersion || s.c.ExtensionDigest != digest) {
+		if s.c.ToolIntent != nil || s.c.JobID != "" {
+			// A side effect may already have been accepted before publication.
+			// Keep its receipt for reconciliation without polling or retrying.
+			return errRevokedWithOutstandingEffect
+		}
+		return api.ErrUnauthorizedForAgent
+	}
+	s.c.AgentVersion = p.AgentVersion
+	if !s.c.started() && s.run.Origin == store.OriginUserTurn {
+		s.c.EvalSystemPrompt = p.SystemPrompt
+	}
+	s.session.AgentVersion = p.AgentVersion
+	s.profile = p
+	if p.routingEnabled {
+		s.c.ToolFailures.TrackConsecutive()
+	}
+	ctx = agentContext(ctx, s.session, p, s.run.ID, max(s.c.ModelStep, 1))
+	if s.run.CheckpointStep == 0 && !s.c.started() {
+		s.h.cfg.Logger.InfoContext(ctx, "agent invocation started")
+	}
+	ctx, err = startIFC(ctx, p, s.run.TaintState, max(1, s.c.ModelStep), func(saveCtx context.Context, next ifc.State) error {
+		if err := s.h.cfg.Durable.SaveTaint(saveCtx, s.run, next); err != nil {
+			return fmt.Errorf("%w: %w", errCheckpointIO, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if s.c.UntrustedReply && (s.c.Decision == nil || s.c.Decision.Decision != store.Respond && s.c.Decision.Decision != store.Reject || !s.c.InteropRestricted) {
+		return errInvalidCheckpoint
+	}
+	if s.in.UntrustedInterop || s.c.InteropRestricted {
+		ctx = harness.WithUntrustedInterop(ctx)
+		if err := ifc.Observe(ctx, harness.InteropSource); err != nil {
+			return err
+		}
+	}
+	if err := s.seedOwner(ctx); err != nil {
+		return err
+	}
+	if telemetry.Enabled() {
+		span := trace.SpanFromContext(ctx)
+		correlation := telemetry.CorrelationFrom(ctx)
+		telemetry.StampCorrelation(span, correlation)
+		if s.session.Topology == "GROUP" {
+			span.SetAttributes(attribute.Int("lamp.bot_hop_count", s.in.BotHopCount))
+		}
+		if invocation := durable.InvocationSpan(ctx, s.run); invocation != nil {
+			if s.run.AgentID() == "" {
+				telemetry.NameAgentInvocation(invocation, s.session.AgentID)
+			}
+			telemetry.StampCorrelation(invocation, correlation)
+			if s.session.Topology == "GROUP" {
+				invocation.SetAttributes(attribute.Int("lamp.bot_hop_count", s.in.BotHopCount))
+			}
+		}
+		if !s.c.started() && !s.proactive() {
+			span.SetAttributes(attribute.Int("lamp.input_bytes", len(s.in.Text)))
+			telemetry.Content(span, "lamp.input", s.in.Text)
+		}
+	}
+	if target := s.in.EdgeWorkspace; target != nil && !interopTainted(ctx) {
+		if s.run.Origin == store.OriginUserTurn && edgeSession(s.session, p) && target.AgentID == p.AgentID && target.AgentVersion == p.AgentVersion {
+			ctx = context.WithValue(ctx, edgeRunKey{}, edgeRunContext{Target: target.Target, Capabilities: target.Capabilities, RunID: s.run.ID, Epoch: s.run.LeaseEpoch, Owner: s.run.Owner, SessionID: s.session.ID})
+		} else {
+			return api.ErrUnauthorizedForAgent
+		}
+	}
+	ctx, err = s.h.quotaContext(ctx, s.session, p, s.run, s.in.Participant)
+	if err != nil {
+		return err
+	}
+	if bind := s.h.cfg.BindRun; bind != nil {
+		bound, stop, err := bind(ctx, s.run, p)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		ctx = bound
+	}
+	ctx = store.WithRunFence(ctx, s.run)
+	if s.in.Delegated {
+		ctx = withSpecialistArtifacts(ctx, s.session, s.in.DelegationArtifacts)
+	}
+	ctx = harness.WithToolRunID(ctx, s.run.ID)
+	ctx = context.WithValue(ctx, modelStepKey{}, s.c.ModelStep)
+	ctx = context.WithValue(ctx, wakeupRunKey{}, !s.proactive() && s.run.Origin != store.OriginMemoryWeave)
+	if !s.proactive() && s.run.Origin != store.OriginMemoryWeave {
+		ctx = context.WithValue(ctx, previewRunKey{}, true)
+	}
+	if !s.proactive() && s.run.Origin != store.OriginMemoryWeave {
+		ctx = context.WithValue(ctx, durablePlanKey{}, true)
+	}
+	if s.c.Plan != nil {
+		if s.c.Plan.Validate() != nil || s.c.Plan.RunID != s.run.ID || s.c.Plan.SessionID != s.session.ID || ctx.Value(durablePlanKey{}) != true {
+			return errInvalidCheckpoint
+		}
+		ctx = context.WithValue(ctx, activePlanKey{}, planProjection{s.c.Plan, s.c.PlanVerify})
+	}
+	ctx = context.WithValue(ctx, swarmTurnKey{}, s.run.Origin != store.OriginMemoryWeave && !s.proactive())
+	if s.run.Origin == store.OriginMemoryWeave {
+		return s.maintainMemory(ctx)
+	}
+	if s.h.interactive {
+		ctx = context.WithValue(ctx, interactiveRunKey{}, true)
+	}
+	if s.run.PersonalComputerUsed {
+		comp, err := toolCompartment(ctx, s.session)
+		if err != nil {
+			return err
+		}
+		if comp.Class == traffic.DrillShadow {
+			// The isolated worker starts with clean cassette state. No
+			// production workspace may be resumed, even after a handoff.
+			err = chaos.CheckFor(ctx, comp.TenantID, comp.UserID, chaos.SandboxWakeFail)
+		} else if s.h.cfg.ResumeComputer != nil {
+			err = s.h.cfg.ResumeComputer(ctx, s.run.Owner)
+		}
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, store.ErrStaleLeaseFence) || errors.Is(err, api.ErrForbidden) || errors.Is(err, api.ErrInvalid) {
+				return err
+			}
+			// Known computer downtime is a scheduled retry. Preserve the tool
+			// receipt, checkpoint and crash-takeover allowance.
+			return s.waitRemoteRetry(ctx, s.c.JobID)
+		}
+	}
+	window, err := s.h.recallWindow(ctx, s.run.Owner, s.run.SessionID, s.session.AgentID)
+	if err != nil {
+		return err
+	}
+	if window.Head != s.session.LastSeq || window.LineageRevision != s.session.LineageRevision {
+		return api.ErrConflict
+	}
+	window, err = s.window(ctx, window)
+	if err != nil {
+		return err
+	}
+	if err := s.seedSteers(ctx, window.Events); err != nil {
+		return err
+	}
+	if s.proactive() {
+		if !s.c.PulseStarted {
+			s.c.PulseStarted, s.c.ModelStep = true, 1
+			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
+		}
+		window, err = s.pulseWindow(window)
+		if err != nil {
+			return err
+		}
+	}
+	state, err := s.h.restore(ctx, s.session, window)
+	if err != nil {
+		return err
+	}
+	if !s.c.started() {
+		if s.run.OriginEventSeq != 0 {
+			// Ingress committed this message and reserved the run together.
+			// The pinned window already contains the user event exactly once.
+			last := window.Events[len(window.Events)-1]
+			if last.Seq != s.run.OriginEventSeq || last.Role != api.User || last.ExternalMessageID != s.run.TriggerExternalMessageID ||
+				s.in.UntrustedInterop != (last.DataSource(s.session) == harness.InteropSource) ||
+				last.Participant == nil || s.in.Participant == nil || *last.Participant != *s.in.Participant || last.BotHopCount != s.in.BotHopCount {
+				return errInvalidCheckpoint
+			}
+			s.c.OriginSeq, s.c.OriginEventID, s.c.ModelStep = last.Seq, last.ID, 1
+			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, []RuntimeEvent{{Type: "turn.started", EventID: last.ID}})
+		}
+		state.nextTurn()
+		e := harness.SessionEvent{Role: api.User, Modality: api.Text, Text: s.in.Text, Media: s.in.Images}
+		if len(e.Media) > 0 {
+			e.Modality = api.Image
+		}
+		user, err := s.h.content(ctx, s.run.Owner, e)
+		if err != nil {
+			return err
+		}
+		user.UntrustedSource = s.inputSource()
+		if s.delegatedInput() {
+			user.TrustLevel = api.TrustedSystem
+		}
+		history, err := s.h.history(ctx, s.session, window)
+		if err != nil {
+			return err
+		}
+		_, defs, err := s.h.plan(ctx, s.session, p, state, false)
+		if err != nil {
+			return err
+		}
+		// Check the required turn before committing it. The optional memory
+		// prefix belongs to the model step, after any steering or takeover.
+		if _, err = s.h.projectBudget(ctx, s.session, append(history, user), state, p, defs, nil); err != nil {
+			return err
+		}
+		e.Tool, err = json.Marshal(checkpoint{State: state, UntrustedSource: user.UntrustedSource, Delegated: s.delegatedInput()})
+		if err != nil {
+			return err
+		}
+		s.c.OriginSeq = s.session.LastSeq + 1
+		s.c.ModelStep = 1
+		return s.commit(ctx, store.RunStep{Status: store.RunRunning, Events: []harness.SessionEvent{e}}, []RuntimeEvent{{Type: "turn.started"}})
+	}
+	stepCtx, defs, err := s.h.plan(ctx, s.session, p, state, false)
+	if err != nil {
+		return err
+	}
+	if s.proactive() {
+		defs = proactiveDefinitions(defs)
+	}
+	if len(s.c.Calls) > 0 {
+		// Restore the scope of the original prediction after the model checkpoint.
+		if p.enabled(api.MiddlewareSpeculation) {
+			stepCtx = s.h.readScope(stepCtx, s.run.ID, s.c.ModelStep, s)
+		}
+		return s.tool(stepCtx, defs)
+	}
+	if s.c.ModelStep > p.MaxSteps {
+		return ErrStepLimit
+	}
+	var model providers.ChatProvider
+	if !p.routingEnabled {
+		model, err = s.h.cfg.Chat(ctx, p.ModelRole)
+		if err != nil {
+			return err
+		}
+		if model == nil {
+			return errors.New("chat provider unavailable")
+		}
+	}
+	// All completed tool receipts are durable. Drain after registry/provider
+	// setup so steering accepted during setup reaches this model request.
+	var steers []store.AppliedSteer
+	if !s.proactive() {
+		steers, err = s.h.cfg.Durable.DrainSteers(ctx, s.run)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errCheckpointIO, err)
+	}
+	for _, applied := range steers {
+		e := applied.SessionEvent
+		if applied.CanvasSelection != nil {
+			s.c.SteeredSelection = applied.CanvasSelection
+		}
+		if e.Owner != s.run.Owner || e.SessionID != s.session.ID || e.Role != api.User || e.Subtype != "STEER" {
+			return errInvalidCheckpoint
+		}
+		if !slices.Contains(s.c.WindowSeqs, e.Seq) {
+			s.c.WindowSeqs = append(s.c.WindowSeqs, e.Seq)
+			window.Events = append(window.Events, e)
+		}
+		if err := s.seedSteers(ctx, []harness.SessionEvent{e}); err != nil {
+			return err
+		}
+		window.Head = max(window.Head, e.Seq)
+		if e.Seq > s.session.LastSeq && s.session.ActiveHeadSeqNo != nil {
+			s.session.ActiveHeadSeqNo = nil
+			s.session.LineageRevision++
+		}
+		s.session.LastSeq = max(s.session.LastSeq, e.Seq)
+	}
+	history, err := s.h.history(ctx, s.session, window)
+	if err != nil {
+		return err
+	}
+	selection := s.in.CanvasSelection
+	if s.c.SteeredSelection != nil {
+		selection = s.c.SteeredSelection
+	}
+	canvasTail, err := s.h.canvasContext(ctx, s.session, p, selection)
+	if err != nil {
+		return err
+	}
+	if canvasTail != "" {
+		ctx = context.WithValue(ctx, canvasTailKey{}, canvasTail)
+	}
+	var route providers.RoutingDecision
+	if p.routingEnabled {
+		// Classify the deterministic budget projection before optional memory
+		// retrieval or model middleware. A route checkpoint adds no inference.
+		basis := providers.ChatRequest{Tools: defs}
+		if s.c.ModelRoute.Tier == "" {
+			basis.Messages, err = s.h.projectBudget(ctx, s.session, history, state, p, defs, nil)
+			if err != nil {
+				return err
+			}
+		}
+		route, err = s.h.selectModelRoute(ctx, p, basis, s.c.ModelRoute, s.c.ToolFailures)
+		if err != nil {
+			return err
+		}
+		if route != s.c.ModelRoute {
+			// Persist the route before sending the prompt. A takeover after a
+			// lost provider response must retain the selected tier.
+			s.c.ModelRoute = route
+			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
+		}
+	}
+	messages, err := s.h.prepareModelInput(ctx, s.session, history, state, p, defs, &stepCtx, s)
+	if err != nil {
+		return err
+	}
+	modelCtx := modelContext(ctx, state, p, window)
+	if p.routingEnabled {
+		modelCtx, model, err = s.h.routedModel(modelCtx, route)
+		if err != nil {
+			return err
+		}
+	}
+	guardPlan := p.enabled(api.MiddlewareTail) && s.c.Plan.Open() && !s.c.PlanNudged && s.c.ModelStep < p.MaxSteps && (p.grants("plan_update") || p.grants("plan_write"))
+	emit := func(e RuntimeEvent) error {
+		// A specialist's final object can contain an unvalidated draft or a
+		// full report. Release only the validated, bounded result after commit.
+		if (guardPlan || api.IsSystemAgentID(s.session.AgentID)) && (e.Type == "text.delta" || e.Type == "assistant.thinking.delta") {
+			return ctx.Err()
+		}
+		if s.proactive() && e.Type != "model.usage" {
+			return ctx.Err()
+		}
+		err := s.h.cfg.Durable.AppendRunEvent(ctx, s.run, s.stream(e))
+		if err != nil {
+			return fmt.Errorf("%w: %w", errCheckpointIO, err)
+		}
+		return nil
+	}
+	if err := emit(RuntimeEvent{Type: "model.started", Step: s.c.ModelStep}); err != nil {
+		return err
+	}
+	chatReq := providers.ChatRequest{Model: p.Model, Messages: messages, Tools: defs}
+	reply, usage, err := s.h.streamWithPrefetch(modelCtx, stepCtx, s.session, p, model, chatReq, s.c.ModelStep, emit)
+	if err != nil {
+		return err
+	}
+	if err := s.h.afterModel(stepCtx, s.session, p, len(reply.ToolCalls)); err != nil {
+		return err
+	}
+	if err := s.h.checkAgentRevision(ctx, s.session, p); err != nil {
+		return err
+	}
+	if s.proactive() {
+		if handled, err := s.suppressPulse(ctx, reply, usage); handled {
+			return err
+		}
+	}
+	s.c.PlanVerify = false
+	if guardPlan && len(reply.ToolCalls) == 0 {
+		s.c.PlanNudged, s.c.PlanVerify = true, true
+		s.c.ModelStep++
+		return s.commit(ctx, store.RunStep{Status: store.RunRunning, PlanVerification: true, PrivateCachedPromptTokens: uint64(usage.CachedPromptTokens)}, nil)
+	}
+	ev := harness.SessionEvent{Role: api.Assistant, Modality: api.Text}
+	if len(reply.ToolCalls) == 0 {
+		ev.Text = reply.Parts[0].Text
+		ev.Tool = evalReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.reflexion(ctx, window.Events))
+		ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
+		ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
+		delta := store.RunStep{Status: store.RunCompleted}
+		if api.IsSystemAgentID(s.session.AgentID) {
+			answer, uri, size, err := s.specialistOutput(ctx, ev.Text)
+			if err != nil {
+				return err
+			}
+			ev.Text = answer
+			if s.in.SwarmParentRun != "" {
+				delta.SwarmSummary, delta.SwarmDetailURI, delta.SwarmDetailBytes = answer, uri, size
+			} else {
+				delta.DelegatedSummaryChars, delta.DelegatedDetailBytes = int64(utf8.RuneCountInString(answer)), size
+			}
+		}
+		delta.Events = []harness.SessionEvent{ev}
+		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text}})
+		if err == nil {
+			s.h.compactCommitted(context.WithValue(ctx, postTurnMaintenanceKey{}, true), s.session)
+		}
+		return err
+	}
+	ev, err = runToolEvent(reply, activity{}, s.batchID())
+	if err != nil {
+		return err
+	}
+	ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
+	ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
+	s.c.Calls = reply.ToolCalls
+	s.c.Offered = nil
+	for _, d := range defs {
+		s.c.Offered = append(s.c.Offered, d.Name)
+	}
+	s.c.ExtensionDigest, err = p.extensionDigest(s.c.Calls, s.c.Offered)
+	if err != nil {
+		return err
+	}
+	var events []RuntimeEvent
+	for _, call := range reply.ToolCalls {
+		events = append(events, RuntimeEvent{Type: "tool.call", Step: s.c.ModelStep, CallID: call.ID, ToolName: call.Name})
+	}
+	return s.commit(ctx, store.RunStep{Status: store.RunRunning, Events: []harness.SessionEvent{ev}}, events)
+}
+
+func (s *runStep) stream(e RuntimeEvent) store.RunEvent {
+	e.SessionID = s.session.ID
+	b, _ := json.Marshal(e)
+	return store.RunEvent{Type: e.Type, Data: b}
+}
+
+func (s *runStep) commit(ctx context.Context, delta store.RunStep, stream []RuntimeEvent) error {
+	if delta.Status == store.RunCompleted && s.run.ParentSessionID != "" && !api.IsSystemAgentID(s.session.AgentID) {
+		if err := s.swarmOutput(ctx, &delta); err != nil {
+			return err
+		}
+	}
+	if s.pendingPlan != nil {
+		delta.Plan = s.pendingPlan
+	}
+	if s.proactive() && delta.Status != store.RunCompleted {
+		for _, e := range delta.Events {
+			if e.Modality != api.ToolUse {
+				return errInvalidCheckpoint
+			}
+			s.c.PrivateEvents = append(s.c.PrivateEvents, e)
+			delta.PrivateCachedPromptTokens += e.CachedPromptTokens
+		}
+		delta.Events, stream = nil, nil
+	}
+	newOrigin := len(delta.Events) > 0 && delta.Events[0].Role == api.User && s.c.OriginSeq == s.session.LastSeq+1
+	for {
+		err := s.commitAtHead(ctx, delta, stream, newOrigin)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, api.ErrConflict) {
+			return fmt.Errorf("%w: %w", errCheckpointIO, err)
+		}
+		latest, advanceErr := store.AdvancedCanvasHead(ctx, s.h.cfg.Store, s.session)
+		if advanceErr != nil {
+			return fmt.Errorf("%w: %w", errCheckpointIO, errors.Join(err, advanceErr))
+		}
+		s.session = latest
+	}
+	r := s.run
+	if s.in.SwarmParentRun != "" && (r.Status == store.RunCompleted || r.Status == store.RunFailed) {
+		if err := s.settleSwarmChild(ctx, s.in.SwarmParentRun, r.ID, s.session.AgentID); err != nil {
+			s.h.cfg.Logger.Warn("swarm quota settlement deferred to reconciliation", "run_id", r.ID)
+		}
+	}
+	if len(delta.Events) > 0 && s.session.ActiveHeadSeqNo != nil {
+		s.session.ActiveHeadSeqNo = nil
+		s.session.LineageRevision++
+	}
+	s.session.LastSeq += uint64(len(delta.Events))
+	return nil
+}
+
+// Bind predicted sequence numbers only when attempting the database commit.
+// If a human saved a canvas during inference, the caller can recalculate all
+// affected receipts at the new head without dispatching the model or tool again.
+func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream []RuntimeEvent, newOrigin bool) error {
+	delta.ExpectedHead = s.session.LastSeq
+	if len(delta.Events) > 0 || delta.WorkspaceCheckpoint != nil {
+		delta.ExpectedLineageRevision = &s.session.LineageRevision
+	}
+	checkpoint := s.c
+	if len(delta.Events) > 0 {
+		checkpoint.WindowSeqs = slices.Clip(checkpoint.WindowSeqs)
+	}
+	if newOrigin {
+		checkpoint.OriginSeq = s.session.LastSeq + 1
+	}
+	for i := range delta.Events {
+		e := &delta.Events[i]
+		e.Owner, e.SessionID, e.DotID = s.run.Owner, s.session.ID, s.session.DotID
+		e.ID = dispatchID("run-event", s.run.ID, fmt.Sprint(s.run.CheckpointStep+1), fmt.Sprint(i))
+		if s.session.AppID != "" && e.Role == api.Assistant && (s.run.OriginEventSeq != 0 || s.proactive()) {
+			e.Participant = &api.Participant{ActorID: s.session.AgentID, ActorType: "AGENT", DisplayName: s.session.AgentID, ReplyToExternalMessageID: s.run.TriggerExternalMessageID}
+			e.ExternalMessageID = "lamp:event:" + e.ID
+			e.BotHopCount = s.in.BotHopCount + 1
+		}
+		e.Seq = s.session.LastSeq + uint64(i+1)
+		checkpoint.WindowSeqs = append(checkpoint.WindowSeqs, e.Seq)
+	}
+	if cp := delta.WorkspaceCheckpoint; cp != nil {
+		cp.SeqNo = s.session.ActiveHead()
+		if len(delta.Events) > 0 {
+			cp.SeqNo = delta.Events[len(delta.Events)-1].Seq
+		}
+		if !s.proactive() {
+			meta, _ := json.Marshal(map[string]any{"checkpoint_id": cp.ID, "seq_no": cp.SeqNo, "step_no": cp.StepNo, "target_kind": cp.TargetKind, "files_changed_count": cp.FilesChangedCount, "lines_added": cp.LinesAdded, "lines_deleted": cp.LinesDeleted})
+			delta.Stream = append(delta.Stream, store.RunEvent{Type: "agent.workspace.checkpoint", Data: meta})
+		}
+	}
+	switch {
+	case s.c.ToolIntent != nil || s.c.IntentEpoch != 0:
+		checkpoint.Phase = phaseDispatching
+	case len(s.c.Calls) > 0:
+		checkpoint.Phase = phaseModelSaved
+	default:
+		checkpoint.Phase = phaseCommitted
+	}
+	raw, err := json.Marshal(checkpoint)
+	if err != nil {
+		return err
+	}
+	delta.Checkpoint = raw
+	for _, e := range stream {
+		// Proposals in a batch share one canonical assistant event. Match
+		// streaming UI receipts to the same event when history is reloaded.
+		if len(delta.Events) == 1 {
+			e.EventID = delta.Events[0].ID
+			if e.OutputArtifact != "" {
+				e.OutputSeq = delta.Events[0].Seq
+			}
+		}
+		delta.Stream = append(delta.Stream, s.stream(e))
+	}
+	r, err := s.h.cfg.Durable.CommitRunStep(ctx, s.run, delta)
+	if err != nil {
+		return err
+	}
+	s.run, s.c = r, checkpoint
+	if delta.Status == store.RunRunning {
+		var point chaos.Point
+		switch checkpoint.Phase {
+		case phaseModelSaved:
+			point = chaos.AbortModelSaved
+		case phaseDispatching:
+			point = chaos.AbortToolDispatch
+		}
+		if point != "" && chaos.TakeFor(ctx, r.Owner.TenantID, r.Owner.UserID, point) {
+			// The canonical commit already succeeded. Return at the same lost-
+			// acknowledgement boundary as a disconnected worker. The scheduler
+			// leaves the lease to expire; no process or other claim is stopped.
+			return chaos.ErrCheckpoint
+		}
+	}
+	return nil
+}
+
+func (s *runStep) waitRemote(ctx context.Context, job string) error {
+	return s.remoteWake(ctx, job, time.Second)
+}
+
+func (s *runStep) waitRemoteRetry(ctx context.Context, job string) error {
+	// Keep the count in the checkpoint since the next probe may be run by a
+	// different replica. Normal RUNNING responses keep their usual interval.
+	failures := min(s.c.RemoteFailures, 6)
+	delay := min(time.Second<<failures, time.Minute)
+	s.c.RemoteFailures = min(failures+1, 6)
+	return s.remoteWake(ctx, job, delay)
+}
+
+func (s *runStep) remoteWake(ctx context.Context, job string, delay time.Duration) error {
+	s.c.JobID = job
+	status := store.RunWaitingRemoteJob
+	if job == "" {
+		status = store.RunWaitingTimer
+	}
+	return s.commit(ctx, store.RunStep{Status: status, PendingRemoteJobID: job, WakeAt: time.Now().Add(delay)}, nil)
+}
+
+func (s *runStep) batchID() string {
+	return dispatchID("tool-batch", s.run.ID, fmt.Sprint(s.c.ModelStep))
+}

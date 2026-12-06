@@ -1,0 +1,564 @@
+openapi: 3.1.0
+info:
+  title: lamp Consumer Application
+  version: 0.29.0
+  description: Consumer requests and resumable component events. A business backend can exchange its application key at /auth/token for a short-lived owner- and actor-bound bearer. A session view, its event sequence and hydrated cards belong to the authenticated application, owner, session and actor (ID and type). Raw application credentials belong on the business server.
+servers:
+  - url: /bff/v1
+security: [{bearer: []}]
+paths:
+  '/specialists':
+    $ref: './agent-api.yaml#/paths/~1specialists'
+  '/plugins':
+    $ref: './agent-api.yaml#/paths/~1plugins'
+  '/plugins/install':
+    $ref: './agent-api.yaml#/paths/~1plugins~1install'
+  '/plugins/{package_id}':
+    $ref: './agent-api.yaml#/paths/~1plugins~1%7Bpackage_id%7D'
+  '/agents/{agent_id}/interop':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop'
+  '/agents/{agent_id}/interop/card':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop~1card'
+  '/agents/{agent_id}/evolution/campaigns':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1campaigns'
+  '/agents/{agent_id}/evolution/browser-workflows':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1browser-workflows'
+  '/agents/{agent_id}/evolution/trigger':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1trigger'
+  '/agents/{agent_id}/evolution/policy':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1policy'
+  '/agents/{agent_id}/evolution/{campaign_id}/approve':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1approve'
+  '/agents/{agent_id}/evolution/{campaign_id}/reject':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1reject'
+  '/agents/{agent_id}/evolution/{campaign_id}/rollback':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1rollback'
+  '/canvases/{canvas_id}':
+    parameters:
+      - {$ref: './agent-api.yaml#/components/parameters/CanvasID'}
+      - {$ref: './agent-api.yaml#/components/parameters/CanvasSession'}
+    get:
+      operationId: openCanvasEditor
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/get/parameters/0'}]
+      responses:
+        '200': {$ref: './agent-api.yaml#/components/responses/Canvas'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    put:
+      operationId: saveCanvasEditor
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Send expected_revision or the ETag received when opening the editor. A stale revision returns the current conflicting lines.
+      parameters:
+        - {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/put/parameters/0'}
+        - {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/put/parameters/1'}
+      requestBody: {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/put/requestBody'}
+      responses:
+        '200': {$ref: './agent-api.yaml#/components/responses/Canvas'}
+        '400': {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/put/responses/400'}
+        '409': {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D/put/responses/409'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/canvases/{canvas_id}/revisions':
+    parameters:
+      - {$ref: './agent-api.yaml#/components/parameters/CanvasID'}
+      - {$ref: './agent-api.yaml#/components/parameters/CanvasSession'}
+    get:
+      operationId: listCanvasEditorRevisions
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D~1revisions/get/parameters/0'}
+        - {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D~1revisions/get/parameters/1'}
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D~1revisions/get/responses/200'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/mission-control':
+    $ref: './agent-api.yaml#/paths/~1mission-control'
+  '/mission-control/stream':
+    $ref: './agent-api.yaml#/paths/~1mission-control~1stream'
+  '/sessions/{session_id}/checkpoints':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1checkpoints'
+  '/sessions/{session_id}/rewind/preview':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1rewind~1preview'
+  '/sessions/{session_id}/fork':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1fork'
+  '/sessions/{session_id}/rewind':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1rewind'
+  '/sessions/{session_id}/timeline-operations/{operation_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1timeline-operations~1%7Boperation_id%7D'
+  '/edge/pair/lookup':
+    post:
+      operationId: lookupEdgePairing
+      description: Look up the device named by a pairing code so the owner can compare the Ed25519 key fingerprint.
+      requestBody: {$ref: './agent-api.yaml#/paths/~1edge~1pair~1lookup/post/requestBody'}
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1edge~1pair~1lookup/post/responses/200'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/edge/pair/approve':
+    post:
+      operationId: approveEdgePairing
+      description: Approve only after comparing the displayed device fingerprint with the fingerprint shown on the device.
+      requestBody: {$ref: './agent-api.yaml#/paths/~1edge~1pair~1approve/post/requestBody'}
+      responses:
+        '204': {$ref: './agent-api.yaml#/paths/~1edge~1pair~1approve/post/responses/204'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/edge/devices':
+    get:
+      operationId: listEdgeDevices
+      description: List the authenticated owner's paired devices, their workspace mounts and current connection presence.
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1edge~1devices/get/responses/200'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/edge/devices/{device_id}':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/EdgeDeviceID'}]
+    delete:
+      operationId: revokeEdgeDevice
+      description: Revoke the owner's device and its workspace access.
+      responses:
+        '204': {$ref: './agent-api.yaml#/paths/~1edge~1devices~1%7Bdevice_id%7D/delete/responses/204'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/edge/devices/{device_id}/mounts/{mount_id}':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/EdgeDeviceID'}, {$ref: './agent-api.yaml#/components/parameters/EdgeMountID'}]
+    delete:
+      operationId: revokeEdgeMount
+      description: Revoke the selected workspace on the owner's device.
+      responses:
+        '204': {$ref: './agent-api.yaml#/paths/~1edge~1devices~1%7Bdevice_id%7D~1mounts~1%7Bmount_id%7D/delete/responses/204'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/edge-mount':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: getSessionEdgeMount
+      description: Read the personal session's device and workspace binding under the authenticated owner.
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1edge-mount/get/responses/200'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    put:
+      operationId: bindSessionEdgeMount
+      description: Bind the owner's personal session to a paired device and an active mount under its device-local capabilities.
+      requestBody: {$ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1edge-mount/put/requestBody'}
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1edge-mount/put/responses/200'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    delete:
+      operationId: clearSessionEdgeMount
+      description: Detach the current workspace from the owner's session.
+      responses:
+        '204': {$ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1edge-mount/delete/responses/204'}
+        '401': {$ref: '#/components/responses/EdgeProxyError'}
+        '502': {$ref: '#/components/responses/EdgeProxyError'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/agents':
+    $ref: './gateway.yaml#/paths/~1v1~1agents'
+  '/agents/{agent_id}':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D'
+  '/agents/{agent_id}/versions':
+    $ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D~1versions'
+  '/agents/{agent_id}/sessions':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1sessions'
+  '/me/agents':
+    $ref: './agent-api.yaml#/paths/~1me~1agents'
+  '/me/agents/{agent_id}/install':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1agents~1%7Bagent_id%7D~1install'
+  '/sessions/{session_id}/runs':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1runs'
+  '/sessions/{session_id}/prewarm':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1prewarm'
+  '/sessions/{session_id}/steer':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1steer'
+  '/sessions/{session_id}/queue/{item_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1queue~1%7Bitem_id%7D'
+  '/sessions/{session_id}/queue/{item_id}/promote-to-steer':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1queue~1%7Bitem_id%7D~1promote-to-steer'
+  '/runs/{run_id}':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D'
+  '/runs/{run_id}/trace-tree':
+    $ref: './agent-api.yaml#/paths/~1runs~1{run_id}~1trace-tree'
+  '/runs/{run_id}/feedback':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1feedback'
+  '/runs/{run_id}/respond':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1respond'
+  '/runs/{run_id}/hitl':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1hitl'
+  '/runs/{run_id}/cancel':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1cancel'
+  '/sessions/{session_id}/artifacts':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts'
+  '/sessions/{session_id}/artifacts/{artifact_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D'
+  '/sessions/{session_id}/artifacts/{artifact_id}/access':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1access'
+  '/sessions/{session_id}/artifacts/{artifact_id}/content':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1content'
+  '/auth/passwordless':
+    $ref: './gateway.yaml#/paths/~1v1~1auth~1passwordless'
+  '/auth/token':
+    $ref: './agent-api.yaml#/paths/~1auth~1token'
+  '/auth/refresh':
+    $ref: './gateway.yaml#/paths/~1v1~1auth~1refresh'
+  '/me':
+    $ref: './gateway.yaml#/paths/~1v1~1me'
+  '/media/upload':
+    $ref: './gateway.yaml#/paths/~1v1~1media~1upload'
+  '/subsessions':
+    $ref: './gateway.yaml#/paths/~1v1~1subsessions'
+  '/computer':
+    $ref: './gateway.yaml#/paths/~1v1~1computer'
+  '/computer/wake':
+    $ref: './gateway.yaml#/paths/~1v1~1computer~1wake'
+  '/computer/pause':
+    $ref: './gateway.yaml#/paths/~1v1~1computer~1pause'
+  '/computer/reset':
+    $ref: './gateway.yaml#/paths/~1v1~1computer~1reset'
+  '/me/computer/view':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1computer~1view'
+  '/me/computer/takeover':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1computer~1takeover'
+  '/me/computer/leases/{lease_id}':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1computer~1leases~1%7Blease_id%7D'
+  '/me/computer/stream/{lease_id}':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1computer~1stream~1%7Blease_id%7D'
+  '/realtime/calls':
+    $ref: './gateway.yaml#/paths/~1v1~1realtime~1calls'
+  '/realtime/calls/{call_id}':
+    $ref: './gateway.yaml#/paths/~1v1~1realtime~1calls~1%7Bcall_id%7D'
+  '/realtime/calls/{call_id}/ws':
+    $ref: './gateway.yaml#/paths/~1v1~1realtime~1calls~1%7Bcall_id%7D~1ws'
+  '/realtime/calls/{call_id}/media':
+    $ref: './gateway.yaml#/paths/~1v1~1realtime~1calls~1%7Bcall_id%7D~1media'
+  '/eval/suites':
+    $ref: './gateway.yaml#/paths/~1v1~1eval~1suites'
+  '/eval/runs':
+    $ref: './gateway.yaml#/paths/~1v1~1eval~1runs'
+  '/eval/runs/{id}':
+    $ref: './gateway.yaml#/paths/~1v1~1eval~1runs~1%7Bid%7D'
+  '/eval/harvest':
+    $ref: './gateway.yaml#/paths/~1v1~1eval~1harvest'
+  '/sessions/{session_id}':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: getConsumerSession
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D/get/responses/200'
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    delete:
+      operationId: archiveConsumerSession
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './gateway.yaml#/components/parameters/PurgeWorkspace'}]
+      responses:
+        '204': {description: Archived the owned task. Its session metadata and history remain readable.}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/agents/{agent_id}/messages':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    post:
+      operationId: createAgentAppMessage
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: './agent-api.yaml#/components/parameters/AppActor'}, {$ref: './agent-api.yaml#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/Message'}
+      responses:
+        '202': {$ref: './agent-api.yaml#/components/responses/MessageAdmission'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/messages':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    post:
+      operationId: createAppMessage
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: './agent-api.yaml#/components/parameters/AppActor'}, {$ref: './agent-api.yaml#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/Message'}
+      responses:
+        '202': {$ref: './agent-api.yaml#/components/responses/MessageAdmission'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/queue':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: listQueuedAppMessages
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Pending turns in dispatch order.
+          content: {application/json: {schema: {type: array, items: {$ref: './agent-api.yaml#/components/schemas/QueueItem'}}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    post:
+      operationId: enqueueAppMessage
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: './agent-api.yaml#/components/parameters/AppActor'}, {$ref: './agent-api.yaml#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/Message'}
+      responses:
+        '202': {$ref: './agent-api.yaml#/components/responses/MessageAdmission'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/events':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: readConsumerHistory
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {$ref: './gateway.yaml#/components/parameters/WorkbenchLimit'}]
+      responses:
+        '200':
+          description: Canonical session history for the visible lineage. Local durable assistant turns correlate to the BFF view by event ID. An inherited assistant text event includes its displayable text, with business slots removed.
+          headers:
+            X-Lineage-Revision: {description: Revision of the event path in this page., schema: {type: integer, minimum: 0}}
+            X-Stream-Cursor: {description: Durable session stream watermark in this snapshot., schema: {type: integer, minimum: 0}}
+          content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ConsumerHistoryEvent'}}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/snapshot':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: readConsumerSnapshot
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Rehydrate the view using compact pages. Adjacent text or public-summary deltas from the same run and step can merge. Each returned event ends at its last covered view sequence. The page cursor is the next after_seq or the bookmark for the live stream.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 500, default: 200}}]
+      responses:
+        '200':
+          description: A window with the input bookmark, last covered sequence and compact events. Sequence jumps within a compact page are valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [after_seq, cursor, more, events]
+                properties:
+                  after_seq: {type: integer, minimum: 0}
+                  cursor: {type: integer, minimum: 0}
+                  more: {type: boolean}
+                  events: {type: array, items: {$ref: '#/components/schemas/UIEvent'}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/view':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: readConsumerView
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Load the individual persisted view events in sequence order. Continue through pages until more is false, then resume the BFF stream at the last applied view sequence.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {$ref: './gateway.yaml#/components/parameters/LastEventID'}, {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 500, default: 200}}]
+      responses:
+        '200':
+          description: A page of projected UI events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cursor, events, more]
+                properties:
+                  cursor: {type: integer, minimum: 0}
+                  events: {type: array, items: {$ref: '#/components/schemas/UIEvent'}}
+                  more: {type: boolean}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/stream':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: watchConsumerView
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Replay and follow the display journal. Each id identifies a BFF view event. Slot hydration can finish after later text arrives.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {$ref: './gateway.yaml#/components/parameters/LastEventID'}]
+      responses:
+        '200':
+          description: SSE stream with a JSON UI envelope per event.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-event-data: {$ref: '#/components/schemas/UIEvent'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/runs/{run_id}/previews/{preview_id}/open':
+    parameters:
+      - {in: path, name: session_id, required: true, schema: {type: string}}
+      - {in: path, name: run_id, required: true, schema: {type: string}}
+      - {in: path, name: preview_id, required: true, schema: {type: string, pattern: '^[1-9][0-9]*$'}, description: Decimal session journal sequence from the preview event.}
+    post:
+      operationId: openBusinessPreview
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Mint a short-lived isolated URL for this authorized run's committed preview. Response has Cache-Control no-store.
+      responses:
+        '200':
+          description: Browser launch URL
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/PreviewLaunch'}}}
+        '403': {description: The current principal or Agent lacks the required grant.}
+        '404': {description: No matching preview event for the session and run.}
+components:
+  responses:
+    EdgeProxyError:
+      description: Owner authentication failed or the BFF could not reach the gateway.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {type: string}
+              message: {type: string, description: Included by the upstream gateway.}
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+    appServiceBearer: {$ref: './agent-api.yaml#/components/securitySchemes/appServiceBearer'}
+    appKey: {$ref: './agent-api.yaml#/components/securitySchemes/appKey'}
+    appOwner: {$ref: './agent-api.yaml#/components/securitySchemes/appOwner'}
+    artifactTicket: {$ref: './agent-api.yaml#/components/securitySchemes/artifactTicket'}
+    desktopTicketSubprotocol: {$ref: './gateway.yaml#/components/securitySchemes/desktopTicketSubprotocol'}
+    wsTicketSubprotocol: {$ref: './gateway.yaml#/components/securitySchemes/wsTicketSubprotocol'}
+    ticketBearer: {$ref: './gateway.yaml#/components/securitySchemes/ticketBearer'}
+  requestBodies:
+    Message:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              external_session_key: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/external_session_key'}
+              external_message_id: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/external_message_id'}
+              delivery_mode: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/delivery_mode'}
+              upsert_session: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/upsert_session'}
+              topology: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/topology'}
+              participant: {$ref: './agent-api.yaml#/components/schemas/Participant'}
+              bot_hop_count: {$ref: './agent-api.yaml#/components/schemas/ExternalMessage/properties/bot_hop_count'}
+              session_id: {type: string}
+              canvas_selection: {$ref: './agent-api.yaml#/components/schemas/CanvasSelection'}
+              text: {type: string}
+              attachment_ids: {type: array, maxItems: 4, items: {type: string}}
+              mode: {enum: [auto, queue]}
+              overrides: {$ref: './gateway.yaml#/components/schemas/WorkbenchOverrides'}
+            anyOf: [{required: [text]}, {required: [attachment_ids]}]
+  schemas:
+    ConsumerHistoryEvent:
+      type: object
+      required: [id, session_id, seq_no, role, modality]
+      properties:
+        id: {type: string}
+        session_id: {type: string, format: uuid}
+        source_session_id: {type: string, format: uuid}
+        seq_no: {type: integer, minimum: 1}
+        run_id: {type: string, format: uuid}
+        subtype: {const: STEER}
+        role: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/role'}
+        modality: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/modality'}
+        text: {type: string}
+        media: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/media'}
+        call: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/call'}
+        tool:
+          type: object
+          properties:
+            ToolCallID: {type: string}
+            ToolCalls:
+              type: array
+              items: {type: object, properties: {ID: {type: string}, Name: {type: string}}}
+      additionalProperties: false
+    UIEvent:
+      type: object
+      required: [seq_no, session_id, type, data]
+      properties:
+        seq_no: {type: integer, minimum: 1}
+        session_id: {type: string}
+        run_id: {type: string}
+        type: {type: string, description: The ui.* event class.}
+        data: {type: object}
+      allOf:
+        - if: {properties: {type: {const: ui.workspace.checkpoint}}}
+          then: {required: [data], properties: {data: {$ref: './agent-api.yaml#/components/schemas/WorkspaceCheckpointEvent'}}}
+        - if: {properties: {type: {enum: [ui.canvas.created, ui.canvas.patched, ui.canvas.user_updated]}}}
+          then: {required: [data], properties: {data: {$ref: './agent-api.yaml#/components/schemas/CanvasChange'}}}
+        - if: {properties: {type: {const: ui.plan.updated}}}
+          then: {required: [data], properties: {data: {$ref: './agent-api.yaml#/components/schemas/PlanProgress'}}}
+        - if: {properties: {type: {const: ui.swarm.updated}}}
+          then: {required: [data], properties: {data: {$ref: './agent-api.yaml#/components/schemas/SwarmProgress'}}}
+        - if: {properties: {type: {const: ui.preview.ready}}}
+          then: {required: [data], properties: {data: {$ref: './agent-api.yaml#/components/schemas/PreviewReady'}}}
+        - if: {properties: {type: {const: ui.slot.skeleton}}}
+          then: {properties: {data: {$ref: '#/components/schemas/Skeleton'}}}
+        - if: {properties: {type: {enum: [ui.slot.ready, ui.slot.degraded]}}}
+          then: {properties: {data: {$ref: '#/components/schemas/Hydration'}}}
+        - if: {properties: {type: {enum: [ui.text.delta, ui.thinking.delta]}}}
+          then: {properties: {data: {type: object, properties: {text: {type: string}, step: {type: integer}}}}}
+        - if: {properties: {type: {const: ui.interaction.hitl_required}}}
+          then:
+            properties:
+              data:
+                type: object
+                description: Read the pending proposal from GET /runs/{run_id} to review its current arguments. Match the session, run, interaction and tool call before showing decision controls.
+                properties:
+                  kind: {const: hitl_required}
+                  interaction_id: {type: string}
+                  call_id: {type: string}
+                  tool_name: {type: string}
+                  risk_reason: {$ref: './agent-api.yaml#/components/schemas/Interaction/properties/risk_reason'}
+                  severity: {$ref: './agent-api.yaml#/components/schemas/Interaction/properties/severity'}
+                  security_warning: {$ref: './agent-api.yaml#/components/schemas/Interaction/properties/security_warning'}
+                  allowed_decisions: {$ref: './agent-api.yaml#/components/schemas/AllowedDecisions'}
+        - if: {properties: {type: {enum: [ui.tool.proposed, ui.tool.started, ui.tool.completed]}}}
+          then:
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                properties:
+                  step: {type: integer}
+                  event_id: {type: string}
+                  call_id: {type: string}
+                  tool_name: {type: string}
+                  result:
+                    type: object
+                    additionalProperties: false
+                    properties: {status: {enum: [REJECTED, ANSWERED, ERROR, DEFERRED_FOR_SKILL_GUIDANCE]}}
+        - if: {properties: {type: {const: ui.run.completed}}}
+          then: {properties: {data: {type: object, properties: {event_id: {type: string}, step: {type: integer}}}}}
+    Skeleton:
+      type: object
+      required: [slot_id, kind]
+      properties: {slot_id: {type: string}, kind: {type: string}}
+    Hydration:
+      type: object
+      required: [slot_id, component_type, props]
+      properties:
+        slot_id: {type: string}
+        component_type: {enum: [canvas, image, video, audio, pdf, file, tool_result, business, fallback]}
+        props:
+          type: object
+          description: >
+            A canvas card identifies the document, session, revision and authorized access_path. Opening the card fetches content under the current grant.
+            Generated media cards include artifact_id, access_path, mime_type and size_bytes. An assistant can reference an existing artifact using a lamp-media tag with its id and kind.
+            For playback or download, the browser calls the session's artifact access endpoint and refreshes its short-lived URL on expiry. Replayed events contain stable references. Provider URLs and credentials stay private.
+            Tool cards include call_id, tool_name and result. Business cards carry display fields.
+            A fallback contains a title and reason.
+      allOf:
+        - if: {properties: {component_type: {const: canvas}}}
+          then:
+            properties:
+              props:
+                type: object
+                required: [canvas_id, session_id, revision, current_revision, title, kind, language, size_bytes, access_path]
+                properties:
+                  canvas_id: {type: string, format: uuid}
+                  session_id: {type: string, format: uuid}
+                  revision: {type: integer, minimum: 1}
+                  current_revision: {type: integer, minimum: 1}
+                  title: {type: string}
+                  kind: {enum: [markdown, code, html, mermaid, svg]}
+                  language: {type: string}
+                  size_bytes: {type: integer, minimum: 0}
+                  access_path: {type: string, description: Session-scoped relative BFF path for the tagged revision.}
+        - if: {properties: {component_type: {enum: [image, video, audio]}}}
+          then:
+            properties:
+              props:
+                type: object
+                required: [artifact_id, kind, mime_type, size_bytes, caption, title, access_path]
+                properties:
+                  artifact_id: {type: string}
+                  kind: {enum: [image, video, audio]}
+                  mime_type: {type: string}
+                  size_bytes: {type: integer, minimum: 0}
+                  caption: {type: string}
+                  title: {type: string}
+                  access_path: {type: string, description: Relative BFF path that mints the current read capability.}
+                  width: {type: integer, minimum: 1}
+                  height: {type: integer, minimum: 1}
+                  duration_ms: {type: integer, minimum: 1}

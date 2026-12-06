@@ -1,0 +1,10 @@
+{
+  "id": "osworld-save-note",
+  "instruction": "Write \"Orchid\" to file \"note.txt\".",
+  "config": [{"type":"execute","parameters":{"command":["touch","/home/user/note.txt"]}}],
+  "evaluator": {
+    "func":"exact_match",
+    "result":{"type":"vm_command_line","command":["cat","/home/user/note.txt"]},
+    "expected":{"type":"rule","rules":{"expected":"Orchid"}}
+  }
+}

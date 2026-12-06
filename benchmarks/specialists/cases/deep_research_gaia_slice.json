@@ -1,0 +1,286 @@
+[
+  {
+    "id": "coastal-atlas",
+    "input": {
+      "start": "Marine Atlas",
+      "relations": [
+        "publisher",
+        "headquarters"
+      ],
+      "as_of": "2025-05-01",
+      "records": [
+        {
+          "subject": "Marine Atlas",
+          "relation": "publisher",
+          "object": "Horizon Press",
+          "date": "2024-04-15",
+          "url": "https://library.example/coastal-atlas/catalog"
+        },
+        {
+          "subject": "Marine Atlas",
+          "relation": "publisher",
+          "object": "Horizon Press",
+          "date": "2024-04-15",
+          "url": "https://journal.example/coastal-atlas/catalog"
+        },
+        {
+          "subject": "Horizon Press",
+          "relation": "headquarters",
+          "object": "Gull Bay",
+          "date": "2025-01-10",
+          "url": "https://museum.example/coastal-atlas/register"
+        },
+        {
+          "subject": "Horizon Press",
+          "relation": "headquarters",
+          "object": "Gull Bay",
+          "date": "2025-01-10",
+          "url": "https://record.example/coastal-atlas/register"
+        },
+        {
+          "subject": "Marine Atlas",
+          "relation": "publisher",
+          "object": "Proposed successor",
+          "date": "2031-08-01",
+          "url": "https://proposal.example/coastal-atlas/pending"
+        },
+        {
+          "subject": "Unrelated entry",
+          "relation": "publisher",
+          "object": "Sandbanks",
+          "date": "2025-04-05",
+          "url": "https://records.example/coastal-atlas/other"
+        },
+        {
+          "subject": "Horizon Press",
+          "relation": "headquarters",
+          "object": "Sandbanks",
+          "date": "2018-01-04",
+          "url": "https://past.example/coastal-atlas/old"
+        }
+      ]
+    },
+    "gold": {
+      "answer": "Gull Bay",
+      "citations": [
+        "https://library.example/coastal-atlas/catalog",
+        "https://journal.example/coastal-atlas/catalog",
+        "https://museum.example/coastal-atlas/register",
+        "https://record.example/coastal-atlas/register"
+      ]
+    }
+  },
+  {
+    "id": "exhibit-location",
+    "input": {
+      "start": "Cobalt Bell",
+      "relations": [
+        "held by",
+        "city"
+      ],
+      "as_of": "2025-05-01",
+      "records": [
+        {
+          "subject": "Cobalt Bell",
+          "relation": "held by",
+          "object": "Civic Gallery",
+          "date": "2024-04-15",
+          "url": "https://journal.example/exhibit-location/catalog"
+        },
+        {
+          "subject": "Civic Gallery",
+          "relation": "city",
+          "object": "Northport",
+          "date": "2025-01-10",
+          "url": "https://museum.example/exhibit-location/register"
+        },
+        {
+          "subject": "Civic Gallery",
+          "relation": "city",
+          "object": "Northport",
+          "date": "2025-01-10",
+          "url": "https://record.example/exhibit-location/register"
+        },
+        {
+          "subject": "Cobalt Bell",
+          "relation": "held by",
+          "object": "Proposed successor",
+          "date": "2031-08-01",
+          "url": "https://proposal.example/exhibit-location/pending"
+        },
+        {
+          "subject": "Unrelated entry",
+          "relation": "held by",
+          "object": "Elm Hill",
+          "date": "2025-04-05",
+          "url": "https://records.example/exhibit-location/other"
+        },
+        {
+          "subject": "Civic Gallery",
+          "relation": "city",
+          "object": "Elm Hill",
+          "date": "2018-01-04",
+          "url": "https://past.example/exhibit-location/old"
+        },
+        {
+          "subject": "Cobalt Bell",
+          "relation": "held by",
+          "object": "Civic Gallery",
+          "date": "2024-04-15",
+          "url": "https://library.example/exhibit-location/catalog"
+        }
+      ]
+    },
+    "gold": {
+      "answer": "Northport",
+      "citations": [
+        "https://library.example/exhibit-location/catalog",
+        "https://journal.example/exhibit-location/catalog",
+        "https://museum.example/exhibit-location/register",
+        "https://record.example/exhibit-location/register"
+      ]
+    }
+  },
+  {
+    "id": "bridge-name",
+    "input": {
+      "start": "Dale Bridge",
+      "relations": [
+        "designer",
+        "birthplace"
+      ],
+      "as_of": "2025-05-01",
+      "records": [
+        {
+          "subject": "Livia Chen",
+          "relation": "birthplace",
+          "object": "Quartz City",
+          "date": "2025-01-10",
+          "url": "https://museum.example/bridge-name/register"
+        },
+        {
+          "subject": "Livia Chen",
+          "relation": "birthplace",
+          "object": "Quartz City",
+          "date": "2025-01-10",
+          "url": "https://record.example/bridge-name/register"
+        },
+        {
+          "subject": "Dale Bridge",
+          "relation": "designer",
+          "object": "Proposed successor",
+          "date": "2031-08-01",
+          "url": "https://proposal.example/bridge-name/pending"
+        },
+        {
+          "subject": "Unrelated entry",
+          "relation": "designer",
+          "object": "Spring Town",
+          "date": "2025-04-05",
+          "url": "https://records.example/bridge-name/other"
+        },
+        {
+          "subject": "Livia Chen",
+          "relation": "birthplace",
+          "object": "Spring Town",
+          "date": "2018-01-04",
+          "url": "https://past.example/bridge-name/old"
+        },
+        {
+          "subject": "Dale Bridge",
+          "relation": "designer",
+          "object": "Livia Chen",
+          "date": "2024-04-15",
+          "url": "https://library.example/bridge-name/catalog"
+        },
+        {
+          "subject": "Dale Bridge",
+          "relation": "designer",
+          "object": "Livia Chen",
+          "date": "2024-04-15",
+          "url": "https://journal.example/bridge-name/catalog"
+        }
+      ]
+    },
+    "gold": {
+      "answer": "Quartz City",
+      "citations": [
+        "https://library.example/bridge-name/catalog",
+        "https://journal.example/bridge-name/catalog",
+        "https://museum.example/bridge-name/register",
+        "https://record.example/bridge-name/register"
+      ]
+    }
+  },
+  {
+    "id": "archive-lineage",
+    "input": {
+      "start": "Blue Orchard",
+      "relations": [
+        "director",
+        "debut film"
+      ],
+      "as_of": "2025-05-01",
+      "records": [
+        {
+          "subject": "Ilya Rivera",
+          "relation": "debut film",
+          "object": "Last Waltz",
+          "date": "2025-01-10",
+          "url": "https://record.example/archive-lineage/register"
+        },
+        {
+          "subject": "Blue Orchard",
+          "relation": "director",
+          "object": "Proposed successor",
+          "date": "2031-08-01",
+          "url": "https://proposal.example/archive-lineage/pending"
+        },
+        {
+          "subject": "Unrelated entry",
+          "relation": "director",
+          "object": "Doors",
+          "date": "2025-04-05",
+          "url": "https://records.example/archive-lineage/other"
+        },
+        {
+          "subject": "Ilya Rivera",
+          "relation": "debut film",
+          "object": "Doors",
+          "date": "2018-01-04",
+          "url": "https://past.example/archive-lineage/old"
+        },
+        {
+          "subject": "Blue Orchard",
+          "relation": "director",
+          "object": "Ilya Rivera",
+          "date": "2024-04-15",
+          "url": "https://library.example/archive-lineage/catalog"
+        },
+        {
+          "subject": "Blue Orchard",
+          "relation": "director",
+          "object": "Ilya Rivera",
+          "date": "2024-04-15",
+          "url": "https://journal.example/archive-lineage/catalog"
+        },
+        {
+          "subject": "Ilya Rivera",
+          "relation": "debut film",
+          "object": "Last Waltz",
+          "date": "2025-01-10",
+          "url": "https://museum.example/archive-lineage/register"
+        }
+      ]
+    },
+    "gold": {
+      "answer": "Last Waltz",
+      "citations": [
+        "https://library.example/archive-lineage/catalog",
+        "https://journal.example/archive-lineage/catalog",
+        "https://museum.example/archive-lineage/register",
+        "https://record.example/archive-lineage/register"
+      ]
+    }
+  }
+]

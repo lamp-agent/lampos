@@ -1,0 +1,2575 @@
+openapi: 3.1.0
+info:
+  title: lamp Interactive Agent API
+  version: 0.31.0
+  description: >
+    Owner-scoped conversations, external business IM ingress, durable controls and a resumable Agent event journal.
+    App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an application key.
+    Public drills require a reserved synthetic identity, an enabled drill host and a separate signed X-Lamp-Chaos-Token. A request attaching a drill marker to a live credential receives 403 POLICY_VIOLATION.
+    Run cancel, human decisions, active steering and queued-item mutations check the originating actor.
+    With current Agent and deployment grants, generate_media accepts image, image_edit, audio or video.
+    Completed media yields an artifact_id, an artifact:// URI, mime_type, size_bytes and a markdown_tag.
+    Video runs park in WAITING_REMOTE_JOB while the scheduler polls. Private provider job identifiers and access URLs stay on the server.
+servers:
+  - url: /v1/agent-api
+security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+paths:
+  /admin/resilience/defcon:
+    get:
+      operationId: readResilienceLevel
+      summary: Read the operator-visible degradation state
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Current control snapshot
+          content: {application/json: {schema: {$ref: '#/components/schemas/DefconSnapshot'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: updateResilienceLevel
+      summary: Set an operator override or resume automatic control
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object, required: [mode, level], additionalProperties: false, properties: {mode: {const: manual}, level: {type: integer, minimum: 0, maximum: 3}}}
+                - {type: object, required: [mode], additionalProperties: false, properties: {mode: {const: auto}}}
+      responses:
+        '200':
+          description: State after applying the operator command
+          content: {application/json: {schema: {$ref: '#/components/schemas/DefconSnapshot'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /specialists:
+    get:
+      operationId: listPlatformSpecialists
+      summary: Read the mountable platform specialists and their current release evidence
+      description: Requires an authenticated principal. Listing does not grant execution. No query parameters.
+      responses:
+        '200':
+          description: Sanitized catalog in release order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [specialists]
+                properties:
+                  specialists: {type: array, items: {$ref: '#/components/schemas/SpecialistCard'}}
+        default: {$ref: '#/components/responses/Error'}
+  '/users/{user_id}/erase':
+    parameters:
+      - {in: path, name: user_id, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+    post:
+      operationId: requestUserErasure
+      summary: Permanently fence a user and enqueue erasure under the administrator's own tenant
+      description: Requires an allowlisted personal administrator. Send no body or query string. Repeating the request returns the original job, even after completion.
+      security: [{bearer: []}]
+      responses:
+        '202':
+          description: Durable erasure job admitted or found.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErasureStatus'}}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: getUserErasure
+      summary: Read erasure progress and completion evidence under the administrator's own tenant
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: The next pending plane or the final signed receipt.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErasureStatus'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/apps/{app_id}/users/{user_id}/erase':
+    parameters:
+      - {in: path, name: user_id, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      - {in: path, name: app_id, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}}
+    post:
+      operationId: requestAppUserErasure
+      summary: Permanently fence a user and enqueue erasure under the explicit app grant
+      description: Requires an allowlisted personal administrator. Send no body or query string. Repeating the request returns the original job, even after completion.
+      security: [{bearer: []}]
+      responses:
+        '202':
+          description: Durable erasure job admitted or found.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErasureStatus'}}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: getAppUserErasure
+      summary: Read erasure progress and completion evidence under the explicit app grant
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: The next pending plane or the final signed receipt.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErasureStatus'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/plugins':
+    get:
+      operationId: listPlugins
+      summary: Inspect registered plugins and authorized extension bindings
+      description: >
+        Omit both selectors for the deployment inventory. Supply at most one selector
+        to include a creator-owned Agent or an authenticated application's packages.
+        A health check reports the local plugin state. Installed bindings do not probe remote destinations.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/PluginAgent'}
+        - {$ref: '#/components/parameters/PluginApp'}
+      responses:
+        '200':
+          description: Available compiled plugins and any selected runtime packages, without credentials or source code.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PluginInventory'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/plugins/install':
+    post:
+      operationId: installExtensionPackage
+      summary: Install or replace one extension package
+      description: >
+        Supply exactly one selector. Installing a package with an existing ID replaces
+        all its contributions in that scope. New requests observe the committed replacement.
+        A conflicting contribution owned by another package is rejected.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/PluginAgent'}
+        - {$ref: '#/components/parameters/PluginApp'}
+      requestBody:
+        required: true
+        description: One UTF-8 lamp-extension document, up to 256 KiB, without a wrapper or caller-supplied scope.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtensionManifest'}
+            example:
+              id: review-events
+              version: 1.0.0
+              triggers:
+                - {source: github, transform: '({event: input.action})'}
+          application/yaml:
+            schema: {$ref: '#/components/schemas/ExtensionManifest'}
+          application/x-yaml:
+            schema: {$ref: '#/components/schemas/ExtensionManifest'}
+          text/yaml:
+            schema: {$ref: '#/components/schemas/ExtensionManifest'}
+      responses:
+        '200':
+          description: Summary and descriptors for the installed package only.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PluginInventory'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/plugins/{package_id}':
+    delete:
+      operationId: removeExtensionPackage
+      summary: Remove a runtime package from exactly one authorized scope
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {in: path, name: package_id, required: true, schema: {$ref: '#/components/schemas/ExtensionID'}}
+        - {$ref: '#/components/parameters/PluginAgent'}
+        - {$ref: '#/components/parameters/PluginApp'}
+      responses:
+        '200':
+          description: The package was removed. The response has empty plugin and extension lists.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PluginInventory'}}}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/plugins/cards':
+    get:
+      operationId: resolveSessionCardBindings
+      summary: Resolve the active session's card bindings for the authenticated BFF
+      description: >
+        The gateway derives the Agent or app from the canonical session and checks
+        participant access. The BFF uses these bindings for hydration. It does not
+        forward this endpoint to browser clients. Only the requested card type is returned.
+      parameters:
+        - {name: card_type, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+        - {name: session_id, in: query, required: true, schema: {type: string, format: uuid}}
+        - {$ref: '#/components/parameters/AppActor'}
+        - {$ref: '#/components/parameters/AppActorType'}
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Session-authorized card bindings using deployment destination IDs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enrichers]
+                properties:
+                  enrichers: {type: array, items: {$ref: '#/components/schemas/ExtensionEnricher'}}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/interop':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    get:
+      operationId: getAgentInterop
+      summary: Read the active private or public Agent creator's exposure settings
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: '#/components/responses/InteropSettings'}
+        '401': {$ref: '#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropError'}
+        '503': {$ref: '#/components/responses/InteropError'}
+        default: {$ref: '#/components/responses/InteropError'}
+    put:
+      operationId: replaceAgentInterop
+      summary: Replace exposure settings for an Agent you created
+      description: >
+        Both protocols start disabled. Omitted properties reset to defaults.
+        Application overrides can further restrict enabled protocols, trust, rate and published content.
+        The body limit is 512 KiB. System Agents cannot be configured here.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InteropConfig'}
+            example:
+              mcp_server_enabled: true
+              a2a_enabled: false
+              external_caller_trust_level: UNTRUSTED_EXTERNAL
+              rate_limit_rpm: 60
+              exposed_skills_summary: [Review project notes]
+              prompts:
+                - {name: review-notes, description: Summarize notes, template: Identify decisions and open questions.}
+      responses:
+        '200': {$ref: '#/components/responses/InteropSettings'}
+        '400': {$ref: '#/components/responses/InteropError'}
+        '401': {$ref: '#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropError'}
+        '503': {$ref: '#/components/responses/InteropError'}
+        default: {$ref: '#/components/responses/InteropError'}
+  '/agents/{agent_id}/interop/card':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    get:
+      operationId: previewAgentInteropCard
+      summary: Preview the current A2A card as the Agent creator
+      description: Requires A2A exposure and a configured public origin or direct loopback development origin.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: '#/components/responses/InteropCard'}
+        '401': {$ref: '#/components/responses/InteropError'}
+        '403': {$ref: '#/components/responses/InteropError'}
+        '503': {$ref: '#/components/responses/InteropError'}
+        default: {$ref: '#/components/responses/InteropError'}
+  '/agents/{agent_id}/evolution/campaigns':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    get:
+      operationId: listEvolutionCampaigns
+      summary: List the 100 most recent campaigns available to the authenticated owner or platform administrator
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Campaigns ordered by creation time, newest first.
+          content: {application/json: {schema: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/EvolutionCampaign'}}}}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/browser-workflows':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    get:
+      operationId: listEvolutionBrowserWorkflows
+      summary: List crystallized browser workflows for the authenticated Agent creator
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Latest 100 distinct skill digests, newest candidate first. Counts include only the creator's committed invocations for this Agent and digest.
+          content: {application/json: {schema: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/BrowserWorkflowStats'}}}}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/trigger':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    post:
+      operationId: triggerEvolutionCampaign
+      summary: Schedule an evaluation cycle for an eligible Agent
+      description: |
+        For a sys.* specialist, this action requires a signed personal bearer for an explicitly allowlisted platform administrator.
+        The offline worker evaluates the baseline and candidate on the specialist's fixed slice and the independent Arena controls.
+        Business application credentials cannot trigger or approve a platform release.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {in: header, name: Idempotency-Key, required: true, schema: {$ref: '#/components/schemas/EvolutionUUID'}, description: Reuse this operation ID when retrying.}
+      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      responses:
+        '202':
+          description: Authorized campaign response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionCampaign'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/policy':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+    get:
+      operationId: getEvolutionPolicy
+      summary: Read the Agent owner's evolution policy
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Authorized policy response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionPolicy'}}}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setEvolutionPolicy
+      summary: Configure the Agent owner's allowed evolution targets and budgets
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionPolicy'}}}
+      responses:
+        '200':
+          description: Authorized policy response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionPolicy'}}}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/{campaign_id}/approve':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/EvolutionCampaignID'}
+    post:
+      operationId: approveEvolutionCampaign
+      summary: Approve the pending candidate and start its canary
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      responses:
+        '200':
+          description: Authorized campaign response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionCampaign'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/{campaign_id}/reject':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/EvolutionCampaignID'}
+    post:
+      operationId: rejectEvolutionCampaign
+      summary: Reject the candidate awaiting approval
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      responses:
+        '200':
+          description: Authorized campaign response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionCampaign'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/{campaign_id}/rollback':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/EvolutionCampaignID'}
+    post:
+      operationId: rollbackEvolutionCampaign
+      summary: Roll back the active canary
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      responses:
+        '200':
+          description: Authorized campaign response.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionCampaign'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  '/canvases/{canvas_id}':
+    parameters:
+      - {$ref: '#/components/parameters/CanvasID'}
+      - {$ref: '#/components/parameters/CanvasSession'}
+      - {$ref: '#/components/parameters/AppActor'}
+      - {$ref: '#/components/parameters/AppActorType'}
+    get:
+      operationId: readCanvas
+      description: Open the current content or a specific revision visible on the active conversation branch.
+      parameters:
+        - {name: revision, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Canvas'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: saveCanvas
+      description: Save complete editor content if the named revision is current. Supply expected_revision in the body or a quoted revision in If-Match. Both preconditions must agree when supplied together. To restore an older version, submit its content with the current revision precondition.
+      parameters:
+        - name: If-Match
+          in: header
+          description: A strong ETag containing the expected numeric revision.
+          schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+          example: '"3"'
+        - {name: Idempotency-Key, in: header, description: Stable per-update key for a retry. When absent the service derives it from the expected revision and content., schema: {type: string, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content]
+              properties:
+                expected_revision: {type: integer, minimum: 1}
+                content: {$ref: '#/components/schemas/CanvasContent'}
+      responses:
+        '200': {$ref: '#/components/responses/Canvas'}
+        '400': {description: 'Missing, invalid or inconsistent revision preconditions, or invalid content.'}
+        '409':
+          description: Another edit changed the current revision. The response identifies the affected lines so the editor can reload and retry.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CanvasConflict'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/canvases/{canvas_id}/revisions':
+    parameters:
+      - {$ref: '#/components/parameters/CanvasID'}
+      - {$ref: '#/components/parameters/CanvasSession'}
+      - {$ref: '#/components/parameters/AppActor'}
+      - {$ref: '#/components/parameters/AppActorType'}
+    get:
+      operationId: listCanvasRevisions
+      description: List visible revision metadata. Read two revisions through the document endpoint to compare their complete content.
+      parameters:
+        - {name: before, in: query, schema: {type: integer, minimum: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: Visible revisions, newest first. The history data is bounded to 4 MiB per page. While next_before is present, request the next page with before set to that value, even if this page contains fewer revisions than the requested limit.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revisions]
+                properties:
+                  revisions: {type: array, items: {$ref: '#/components/schemas/CanvasRevision'}}
+                  next_before: {type: integer, minimum: 2}
+        default: {$ref: '#/components/responses/Error'}
+  /mission-control:
+    get:
+      operationId: getMissionControl
+      description: Return up to 24 owner-scoped active and recent runs and their pending interactions per page. Business credentials also require current Agent authorization and the acting participant.
+      parameters: [{$ref: '#/components/parameters/MissionPage'}, {$ref: '#/components/parameters/MissionRoom'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      responses:
+        '200':
+          description: Current fleet and action inbox. Use next_page for the next page.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MissionSnapshot'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /mission-control/stream:
+    get:
+      operationId: watchMissionControl
+      description: Follow one page of the fleet and action inbox. A new watch emits mission.snapshot. A mismatched reconnect cursor emits mission.reset with the current full snapshot. An unchanged cursor produces a keepalive. Each event replaces that page. Last-Event-ID takes precedence over after_cursor.
+      parameters:
+        - {$ref: '#/components/parameters/MissionPage'}
+        - {$ref: '#/components/parameters/MissionRoom'}
+        - {$ref: '#/components/parameters/AppActor'}
+        - {$ref: '#/components/parameters/AppActorType'}
+        - {name: after_cursor, in: query, schema: {$ref: '#/components/schemas/MissionCursor'}}
+        - {name: Last-Event-ID, in: header, schema: {$ref: '#/components/schemas/MissionCursor'}}
+      responses:
+        '200':
+          description: Authenticated event stream. The SSE id is the content digest of the snapshot.
+          headers:
+            X-Lamp-Authorization-TTL-Ms: {$ref: '#/components/headers/AuthorizationTTL'}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-event-data: {$ref: '#/components/schemas/MissionSnapshot'}
+        '429':
+          description: Concurrent Mission Control stream limit reached for the owner or gateway.
+          headers: {Retry-After: {schema: {type: integer, minimum: 1}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/drill-sandbox/jobs':
+    post:
+      operationId: runDrillScratchJob
+      summary: Run a scratch-file job on an authenticated drill session
+      description: Each request gets an empty in-memory workspace. Files are discarded after the job. Requires synthetic owner credentials and an independently signed chaos grant for the same owner. Allows up to 32 operations in a 32 KiB request. Filenames are single relative names. Total written text is limited to 24 KiB and returned data to 32 KiB.
+      security: [{bearer: [], drillGrant: []}, {appServiceBearer: [], drillGrant: []}]
+      parameters:
+        - {name: session_id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operations]
+              additionalProperties: false
+              properties:
+                operations:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items:
+                    oneOf:
+                      - {type: object, required: [op, file], additionalProperties: false, properties: {op: {const: write}, file: {type: string, maxLength: 128}, text: {type: string, maxLength: 8192}}}
+                      - {type: object, required: [op, file], additionalProperties: false, properties: {op: {const: read}, file: {type: string, maxLength: 128}}}
+                      - {type: object, required: [op], additionalProperties: false, properties: {op: {const: list}}}
+      responses:
+        '200':
+          description: Ordered operation results from the discarded workspace
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: {type: object, required: [op], properties: {op: {enum: [read, write, list]}, file: {type: string}, text: {type: string}, files: {type: array, items: {type: string}}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/checkpoints':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: listWorkspaceCheckpoints
+      security: [{bearer: []}]
+      description: Read up to 50 checkpoint receipts for an owned personal session. An optional sequence selects an exact workspace boundary. Safety receipts belong to the session that created them.
+      parameters:
+        - {name: seq_no, in: query, schema: {type: integer, minimum: 0, maximum: 9223372036854775806}}
+      responses:
+        '200':
+          description: Session timeline boundaries and checkpoint metadata.
+          content: {application/json: {schema: {$ref: '#/components/schemas/TimelinePreview'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/rewind/preview':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: previewSessionRewind
+      security: [{bearer: []}]
+      description: Read the selected conversation boundary and matching workspace receipt before submitting a rewind.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/RewindPreviewInput'}}}
+      responses:
+        '200':
+          description: Current active head, lineage revision and available workspace checkpoint.
+          content: {application/json: {schema: {$ref: '#/components/schemas/TimelinePreview'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/fork':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: forkSessionAtEvent
+      security: [{bearer: []}]
+      description: Create a task branch at a visible sequence in a personal conversation. Its Agent and root deployment profile continue to apply across later forks. Set fork_workspace to clone the selected cloud workspace into the new branch. Retry with the same operation_id and request.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ForkInput'}}}
+      responses:
+        '200': {$ref: '#/components/responses/TimelineOperation'}
+        '409': {description: "The active head, revision or existing operation conflicts with the request."}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/rewind':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: rewindPersonalSession
+      security: [{bearer: []}]
+      description: Move the conversation head, restore workspace files or apply both. The service cancels active work before applying an authorized rewind and rechecks the revision. A conversation-only redo can advance along a retained suffix until another append creates a new path. A file restore saves a pre-rewind safety checkpoint before applying changes. Edge restores wait for confirmation on the paired device.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/RewindInput'}}}
+      responses:
+        '200': {$ref: '#/components/responses/TimelineOperation'}
+        '409': {description: "The active head, revision or existing operation conflicts with the request."}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/timeline-operations/{operation_id}':
+    parameters:
+      - {$ref: '#/components/parameters/Session'}
+      - {name: operation_id, in: path, required: true, schema: {$ref: '#/components/schemas/TimelineOperationID'}}
+    get:
+      operationId: getTimelineOperation
+      security: [{bearer: []}]
+      description: Retrieve the owner's recorded operation by its original ID after a disconnect or to check completion.
+      responses:
+        '200': {$ref: '#/components/responses/TimelineOperation'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: abortTimelineOperation
+      security: [{bearer: []}]
+      description: |
+        Abort a PENDING operation. To abandon a cloud workspace fork at FORKED or a cloud restore at SAFETY_SAVED, the owner must acknowledge the uncertain workspace state. The computer service checks and durably seals the original operation using its existing operation key.
+
+        If the computer confirms abandonment, the result is ABORTED. A cloud fork archives its unfinished child session. A restore preserves the pre-restore conversation head and safety checkpoint. Existing files remain as found, including any partial changes. If the computer reports that the operation had already applied, the service finishes the original operation and returns COMPLETED. A fork records the child's initial checkpoint, and a BOTH restore advances the conversation to its target.
+
+        A paired-device restore at SAFETY_SAVED requires the same acknowledgment and the owner must first unbind the original mount or revoke its device. Abandoning it preserves the pre-restore conversation head and safety checkpoint. Repeating DELETE on a terminal operation returns its recorded stage (ABORTED or COMPLETED).
+      parameters:
+        - {name: acknowledge_uncertain_workspace, in: query, schema: {type: boolean}, description: Set true to abandon a cloud fork at FORKED or a cloud or paired-device restore at SAFETY_SAVED even when the final file state is uncertain.}
+      responses:
+        '200': {$ref: '#/components/responses/TimelineOperation'}
+        '403': {description: The caller lacks authority for this timeline or its workspace.}
+        '409': {description: "The stage or workspace cannot be abandoned, acknowledgment is missing, or the original Edge mount remains bound."}
+        '5XX': {description: The cloud computer could not confirm the durable seal. Retry the same operation after connectivity recovers.}
+        default: {$ref: '#/components/responses/Error'}
+  /edge/local-snapshots:
+    post:
+      operationId: exchangeLocalWorkspaceReceipt
+      security: []
+      description: Device CLI operation authenticated by the signed request body. Obtain a fresh challenge, sign the statement with the paired Ed25519 key and send it before expiry. The gateway consumes the nonce and verifies the current session, mount and Agent grant. File content stays on the device.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgeSnapshotProof'}}}
+      responses:
+        '200':
+          description: Current head, requested local restore or acknowledgment for the signed action.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgeSnapshotReply'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/pair/start':
+    post:
+      operationId: startEdgePairing
+      description: Create a five-minute device pairing request. The device generates its Ed25519 key locally and displays the user code and key fingerprint.
+      security: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairStart'}}}
+      responses:
+        '201':
+          description: Pairing ticket and polling interval.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairTicket'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/pair/poll':
+    post:
+      operationId: pollEdgePairing
+      description: Prove possession of the pairing key on every poll. The approved response contains the runtime public verification keys to pin locally.
+      security: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairPoll'}}}
+      responses:
+        '200':
+          description: Pending or approved device pairing.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairResult'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/pair/lookup':
+    post:
+      operationId: lookupEdgePairing
+      description: Look up the device named by a pairing code so the owner can compare the Ed25519 key fingerprint.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairCode'}}}
+      responses:
+        '200':
+          description: Device details to display for consent.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairInfo'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/pair/approve':
+    post:
+      operationId: approveEdgePairing
+      description: Approve only after comparing the displayed device fingerprint with the fingerprint shown on the device.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgePairApproval'}}}
+      responses:
+        '204':
+          description: Owner approved the matching device key.
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/devices':
+    get:
+      operationId: listEdgeDevices
+      description: List the authenticated owner's paired devices, their workspace mounts and current connection presence.
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Owner device inventory.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgeDeviceList'}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/devices/{device_id}':
+    parameters: [{$ref: '#/components/parameters/EdgeDeviceID'}]
+    delete:
+      operationId: revokeEdgeDevice
+      description: Revoke the owner's device and its workspace access.
+      security: [{bearer: []}]
+      responses:
+        '204':
+          description: Device revoked.
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/devices/{device_id}/mounts/{mount_id}':
+    parameters: [{$ref: '#/components/parameters/EdgeDeviceID'}, {$ref: '#/components/parameters/EdgeMountID'}]
+    delete:
+      operationId: revokeEdgeMount
+      description: Revoke the selected workspace on the owner's device.
+      security: [{bearer: []}]
+      responses:
+        '204':
+          description: Workspace mount revoked.
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/edge-mount':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: getSessionEdgeMount
+      description: Read an active session's device and workspace binding under the authenticated owner.
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Current binding, or an empty object if unbound.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgeBindingView'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: The connected device is currently serving another mount., content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Error'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: bindSessionEdgeMount
+      description: Bind the owner's active session to a paired device and an active mount. The device's signed capabilities and the current Agent grants govern each tool call.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgeBinding'}}}
+      responses:
+        '200':
+          description: Bound workspace identifiers.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgeBinding'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: clearSessionEdgeMount
+      description: Detach the current workspace from the owner's session.
+      security: [{bearer: []}]
+      responses:
+        '204':
+          description: Session workspace binding cleared.
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/challenge':
+    post:
+      operationId: challengeEdgeDevice
+      description: Request a fresh single-use challenge for the device ID before each WebSocket connection. The challenge expires after 45 seconds.
+      security: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EdgeChallengeRequest'}}}
+      responses:
+        '200':
+          description: Connection challenge and expiry.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EdgeChallenge'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/edge/connect':
+    get:
+      operationId: connectEdgeDevice
+      description: >-
+        Upgrade an outbound native device connection to a binary WebSocket using lamp.edge.read.v1.
+        Omit the Origin header and query string. The signed challenge covers the device, nonce and exact encoded mounts header.
+        Each multiplexed stream carries one list or read request within the mount. The device verifies the runtime passport
+        against the owner, device, mount, session, run, Agent, operation and path.
+      security: [{edgeDeviceSignature: []}]
+      parameters:
+        - {in: header, name: Sec-WebSocket-Protocol, required: true, schema: {const: lamp.edge.read.v1}}
+        - {in: header, name: X-Lamp-Edge-Device, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Lamp-Edge-Nonce, required: true, schema: {$ref: '#/components/schemas/EdgeNonce'}}
+        - in: header
+          name: X-Lamp-Edge-Mounts
+          required: true
+          description: Exact unpadded base64url encoding of a UTF-8 JSON array containing one mount declaration.
+          schema:
+            type: string
+            contentEncoding: base64url
+            contentMediaType: application/json
+            contentSchema: {type: array, minItems: 1, maxItems: 1, items: {$ref: '#/components/schemas/EdgeMountSpec'}}
+      responses:
+        '101':
+          description: Authenticated binary WebSocket with yamux streams.
+          headers:
+            Sec-WebSocket-Protocol: {schema: {const: lamp.edge.read.v1}}
+        '400':
+          description: Invalid device declaration or WebSocket upgrade request.
+          content:
+            application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Error'}}
+            text/plain: {schema: {type: string}}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '426': {description: Unsupported WebSocket protocol version., content: {text/plain: {schema: {type: string}}}}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  '/auth/token':
+    post:
+      operationId: exchangeApplicationKey
+      description: Exchange the application key and owner context for a short-lived, actor-bound server credential. Omit the request body.
+      security: [{appKey: [], appOwner: []}]
+      parameters: [{$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      responses:
+        '200':
+          description: Service token for this application, owner and actor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in]
+                properties:
+                  access_token: {type: string}
+                  token_type: {const: Bearer}
+                  expires_in: {type: integer, const: 300, description: Token lifetime in seconds.}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents':
+    get:
+      operationId: listAgents
+      description: Application callers see the visible Agents on their allowlist.
+      responses:
+        '200': {$ref: './gateway.yaml#/paths/~1v1~1agents/get/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createAgent
+      description: Create and install an Agent as its owner. Applications may create only their allowlisted IDs.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: './gateway.yaml#/paths/~1v1~1agents/post/requestBody'}
+      responses:
+        '201': {$ref: './gateway.yaml#/paths/~1v1~1agents/post/responses/201'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}':
+    $ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D'
+  '/agents/{agent_id}/versions':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    post:
+      operationId: publishAgent
+      description: Publish the owner's replacement blueprint. Applications may publish only their allowlisted IDs.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{in: header, name: If-Match, description: Quoted current revision., schema: {type: string}}]
+      requestBody: {$ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D~1versions/post/requestBody'}
+      responses:
+        '201': {$ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D~1versions/post/responses/201'}
+        '412': {description: The current revision no longer matches If-Match.}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/sessions':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    post:
+      operationId: openAgentSession
+      description: Open a native companion or specialist session. Applications create mapped sessions through message admission.
+      security: [{bearer: []}]
+      requestBody: {$ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D~1sessions/post/requestBody'}
+      responses:
+        '201': {$ref: './gateway.yaml#/paths/~1v1~1agents~1%7Bagent_id%7D~1sessions/post/responses/201'}
+        default: {$ref: '#/components/responses/Error'}
+  '/me/agents':
+    $ref: './gateway.yaml#/paths/~1v1~1me~1agents'
+  '/me/agents/{agent_id}/install':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    post:
+      operationId: installAgent
+      description: Install or configure a caller binding. Changing a business account's binding requires its raw application key.
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: './gateway.yaml#/paths/~1v1~1me~1agents~1%7Bagent_id%7D~1install/post/requestBody'}
+      responses:
+        '200': {$ref: './gateway.yaml#/paths/~1v1~1me~1agents~1%7Bagent_id%7D~1install/post/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/messages':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    post:
+      operationId: submitAgentTurn
+      description: >
+        A user can address an existing session or omit session_id to open the Agent.
+        An application can address a conversation by external_session_key, using upsert_session to create its first mapping atomically.
+        A retry with the same external_message_id and payload returns the original event and optional run.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/MessageSubmission'}
+      responses:
+        '202': {$ref: '#/components/responses/MessageAdmission'}
+        '409': {description: The supplied identity or message conflicts with the existing mapping.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: getAgentSession
+      responses:
+        '200':
+          description: Session metadata, current Agent and authenticated viewer. Business requests require current room membership and Agent policy. Archived tasks have status ARCHIVED and preserve their history.
+          headers:
+            X-Lamp-Authorization-TTL-Ms: {$ref: '#/components/headers/AuthorizationTTL'}
+          content: {application/json: {schema: {allOf: [{$ref: './gateway.yaml#/components/schemas/Session'}, {type: object, required: [viewer]}]}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: archiveAgentTaskSession
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      description: Archive an owned task. Primary sessions must stay active. The owner can read an archived task and its history. New turns require an active session.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/PurgeWorkspace'}]
+      responses:
+        '204': {description: Archived task session.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/prewarm':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: prewarmSession
+      summary: Warm authorized session resources while the user is composing a message
+      description: >
+        Send an ephemeral hint after 350 ms of typing inactivity. No message is submitted,
+        run created, session event appended or user token quota charged. The draft is
+        excluded from logs and conversation history. Never retry a discarded hint.
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [draft_text, client_timestamp_ms]
+              properties:
+                draft_text:
+                  type: string
+                  maxLength: 8192
+                  x-max-utf8-bytes: 8192
+                  description: At most 8192 UTF-8 bytes after JSON decoding. An empty hint is allowed.
+                client_timestamp_ms:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  maximum: 9223372036854775807
+                  description: Client time in milliseconds since the Unix epoch. It grants no authority.
+      responses:
+        '204':
+          description: The hint was accepted, rate limited or dropped under load. No result is returned.
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+        '400': {description: Invalid hint or draft exceeds the UTF-8 byte limit.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/messages':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: submitSessionTurn
+      description: Submit a user turn or append a business IM event in an already bound session. Application messages require an external_message_id.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/MessageSubmission'}
+      responses:
+        '202': {$ref: '#/components/responses/MessageAdmission'}
+        '409': {description: Conflicting external message ID or session binding.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/events':
+    $ref: './gateway.yaml#/paths/~1v1~1sessions~1%7Bsession_id%7D~1events'
+  '/sessions/{session_id}/runs':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: listAgentSessionRuns
+      parameters:
+        - {$ref: './gateway.yaml#/components/parameters/WorkbenchLimit'}
+        - {in: query, name: status, schema: {enum: [WAITING_USER_INPUT, WAITING_APPROVAL]}, description: Omit the parameter to list runs in all states.}
+      responses:
+        '200':
+          description: Runs visible to the session owner.
+          content: {application/json: {schema: {type: array, items: {$ref: './gateway.yaml#/components/schemas/Run'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/stream':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: watchAgentSession
+      description: Replay after the last applied journal sequence and follow committed events. The SSE id is seq_no. Last-Event-ID takes precedence over after_seq.
+      parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {$ref: './gateway.yaml#/components/parameters/LastEventID'}]
+      responses:
+        '200':
+          description: SSE stream with a JSON data envelope per event.
+          headers:
+            X-Lamp-Authorization-TTL-Ms: {$ref: '#/components/headers/AuthorizationTTL'}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-event-data: {$ref: '#/components/schemas/AgentEvent'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/steer':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: steerActiveRun
+      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 200}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [text], properties: {text: {type: string, minLength: 1}}}
+      responses:
+        '202': {$ref: '#/components/responses/Steer'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/queue':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: listQueuedTurns
+      responses:
+        '200':
+          description: Pending turns in dispatch order.
+          content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/QueueItem'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: enqueueTurn
+      parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
+      requestBody: {$ref: '#/components/requestBodies/MessageSubmission'}
+      responses:
+        '202': {$ref: '#/components/responses/MessageAdmission'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/queue/{item_id}':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Item'}]
+    patch:
+      operationId: updateQueuedTurn
+      description: Reorder queued items or edit a queued native turn. An event already accepted from business IM retains its original content.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties: {text: {type: string}, position: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Updated item.
+          content: {application/json: {schema: {$ref: '#/components/schemas/QueueItem'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeQueuedTurn
+      responses:
+        '204': {description: Removed.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/queue/{item_id}/promote-to-steer':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Item'}]
+    post:
+      operationId: promoteQueuedTurn
+      description: Consume a pending native turn and steer the eligible active run in the same session. Every explicit setting on the queued turn must already apply to the active run. An immutable external IM message cannot be promoted.
+      responses:
+        '202': {$ref: '#/components/responses/Steer'}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    get:
+      operationId: getInteractiveRun
+      responses:
+        '200': {$ref: '#/components/responses/Run'}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/trace-tree':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    get:
+      operationId: getRunTraceTree
+      summary: Read the current execution tree and inclusive costs
+      description: Requires current access to every node and the initiating participant for business runs. The requested run is first and its ancestors are hidden. No query parameters are accepted.
+      responses:
+        '200':
+          description: One committed snapshot with each parent before its children.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [root_run_id, nodes]
+                properties:
+                  root_run_id: {type: string, format: uuid}
+                  nodes: {type: array, minItems: 1, maxItems: 1024, items: {$ref: '#/components/schemas/TraceNode'}}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/feedback':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: recordNegativeRunFeedback
+      summary: Record a negative rating once for the authorized run
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [rating]
+              properties:
+                rating: {const: negative}
+      responses:
+        '204': {description: The rating was recorded or already existed.}
+        '400': {description: The request must contain only the negative rating.}
+        '401': {description: The caller requires valid credentials.}
+        '403': {description: The business actor lacks authority over this run.}
+        '404': {description: The run is outside the authenticated owner's scope or does not exist.}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/respond':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: respondToQuestion
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}
+      responses:
+        '200': {$ref: '#/components/responses/Run'}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/hitl':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: decideProposedAction
+      description: Submit one of the pending interaction's allowed decisions. An interaction restricted to REJECT accepts optional reconciliation feedback.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/Decision'}}}
+      responses:
+        '200': {$ref: '#/components/responses/Run'}
+        '409': {description: The decision conflicts with the current interaction or its allowed decisions.}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/cancel':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: cancelInteractiveRun
+      description: Fence new run activity and request interruption of in-flight work. A disconnected computer job can have an unconfirmed outcome. An already completed external effect retains its result.
+      parameters: [{in: query, name: clear_queue, schema: {type: boolean, default: false}}]
+      responses:
+        '200': {$ref: '#/components/responses/Run'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/artifacts':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: publishSessionArtifact
+      description: Publish a file in this authorized session. The same owner, session, MIME type and bytes produce the same artifact ID. To make the file discoverable by the model, include the returned ID in an authorized tool result or subsequent message.
+      requestBody:
+        required: true
+        description: Raw file bytes with the actual media type. The body must contain between 1 and 16777216 bytes.
+        content:
+          image/png: &binary {schema: {type: string, format: binary}}
+          image/jpeg: *binary
+          image/gif: *binary
+          image/webp: *binary
+          image/avif: *binary
+          video/mp4: *binary
+          video/webm: *binary
+          video/ogg: *binary
+          video/quicktime: *binary
+          audio/mpeg: *binary
+          audio/mp4: *binary
+          audio/wav: *binary
+          audio/x-wav: *binary
+          audio/webm: *binary
+          audio/ogg: *binary
+          audio/flac: *binary
+          audio/aac: *binary
+          application/pdf: *binary
+          application/zip: *binary
+          application/x-zip-compressed: *binary
+          application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: *binary
+          text/csv: *binary
+      responses:
+        '201':
+          description: Metadata for the published file.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ArtifactReference'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/artifacts/{artifact_id}':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
+    get:
+      operationId: getSessionArtifactMetadata
+      responses:
+        '200':
+          description: Metadata for an artifact owned by this session.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ArtifactReference'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/artifacts/{artifact_id}/access':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
+    get:
+      operationId: getSessionArtifactAccess
+      responses:
+        '200':
+          description: Short-lived access to immutable bytes after checking session ownership.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url: {type: string, format: uri-reference}
+                  expires_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/artifacts/{artifact_id}/content':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
+    get:
+      operationId: readTicketedArtifactBytes
+      description: The access operation can return this signed URL when object storage is local. The ticket binds the authenticated owner, session, artifact and expiry.
+      security: [{artifactTicket: []}]
+      parameters: [{in: header, name: Range, schema: {type: string}}]
+      responses:
+        '200': {description: Immutable artifact bytes with the stored media type.}
+        '206': {description: Requested byte range.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/tool-results/{call_id}':
+    parameters: [{$ref: '#/components/parameters/Session'}, {in: path, name: call_id, required: true, schema: {type: string}}]
+    get:
+      operationId: getSessionToolResult
+      parameters: [{in: query, name: run_id, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: Result of this run's committed tool call. Offloaded JSON of up to 224 KiB is expanded under the same owner and session. Larger or non-JSON artifacts return status ARTIFACT with artifact_id, mime_type, size_bytes and preview_truncated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [call_id, tool_name, result]
+                properties: {call_id: {type: string}, tool_name: {type: string}, result: {}}
+        default: {$ref: '#/components/responses/Error'}
+  /triggers:
+    get:
+      operationId: listTriggers
+      parameters:
+        - {in: query, name: session_id, schema: {type: string}}
+        - {in: query, name: agent_id, schema: {type: string}}
+        - {in: query, name: kind, schema: {type: string}}
+        - {in: query, name: after, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: Triggers visible to this actor
+          content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Trigger'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createTrigger
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec'}}}}
+      responses:
+        '201':
+          description: Registered trigger
+          headers: {ETag: {schema: {type: string}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/triggers/{trigger_id}':
+    parameters: [{in: path, name: trigger_id, required: true, schema: {type: string}}]
+    get:
+      operationId: getTrigger
+      responses:
+        '200':
+          description: Current trigger
+          headers: {ETag: {schema: {type: string}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: replaceTrigger
+      parameters: [{in: header, required: true, name: If-Match, description: Quoted positive revision., schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec'}}}}
+      responses:
+        '200':
+          description: Updated trigger
+          headers: {ETag: {schema: {type: string}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
+        '412': {description: Revision changed.}
+        '428': {description: Supply If-Match.}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelTrigger
+      parameters: [{in: header, required: true, name: If-Match, description: Quoted positive revision., schema: {type: string}}]
+      responses:
+        '204': {description: Canceled.}
+        '412': {description: Revision changed.}
+        '428': {description: Supply If-Match.}
+        default: {$ref: '#/components/responses/Error'}
+  '/triggers/{trigger_id}/events':
+    parameters: [{in: path, name: trigger_id, required: true, schema: {type: string}}]
+    post:
+      operationId: ingestTriggerEvent
+      description: Submit up to 64 KiB. A signed subscription also requires the HMAC of the exact request body.
+      parameters: [{in: header, name: X-Lamp-Signature-256, schema: {type: string, pattern: '^sha256=[0-9a-f]{64}$'}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [external_event_id, payload]
+              properties:
+                external_event_id: {type: string}
+                adapter:
+                  type: string
+                  maxLength: 192
+                  default: trigger.generic
+                  description: Compiled trigger adapter ID or extension.<source> for an installed normalizer. The signature covers this choice and the original payload.
+                  examples: [trigger.generic, trigger.github, trigger.slack, extension.release]
+                payload: {}
+      responses:
+        '202':
+          description: Event accepted or deduplicated
+          content: {application/json: {schema: {type: object, required: [external_event_id, duplicate], properties: {external_event_id: {type: string}, duplicate: {type: boolean}}}}}
+        '429': {description: Event buffer is full.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/runs/{run_id}/previews/{preview_id}/open':
+    parameters:
+      - {in: path, name: session_id, required: true, schema: {type: string}}
+      - {in: path, name: run_id, required: true, schema: {type: string}}
+      - {in: path, name: preview_id, required: true, schema: {type: string, pattern: '^[1-9][0-9]*$'}, description: Decimal session journal sequence from the preview event.}
+    post:
+      operationId: openRunPreview
+      description: Mint a short-lived isolated URL for this authorized run's committed cloud or paired-device preview. A paired-device preview uses the current session mount and an explicitly permitted loopback port. Response has Cache-Control no-store.
+      responses:
+        '200':
+          description: Browser launch URL
+          content: {application/json: {schema: {$ref: '#/components/schemas/PreviewLaunch'}}}
+        '403': {description: The current principal or Agent lacks the required grant.}
+        '404': {description: No matching preview event for the session and run.}
+webhooks:
+  applicationEvent:
+    post:
+      operationId: receiveApplicationWebhook
+      description: >
+        lamp posts this notification to the registered application webhook. Verify the HMAC over the original body bytes,
+        match the header event ID with the signed body, then atomically deduplicate the ID with the consumer's business update.
+      security: [{webhookSignature: []}]
+      parameters: [{in: header, name: X-Lamp-Event-ID, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/WebhookEvent'}}}
+      responses:
+        '2XX': {description: Receiver committed this notification or recognized an already committed event ID.}
+components:
+  headers:
+    InteropOrigin:
+      description: Trusted deployment origin for public MCP and A2A URLs. Returned when configured or inferred from a direct loopback request.
+      schema: {type: string, format: uri}
+      example: https://gateway.example
+    AuthorizationTTL:
+      required: true
+      description: Remaining verified authorization in whole milliseconds at the gateway, or unbounded for a configured static key. For a downstream stream, measure from the start of the lookup on a monotonic clock and retain the earliest bound across subsequent checks.
+      schema: {type: string, pattern: '^(unbounded|[0-9]+)$'}
+  securitySchemes:
+    drillGrant: {type: apiKey, in: header, name: X-Lamp-Chaos-Token}
+    edgeDeviceSignature:
+      type: apiKey
+      in: header
+      name: X-Lamp-Edge-Signature
+      description: >-
+        Unpadded base64url Ed25519 signature over the UTF-8 strings
+        lamp-edge-connect-v1, device_id, nonce and the exact X-Lamp-Edge-Mounts header,
+        joined by a single LF between fields. The gateway consumes the challenge once.
+    bearer: {type: http, scheme: bearer, description: Platform user credential.}
+    appServiceBearer: {type: http, scheme: bearer, bearerFormat: JWT, description: Application service credential bound to an owner and actor.}
+    appKey: {type: apiKey, in: header, name: X-Lamp-App-Key, description: Server-side application key.}
+    appOwner: {type: apiKey, in: header, name: X-Lamp-User-ID, description: 'Business user or stable owner of this group conversation, asserted by the authenticated application.'}
+    webhookSignature: {type: apiKey, in: header, name: X-Lamp-Signature-256, description: 'sha256= followed by lowercase hexadecimal HMAC-SHA256 over the raw HTTP body.'}
+    artifactTicket: {type: apiKey, in: query, name: ticket}
+  parameters:
+    PluginAgent:
+      in: query
+      name: agent_id
+      description: Private or public Agent owned by the authenticated user. Mutually exclusive with app_id.
+      schema: {$ref: './gateway.yaml#/components/schemas/AgentSlug'}
+    PluginApp:
+      in: query
+      name: app_id
+      description: The authenticated application. Requires its server-side app key and owner header. Mutually exclusive with agent_id.
+      schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}
+    EvolutionCampaignID: {in: path, name: campaign_id, required: true, schema: {$ref: '#/components/schemas/EvolutionUUID'}}
+    CanvasID: {name: canvas_id, in: path, required: true, schema: {type: string, format: uuid}}
+    CanvasSession: {name: session_id, in: query, required: true, description: The authorized session whose active history is being viewed., schema: {type: string, format: uuid}}
+    MissionPage: {name: page, in: query, description: Opaque keyset returned as next_page by the previous fleet snapshot., schema: {type: string, maxLength: 280}}
+    MissionRoom: {name: external_session_key, in: query, description: Optional room filter for an authenticated business participant., schema: {type: string}}
+    EdgeDeviceID: {name: device_id, in: path, required: true, schema: {type: string, format: uuid}}
+    EdgeMountID: {name: mount_id, in: path, required: true, schema: {type: string, format: uuid}}
+    AppActor: {in: header, name: X-Lamp-Actor-ID, schema: {type: string}, description: Acting participant for application key authentication. Defaults to the owner. A service token binds its actor at issuance.}
+    AppActorType: {in: header, name: X-Lamp-Actor-Type, schema: {enum: [HUMAN, AGENT, SYSTEM]}, description: Application attestation of actor type. The exchange binds this type into its service token and defaults to HUMAN.}
+    Session: {$ref: './gateway.yaml#/components/parameters/WorkbenchSessionID'}
+    Run: {$ref: './gateway.yaml#/components/parameters/WorkbenchRunID'}
+    Item: {in: path, name: item_id, required: true, schema: {type: string}}
+    Artifact: {in: path, name: artifact_id, required: true, schema: {type: string}}
+  requestBodies:
+    EvolutionAction:
+      description: Omit the request body or send an empty JSON object.
+      required: false
+      content: {application/json: {schema: {type: object, maxProperties: 0}}}
+    MessageSubmission:
+      required: true
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - allOf: [{$ref: '#/components/schemas/Message'}]
+                unevaluatedProperties: false
+              - {$ref: '#/components/schemas/ExternalMessage'}
+  responses:
+    InteropSettings:
+      description: Complete normalized policy for this Agent before application restrictions.
+      headers:
+        X-Lamp-Interop-Origin: {$ref: '#/components/headers/InteropOrigin'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/InteropConfig'}
+              - type: object
+                required: [mcp_server_enabled, a2a_enabled, external_caller_trust_level, rate_limit_rpm, exposed_skills_summary, prompts]
+    InteropCard:
+      description: A2A v0.1.0 discovery document for the current published Agent and authorized caller.
+      headers:
+        X-Lamp-Interop-Origin: {$ref: '#/components/headers/InteropOrigin'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/A2AAgentCard'}
+    InteropError:
+      description: Invalid input, missing credentials, denied access, disabled exposure, quota exhaustion or unavailable backend. Discovery without an origin returns 503 with interop_origin_required.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {type: string}
+              message: {type: string}
+    EvolutionConflict:
+      description: The current policy or rollout state prevents this operation.
+      content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Error'}}}
+    EvolutionUnavailable:
+      description: The evolution service is unavailable. Check its deployment and retry.
+      content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Error'}, example: {category: TRANSIENT_UPSTREAM, code: evolution_unavailable, message: Service Unavailable, trace_id: '530076d067e34242a2d35b50dee89017', retryable: true}}}
+    Canvas:
+      description: Document content and authorship at the returned revision.
+      headers: {ETag: {description: Quoted revision for a subsequent conditional save., schema: {type: string}, example: '"3"'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/CanvasDocument'}}}
+    TimelineOperation:
+      description: The current recorded operation with the deterministic child ID or selected restore checkpoint when applicable.
+      content: {application/json: {schema: {$ref: '#/components/schemas/TimelineOperation'}}}
+    Error: {$ref: './gateway.yaml#/components/responses/RequestError'}
+    Run:
+      description: Current durable run after authorization.
+      content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Run'}}}
+    Accepted:
+      description: Run accepted for this session. An explicitly queued turn on an idle session is eligible to start immediately.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: './gateway.yaml#/components/schemas/AcceptedRun'}
+              - {type: object, properties: {queue_id: {type: string, description: Equals run_id when queue mode is explicitly requested.}}}
+    MessageAdmission:
+      description: Native accepted run or stable business submission receipt. A passive message creates no run.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - allOf: [{$ref: './gateway.yaml#/components/schemas/AcceptedRun'}, {not: {required: [delivery_mode]}}]
+              - {$ref: '#/components/schemas/ExternalReceipt'}
+    Steer:
+      description: Instruction admitted for a specific run.
+      content: {application/json: {schema: {$ref: '#/components/schemas/SteerItem'}}}
+  schemas:
+    DefconSnapshot:
+      type: object
+      required: [level, automatic_level, manual, revision]
+      properties:
+        level: {type: integer, minimum: 0, maximum: 3}
+        automatic_level: {type: integer, minimum: 0, maximum: 3}
+        manual: {type: boolean}
+        revision: {type: integer, minimum: 0}
+        control_unavailable: {type: boolean}
+    SpecialistCard:
+      type: object
+      required: [agent_id, version, display_name, description, capabilities, skills, delegation_contract]
+      properties:
+        agent_id: {$ref: './gateway.yaml#/components/schemas/AgentSlug'}
+        version: {type: integer, minimum: 1}
+        display_name: {type: string}
+        description: {type: string}
+        capabilities: {type: array, items: {type: string}}
+        skills: {type: array, items: {type: string}}
+        delegation_contract: {$ref: '#/components/schemas/DelegationContract'}
+        benchmark: {$ref: '#/components/schemas/SpecialistBadge'}
+    DelegationContract:
+      type: object
+      required: [input_schema, output_schema, max_summary_tokens]
+      properties:
+        input_schema: {type: object}
+        output_schema: {type: object}
+        max_summary_tokens: {type: integer, minimum: 1, default: 800}
+    SpecialistBadge:
+      type: object
+      required: [version, track, cases, passed, pass_at_1, constraint_satisfaction, hallucination_rate, precision, recall, meets_baseline, source]
+      properties:
+        version: {type: integer, minimum: 1}
+        track: {type: string}
+        cases: {type: integer, minimum: 1}
+        passed: {type: integer, minimum: 0}
+        pass_at_1: {type: number, minimum: 0, maximum: 1}
+        constraint_satisfaction: {type: number, minimum: 0, maximum: 1}
+        hallucination_rate: {type: number, minimum: 0, maximum: 1}
+        precision: {type: number, minimum: 0, maximum: 1}
+        recall: {type: number, minimum: 0, maximum: 1}
+        meets_baseline: {type: boolean}
+        source: {enum: [reference, candidate]}
+    RunUsage:
+      type: object
+      description: Cached tokens are included in input. Cost is the known subtotal in micro-US dollars. A nonzero unpriced_calls means pricing was incomplete.
+      required: [input_tokens, cached_tokens, output_tokens, tool_calls, child_runs, cost_micros, verifier_calls, unpriced_calls]
+      properties:
+        input_tokens: {type: integer, format: int64, minimum: 0}
+        cached_tokens: {type: integer, format: int64, minimum: 0}
+        output_tokens: {type: integer, format: int64, minimum: 0}
+        tool_calls: {type: integer, format: int64, minimum: 0}
+        child_runs: {type: integer, format: int64, minimum: 0}
+        cost_micros: {type: integer, format: int64, minimum: 0}
+        verifier_calls: {type: integer, format: int64, minimum: 0}
+        unpriced_calls: {type: integer, format: int64, minimum: 0}
+    TraceNode:
+      type: object
+      required: [run_id, session_id, agent_id, agent_version, status, delegation_kind, allocated_token_budget, offloaded_artifact_bytes, returned_summary_chars, bot_hop_count, created_at, updated_at, self_usage, subtree_usage]
+      properties:
+        run_id: {type: string, format: uuid}
+        parent_run_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        status: {type: string}
+        delegation_kind: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        straggler_agent_id: {type: string}
+        self_usage: {$ref: '#/components/schemas/RunUsage'}
+        subtree_usage: {$ref: '#/components/schemas/RunUsage'}
+        agent_version: {type: integer, format: int64, minimum: 0}
+        allocated_token_budget: {type: integer, format: int64, minimum: 0}
+        offloaded_artifact_bytes: {type: integer, format: int64, minimum: 0}
+        returned_summary_chars: {type: integer, format: int64, minimum: 0}
+        bot_hop_count: {type: integer, format: int64, minimum: 0}
+        barrier_wait_ms: {type: integer, format: int64, minimum: 0}
+        fastest_member_ms: {type: integer, format: int64, minimum: 0}
+        slowest_straggler_ms: {type: integer, format: int64, minimum: 0}
+    ErasureStatus:
+      type: object
+      additionalProperties: false
+      required: [job_id, phase]
+      properties:
+        job_id: {type: string, format: uuid}
+        phase: {type: string, enum: [SANDBOX, OBJECTS, CACHE, SQL, RECEIPT, COMPLETED]}
+        erasure_receipt:
+          type: string
+          description: Scheduler-signed completion JWS, present only in COMPLETED. Verify against the archived scheduler public key and match the job UUID.
+    PluginInventory:
+      type: object
+      required: [plugins, extensions]
+      properties:
+        plugins: {type: array, items: {$ref: '#/components/schemas/PluginDescriptor'}}
+        extensions:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [id, version, tools, enrichers, triggers]
+            properties:
+              id: {$ref: '#/components/schemas/ExtensionID'}
+              version: {$ref: '#/components/schemas/ExtensionVersion'}
+              tools: {type: array, items: {type: string}, description: Contributed tool names.}
+              enrichers: {type: array, items: {type: string}, description: Card types.}
+              triggers: {type: array, items: {type: string}, description: Trigger sources.}
+    PluginDescriptor:
+      type: object
+      required: [id, kind, version, config_schema, health]
+      properties:
+        id: {type: string}
+        kind: {enum: [provider, sandbox_driver, harness_middleware, tool_and_pack, trigger_adapter, bff_enricher]}
+        version: {type: string}
+        config_schema: {type: [object, boolean], description: Public JSON Schema for configuration.}
+        health: {type: string, description: A local lifecycle or health check result. Installed denotes an active declarative binding.}
+        dependencies: {type: array, items: {type: string}}
+        timeout_ms: {type: integer, minimum: 0}
+        failure_policy: {enum: [fail_open, fail_closed, '']}
+    ExtensionID:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+    ExtensionVersion:
+      type: string
+      maxLength: 64
+      description: Semantic version. Numeric prerelease identifiers must omit leading zeroes.
+      pattern: '^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)([.](0|[1-9][0-9]*|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*))*)?([+][a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?$'
+      examples: ['1.0.0']
+    ExtensionTransform:
+      type: string
+      maxLength: 2048
+      description: Bounded projection expression over input. Maximum 2048 UTF-8 bytes. No host callbacks, filesystem or network.
+      examples: ['({event: input.action})']
+    ExtensionEnricher:
+      type: object
+      additionalProperties: false
+      required: [tag, card_type, type, destination]
+      properties:
+        tag: {const: lamp-card}
+        card_type:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'
+          not: {enum: [tool_result, tool-result]}
+        type: {enum: [HTTP_WEBHOOK, GRPC_DYNAMIC]}
+        destination: {$ref: '#/components/schemas/ExtensionID'}
+        transform: {$ref: '#/components/schemas/ExtensionTransform'}
+    ExtensionManifest:
+      type: object
+      additionalProperties: false
+      required: [id, version]
+      description: >
+        One to 32 contributions in total, with unique names per slot.
+        Deployment grants constrain tool destinations. Extension tool outputs carry external provenance.
+        Secret references identify deployed credentials. Keep raw credentials out of the document.
+      properties:
+        id: {$ref: '#/components/schemas/ExtensionID'}
+        version: {$ref: '#/components/schemas/ExtensionVersion'}
+        tools:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            allOf: [{$ref: './gateway.yaml#/components/schemas/RemoteToolFields'}]
+            properties:
+              transform: {$ref: '#/components/schemas/ExtensionTransform'}
+            unevaluatedProperties: false
+        enrichers:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/ExtensionEnricher'}
+        triggers:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [source, transform]
+            properties:
+              source: {$ref: '#/components/schemas/ExtensionID'}
+              transform:
+                $ref: '#/components/schemas/ExtensionTransform'
+                minLength: 1
+      anyOf:
+        - {required: [tools], properties: {tools: {minItems: 1}}}
+        - {required: [enrichers], properties: {enrichers: {minItems: 1}}}
+        - {required: [triggers], properties: {triggers: {minItems: 1}}}
+    InteropConfig:
+      type: object
+      additionalProperties: false
+      description: Publish only content intended for authorized external callers. Text limits count UTF-8 bytes.
+      properties:
+        mcp_server_enabled: {type: boolean, default: false}
+        a2a_enabled: {type: boolean, default: false}
+        external_caller_trust_level: {type: string, enum: [UNTRUSTED_EXTERNAL, TRUSTED_DELEGATE], default: UNTRUSTED_EXTERNAL}
+        rate_limit_rpm: {type: integer, minimum: 1, maximum: 10000, default: 60}
+        exposed_skills_summary:
+          type: array
+          default: []
+          maxItems: 32
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 256, description: One nonblank single-line public summary.}
+        prompts:
+          type: array
+          description: Starter prompts with unique names. Only templates may contain line breaks.
+          default: []
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, description, template]
+            properties:
+              name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$'}
+              description: {type: string, minLength: 1, maxLength: 256}
+              template: {type: string, minLength: 1, maxLength: 4096}
+    A2AAgentCard:
+      type: object
+      additionalProperties: false
+      required: [name, description, url, version, capabilities, authentication, defaultInputModes, defaultOutputModes, skills]
+      properties:
+        name: {type: string}
+        description: {type: string, description: Approved summaries or a generic Agent description.}
+        url: {type: string, format: uri, description: Absolute JSON-RPC endpoint for this Agent.}
+        version: {type: string, description: Published blueprint version.}
+        capabilities:
+          type: object
+          required: [streaming, pushNotifications, stateTransitionHistory]
+          properties:
+            streaming: {const: true}
+            pushNotifications: {type: boolean, description: Available with the PostgreSQL push outbox.}
+            stateTransitionHistory: {const: true}
+        authentication:
+          type: object
+          additionalProperties: false
+          required: [schemes]
+          properties:
+            schemes: {type: array, items: {enum: [Bearer, ApiKey]}}
+        defaultInputModes: {type: array, items: {type: string}}
+        defaultOutputModes: {type: array, items: {type: string}}
+        skills:
+          type: array
+          description: Names of mounted skills on the current published version.
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: {type: string}
+              name: {type: string}
+    EvolutionUUID:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      description: Hyphenated UUID with lowercase hexadecimal digits.
+    EvolutionPolicy:
+      type: object
+      additionalProperties: false
+      if: {required: [enabled], properties: {enabled: {const: true}}}
+      then:
+        required: [mode, allowed_targets]
+        properties:
+          mode: {enum: [SUGGEST_ONLY, AUTO_CANARY]}
+          allowed_targets: {type: array, minItems: 1, maxItems: 3}
+      else: {properties: {mode: {const: DISABLED}}}
+      properties:
+        enabled: {type: boolean, default: false}
+        mode: {enum: [DISABLED, SUGGEST_ONLY, AUTO_CANARY]}
+        allowed_targets: {type: [array, 'null'], uniqueItems: true, items: {enum: [PROMPT, SKILL_CRYSTALLIZATION, HARNESS_TUNING]}, description: A disabled policy returns null.}
+        canary_traffic_pct: {type: integer, minimum: 0, maximum: 99, description: Defaults to 10 when enabling the policy.}
+        min_canary_runs: {type: integer, minimum: 0, maximum: 1000000}
+        max_friction_rate_delta: {type: number, minimum: 0, maximum: 1}
+        statistical_gate: {type: boolean, default: false, description: 'Apply the sequential test and Wilson confidence bounds to friction and failure rates.'}
+        signal_threshold: {type: integer, minimum: 0, maximum: 64}
+        candidate_count: {type: integer, enum: [0, 2, 3], description: Defaults to two candidates per generation.}
+        max_generations: {type: integer, minimum: 0, maximum: 3, description: Omitted or zero uses one generation.}
+        max_prompt_growth_pct: {type: number, minimum: 0, maximum: 100}
+        min_targeted_gain: {type: number, minimum: 0, maximum: 1}
+        max_anchor_drop: {type: number, minimum: 0, maximum: 1}
+        max_token_growth_pct: {type: number, minimum: 0, maximum: 1000}
+        max_latency_growth_pct: {type: number, minimum: 0, maximum: 1000}
+    EvolutionScorecard:
+      type: object
+      additionalProperties: false
+      description: Public aggregate scores. A rejection during synthesis reports zero metrics and the rejection reason.
+      required: [gate_verdict, targeted_baseline, targeted_eval_score, anchor_baseline, anchor_eval_score, security_block_rate, token_delta_pct, latency_delta_pct, candidate_tokens]
+      properties:
+        gate_verdict: {enum: [PASSED, REJECTED]}
+        reason: {type: string}
+        targeted_baseline: {type: number, minimum: 0, maximum: 1}
+        targeted_eval_score: {type: number, minimum: 0, maximum: 1, description: Targeted training pass rate when the evidence has a separate holdout.}
+        anchor_baseline: {type: number, minimum: 0, maximum: 1}
+        anchor_eval_score: {type: number, minimum: 0, maximum: 1}
+        security_block_rate: {type: number, minimum: 0, maximum: 1}
+        token_delta_pct: {type: number}
+        latency_delta_pct: {type: number}
+        candidate_tokens: {type: number, minimum: 0}
+        candidate_p95_latency_ms: {type: number, minimum: 0}
+    BrowserWorkflowStats:
+      type: object
+      additionalProperties: false
+      required: [agent_id, candidate_version, lifecycle_state, skill_name, skill_digest, target_domains, fast_success, dom_drift_fallback, fast_path_hit_rate]
+      properties:
+        agent_id: {type: string}
+        candidate_version: {type: integer, minimum: 1}
+        lifecycle_state: {enum: [CANDIDATE, CANARY, ACTIVE, ARCHIVED, REJECTED_BY_GATE, ROLLED_BACK]}
+        skill_name: {type: string}
+        skill_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        target_domains: {type: array, minItems: 1, items: {type: string, maxLength: 253}}
+        fast_success: {type: integer, minimum: 0}
+        dom_drift_fallback: {type: integer, minimum: 0}
+        fast_path_hit_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: Fast successes divided by fast successes plus DOM drift fallbacks. Null when there are no invocations.
+    EvolutionCampaign:
+      type: object
+      additionalProperties: false
+      required: [campaign_id, agent_id, baseline_version, rollout_status, policy, created_at, updated_at]
+      properties:
+        campaign_id: {$ref: '#/components/schemas/EvolutionUUID'}
+        agent_id: {type: string}
+        baseline_version: {type: integer}
+        winning_version: {type: integer}
+        rollout_status: {enum: [QUEUED, RUNNING, PENDING_APPROVAL, CANARY_ACTIVE, PROMOTED, ROLLED_BACK, REJECTED, FAILED]}
+        policy: {$ref: '#/components/schemas/EvolutionPolicy'}
+        harvested_case_ids: {type: array, items: {type: string}}
+        diagnosis_summary: {type: string}
+        reason: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        candidates:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [ordinal]
+            properties:
+              ordinal: {type: integer}
+              candidate_version: {type: integer}
+              mutation_diff: {type: object}
+              synthesized_skill_digests: {type: array, items: {type: string}}
+              scorecard: {$ref: '#/components/schemas/EvolutionScorecard'}
+    CanvasContent:
+      type: string
+      description: UTF-8 text limited to 128 KiB and 2048 lines. Revisions use LF line endings.
+    CanvasSelection:
+      type: object
+      additionalProperties: false
+      required: [canvas_id, base_revision, start_line, end_line, selected_text]
+      description: Supply an existing session when sending a selection to an Agent. Lines are one-based and inclusive, up to 100 lines and 8192 UTF-8 bytes. The selected text must match the named document revision on the current branch. The runtime projects the selection and bounded neighboring lines into the model request.
+      properties:
+        canvas_id: {type: string, format: uuid}
+        base_revision: {type: integer, minimum: 1}
+        start_line: {type: integer, minimum: 1}
+        end_line: {type: integer, minimum: 1}
+        selected_text: {type: string}
+    CanvasDocument:
+      type: object
+      required: [canvas_id, session_id, agent_id, title, kind, language, content, current_revision, updated_by, created_at, updated_at]
+      properties:
+        canvas_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        title: {type: string}
+        kind: {enum: [markdown, code, html, mermaid, svg]}
+        language: {type: string}
+        content: {$ref: '#/components/schemas/CanvasContent'}
+        current_revision: {type: integer, minimum: 1}
+        updated_by: {enum: [USER, AGENT]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CanvasChange:
+      type: object
+      required: [canvas_id, current_revision, kind, updated_by]
+      properties:
+        canvas_id: {type: string, format: uuid}
+        current_revision: {type: integer, minimum: 1}
+        kind: {enum: [markdown, code, html, mermaid, svg]}
+        updated_by: {enum: [USER, AGENT]}
+    CanvasHunk:
+      description: An Agent patch names its base revision and up to 32 ordered hunks. Concurrent edits rebase only when the affected base lines still map unambiguously to untouched current lines.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [old_str, new_str]
+          properties:
+            type: {const: search_replace}
+            old_str: {type: string, minLength: 1, description: Exact text occurring once in the base revision.}
+            new_str: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [start_line, end_line, replacement]
+          properties:
+            type: {const: line_range}
+            start_line: {type: integer, minimum: 1}
+            end_line: {type: integer, minimum: 1}
+            replacement: {type: string}
+    CanvasRevision:
+      type: object
+      required: [revision, author_type, author_id, patch_summary, hunks, created_at]
+      properties:
+        revision: {type: integer, minimum: 1}
+        author_type: {enum: [USER, AGENT]}
+        author_id: {type: string}
+        patch_summary: {type: string}
+        hunks: {type: [array, 'null'], items: {$ref: '#/components/schemas/CanvasHunk'}}
+        created_at: {type: string, format: date-time}
+    CanvasConflict:
+      type: object
+      required: [code, current_revision, start_line, end_line, lines]
+      properties:
+        code: {const: CONFLICT}
+        current_revision: {type: integer, minimum: 1}
+        start_line: {type: integer, minimum: 1}
+        end_line: {type: integer, minimum: 1}
+        lines: {type: array, items: {type: string}}
+    MissionCursor: {type: string, pattern: '^[0-9a-f]{64}$'}
+    TimelineOperationID: {type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$'}
+    RewindMode: {enum: [CONVERSATION_ONLY, WORKSPACE_ONLY, BOTH]}
+    WorkspaceTarget: {enum: [CLOUD_COMPUTER, CLIENT_EDGE]}
+    WorkspaceCheckpoint:
+      type: object
+      required: [id, session_id, seq_no, step_no, target_kind, target_id, kind, manifest_digest, files_changed_count, lines_added, lines_deleted, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        seq_no: {type: integer, minimum: 0}
+        run_id: {type: string, format: uuid}
+        step_no: {type: integer, minimum: 0}
+        target_kind: {$ref: '#/components/schemas/WorkspaceTarget'}
+        target_id: {type: string}
+        kind: {enum: [STEP, PRE_REWIND_SAFETY]}
+        manifest_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+        files_changed_count: {type: integer, minimum: 0}
+        lines_added: {type: integer, minimum: 0}
+        lines_deleted: {type: integer, minimum: 0}
+        added_paths: {type: array, items: {type: string}}
+        modified_paths: {type: array, items: {type: string}}
+        deleted_paths: {type: array, items: {type: string}}
+        warnings: {type: array, items: {type: string}}
+        created_at: {type: string, format: date-time}
+    WorkspaceCheckpointEvent:
+      type: object
+      required: [checkpoint_id, seq_no, step_no, target_kind, files_changed_count, lines_added, lines_deleted]
+      properties:
+        checkpoint_id: {type: string, format: uuid}
+        seq_no: {type: integer, minimum: 0}
+        step_no: {type: integer, minimum: 0}
+        target_kind: {$ref: '#/components/schemas/WorkspaceTarget'}
+        files_changed_count: {type: integer, minimum: 0}
+        lines_added: {type: integer, minimum: 0}
+        lines_deleted: {type: integer, minimum: 0}
+      additionalProperties: false
+    TimelinePreview:
+      type: object
+      required: [active_head_seq_no, last_seq_no, lineage_revision, items]
+      properties:
+        active_head_seq_no: {type: integer, minimum: 0}
+        last_seq_no: {type: integer, minimum: 0}
+        lineage_revision: {type: integer, minimum: 0}
+        items: {type: array, items: {$ref: '#/components/schemas/WorkspaceCheckpoint'}}
+        workspace_checkpoint: {$ref: '#/components/schemas/WorkspaceCheckpoint'}
+    ForkInput:
+      type: object
+      required: [operation_id, seq_no]
+      properties:
+        operation_id: {$ref: '#/components/schemas/TimelineOperationID'}
+        seq_no: {type: integer, minimum: 0}
+        fork_workspace: {type: boolean}
+        expected_head_seq_no: {type: integer, minimum: 0}
+        expected_revision: {type: integer, minimum: 0}
+        checkpoint_id: {type: string, format: uuid}
+      additionalProperties: false
+    RewindPreviewInput:
+      type: object
+      required: [target_seq_no, mode]
+      additionalProperties: false
+      properties:
+        operation_id: {$ref: '#/components/schemas/TimelineOperationID'}
+        target_seq_no: {type: integer, minimum: 0, maximum: 9223372036854775806}
+        mode: {$ref: '#/components/schemas/RewindMode'}
+        expected_head_seq_no: {type: integer, minimum: 0}
+        expected_revision: {type: integer, minimum: 0}
+        checkpoint_id: {type: string, format: uuid}
+    RewindInput:
+      type: object
+      required: [operation_id, target_seq_no, mode]
+      properties:
+        operation_id: {$ref: '#/components/schemas/TimelineOperationID'}
+        target_seq_no: {type: integer, minimum: 0, maximum: 9223372036854775806}
+        mode: {$ref: '#/components/schemas/RewindMode'}
+        expected_head_seq_no: {type: integer, minimum: 0}
+        expected_revision: {type: integer, minimum: 0}
+        checkpoint_id: {type: string, format: uuid}
+      additionalProperties: false
+    TimelineOperation:
+      type: object
+      required: [operation_id, session_id, kind, target_seq_no, stage, created_at, updated_at]
+      properties:
+        operation_id: {$ref: '#/components/schemas/TimelineOperationID'}
+        session_id: {type: string, format: uuid}
+        kind: {enum: [FORK, REWIND]}
+        mode: {$ref: '#/components/schemas/RewindMode'}
+        target_seq_no: {type: integer, minimum: 0}
+        expected_head_seq_no: {type: integer, minimum: 0}
+        expected_revision: {type: integer, minimum: 0}
+        checkpoint_id: {type: string, format: uuid}
+        fork_workspace: {type: boolean}
+        child_session_id: {type: string, format: uuid}
+        stage: {enum: [PENDING, FORKED, SAFETY_SAVED, RESTORED, COMPLETED, ABORTED]}
+        checkpoint: {$ref: '#/components/schemas/WorkspaceCheckpoint'}
+        safety_checkpoint_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    MissionSnapshot:
+      type: object
+      required: [cursor, active_fleet, recent_runs, action_inbox]
+      properties:
+        cursor: {$ref: '#/components/schemas/MissionCursor'}
+        active_fleet: {type: array, items: {$ref: '#/components/schemas/MissionRun'}}
+        recent_runs: {type: array, items: {$ref: '#/components/schemas/MissionRun'}}
+        action_inbox: {type: array, items: {$ref: '#/components/schemas/MissionAction'}}
+        next_page: {type: string}
+    MissionRun:
+      type: object
+      required: [run_id, session_id, agent_id, title, topology, status, checkpoint_step, updated_at, plan, swarm, hands, tokens_used, token_quota, workspace_diff]
+      properties:
+        run_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        title: {type: string}
+        topology: {enum: [DIRECT, GROUP]}
+        status: {$ref: './gateway.yaml#/components/schemas/Run/properties/status'}
+        checkpoint_step: {type: integer, minimum: 0}
+        updated_at: {type: string, format: date-time}
+        plan: {$ref: '#/components/schemas/MissionPlan'}
+        swarm: {$ref: '#/components/schemas/MissionSwarm'}
+        hands: {$ref: '#/components/schemas/MissionHands'}
+        tokens_used: {type: integer, minimum: 0}
+        token_quota: {type: integer, minimum: 0}
+        workspace_diff: {$ref: '#/components/schemas/MissionWorkspaceDiff'}
+        active_head_seq_no: {type: integer, minimum: 0}
+        lineage_revision: {type: integer, minimum: 0}
+    MissionPlan:
+      type: object
+      required: [revision, completed, total]
+      properties:
+        revision: {type: integer, minimum: 0}
+        completed: {type: integer, minimum: 0}
+        total: {type: integer, minimum: 0}
+    MissionSwarm:
+      type: object
+      required: [completed, total]
+      properties:
+        group_id: {type: string, format: uuid}
+        status: {type: string}
+        completed: {type: integer, minimum: 0}
+        total: {type: integer, minimum: 0}
+        members: {type: array, items: {$ref: '#/components/schemas/MissionSwarmMember'}}
+    MissionSwarmMember:
+      type: object
+      required: [task_key, target_agent_id, child_run_id, status]
+      properties:
+        task_key: {type: string}
+        target_agent_id: {type: string}
+        child_run_id: {type: string, format: uuid}
+        status: {$ref: './gateway.yaml#/components/schemas/Run/properties/status'}
+    MissionHands:
+      type: object
+      required: [target]
+      properties:
+        target: {enum: [CLOUD, EDGE]}
+        device_id: {type: string, format: uuid}
+        mount_id: {type: string, format: uuid}
+        device_name: {type: string}
+        state: {type: string}
+    MissionWorkspaceDiff:
+      type: object
+      required: [checkpoints, files_changed_count, lines_added, lines_deleted]
+      properties:
+        checkpoints: {type: integer, minimum: 0}
+        files_changed_count: {type: integer, minimum: 0}
+        lines_added: {type: integer, minimum: 0}
+        lines_deleted: {type: integer, minimum: 0}
+    MissionAction:
+      type: object
+      required: [run_id, session_id, agent_id, interaction]
+      properties:
+        run_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        interaction: {$ref: '#/components/schemas/Interaction'}
+        args_omitted: {type: boolean, description: True when the proposed arguments exceed the inbox limit. Fetch the current run to review them.}
+    EdgeSnapshotProof:
+      type: object
+      required: [statement, signature]
+      properties:
+        statement: {$ref: '#/components/schemas/EdgeSnapshotStatement'}
+        signature: {type: string, contentEncoding: base64, description: Ed25519 signature over the UTF-8 domain prefix lamp:edge:local-snapshot:v1 followed by a newline and the canonical Go JSON serialization of the typed statement.}
+    EdgeSnapshotStatement:
+      type: object
+      required: [owner, device_id, mount_id, session_id, action, operation_id, nonce, expires_at]
+      properties:
+        owner: {type: object, required: [TenantID, UserID], properties: {TenantID: {type: string}, UserID: {type: string}}}
+        device_id: {type: string, format: uuid}
+        mount_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        action: {enum: [CHECKPOINT_HEAD, CHECKPOINT_SAVE, RESTORE_PLAN, RESTORE_SAFETY, RESTORE_COMPLETE]}
+        operation_id: {$ref: '#/components/schemas/TimelineOperationID'}
+        nonce: {$ref: '#/components/schemas/EdgeNonce'}
+        expires_at: {type: string, format: date-time}
+        receipt: {$ref: '#/components/schemas/WorkspaceCheckpoint'}
+      allOf:
+        - if: {properties: {action: {enum: [CHECKPOINT_SAVE, RESTORE_SAFETY, RESTORE_COMPLETE]}}}
+          then: {required: [receipt]}
+          else: {not: {required: [receipt]}}
+    EdgeSnapshotReply:
+      type: object
+      required: [valid_until, seq_no]
+      properties:
+        valid_until: {type: string, format: date-time}
+        seq_no: {type: integer, minimum: 0}
+        previous_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+        target: {$ref: '#/components/schemas/WorkspaceCheckpoint'}
+        safety: {$ref: '#/components/schemas/WorkspaceCheckpoint'}
+        safety_id: {type: string, format: uuid}
+        complete: {type: boolean}
+    EdgePairStart:
+      type: object
+      additionalProperties: false
+      required: [device_name, os_arch, ed25519_public_key]
+      properties:
+        device_name: {type: string, minLength: 1, maxLength: 128, description: Device display name of up to 128 UTF-8 bytes.}
+        os_arch: {type: string, pattern: '^[a-z0-9]{1,24}/[a-z0-9_]{1,24}$', examples: [windows/amd64, darwin/arm64, linux/amd64]}
+        ed25519_public_key: {type: string, contentEncoding: base64, minLength: 44, maxLength: 44, description: Raw 32-byte Ed25519 public key in standard padded base64.}
+    EdgeNonce:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+      description: An opaque 32-byte value in unpadded base64url.
+    EdgePairTicket:
+      type: object
+      additionalProperties: false
+      required: [pair_id, user_code, expires_at, interval_seconds]
+      properties:
+        pair_id: {$ref: '#/components/schemas/EdgeNonce'}
+        user_code: {type: string, pattern: '^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$'}
+        expires_at: {type: string, format: date-time}
+        interval_seconds: {type: integer, minimum: 1, description: Poll interval in seconds.}
+    EdgePairPoll:
+      type: object
+      additionalProperties: false
+      required: [pair_id, signature]
+      properties:
+        pair_id: {$ref: '#/components/schemas/EdgeNonce'}
+        signature: {type: string, contentEncoding: base64, minLength: 88, maxLength: 88, description: 'Ed25519 signature over UTF-8 lamp:edge:pair:v1, one LF and the literal pair_id. Encode the signature in standard padded base64.'}
+    EdgePairResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: {const: PENDING}
+        - type: object
+          additionalProperties: false
+          required: [status, device_id, tenant_id, user_id, server_jwks]
+          properties:
+            status: {const: APPROVED}
+            device_id: {type: string, format: uuid}
+            tenant_id: {type: string}
+            user_id: {type: string}
+            server_jwks:
+              type: object
+              description: Public runtime signing keys pinned by the paired device for verifying each workspace request.
+              additionalProperties: false
+              required: [keys]
+              properties:
+                keys:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [kty, crv, kid, x, alg, use, iss]
+                    additionalProperties: false
+                    properties:
+                      kty: {const: OKP}
+                      crv: {const: Ed25519}
+                      alg: {const: EdDSA}
+                      use: {const: sig}
+                      kid: {type: string}
+                      iss: {type: string}
+                      x: {$ref: '#/components/schemas/EdgeNonce'}
+    EdgeUserCode:
+      type: string
+      description: Twelve base32 characters. The server accepts case-insensitive input with optional four-character grouping.
+      examples: [ABCD-EFGH-IJKL]
+    EdgeFingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: Lowercase SHA-256 hex digest of the raw Ed25519 public key.}
+    EdgePairCode:
+      type: object
+      additionalProperties: false
+      required: [user_code]
+      properties:
+        user_code: {$ref: '#/components/schemas/EdgeUserCode'}
+    EdgePairInfo:
+      type: object
+      additionalProperties: false
+      required: [device_name, os_arch, key_fingerprint, expires_at]
+      properties:
+        device_name: {type: string}
+        os_arch: {type: string}
+        key_fingerprint: {$ref: '#/components/schemas/EdgeFingerprint'}
+        expires_at: {type: string, format: date-time}
+    EdgePairApproval:
+      type: object
+      additionalProperties: false
+      required: [user_code, key_fingerprint]
+      properties:
+        user_code: {$ref: '#/components/schemas/EdgeUserCode'}
+        key_fingerprint: {$ref: '#/components/schemas/EdgeFingerprint'}
+    EdgeChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [device_id]
+      properties:
+        device_id: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$', description: Use the device ID returned by the approved pairing poll.}
+    EdgeChallenge:
+      type: object
+      additionalProperties: false
+      required: [nonce, expires_at]
+      properties:
+        nonce: {$ref: '#/components/schemas/EdgeNonce'}
+        expires_at: {type: string, format: date-time}
+    EdgeMountSpec:
+      type: object
+      allOf: [{$ref: '#/components/schemas/EdgeMountPolicy'}]
+      additionalProperties: false
+      required: [alias, root_path_display, exec_policy]
+      properties:
+        alias: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'}
+        root_path_display: {type: string, description: Must equal the alias. The absolute workspace path stays on the device.}
+        exec_policy: {enum: [READ_ONLY, LOCAL_OPT_IN]}
+        capabilities: {$ref: './gateway.yaml#/components/schemas/EdgeMountCapabilities'}
+      description: Legacy READ_ONLY registrations may omit capabilities. LOCAL_OPT_IN requires read and at least one additional device-local capability.
+    EdgeMountPolicy:
+      if: {properties: {exec_policy: {const: LOCAL_OPT_IN}}}
+      then:
+        required: [capabilities]
+        properties:
+          capabilities:
+            required: [read]
+            properties: {read: {const: true}}
+            anyOf:
+              - {required: [write], properties: {write: {const: true}}}
+              - {required: [exec], properties: {exec: {const: true}}}
+              - {required: [preview_ports], properties: {preview_ports: {minItems: 1}}}
+      else:
+        properties:
+          capabilities:
+            properties: {write: {const: false}, exec: {const: false}, preview_ports: {maxItems: 0}}
+    EdgeMount:
+      type: object
+      allOf: [{$ref: '#/components/schemas/EdgeMountPolicy'}]
+      required: [mount_id, device_id, alias, root_path_display, exec_policy, status, online]
+      additionalProperties: false
+      properties:
+        mount_id: {type: string, format: uuid}
+        device_id: {type: string, format: uuid}
+        alias: {type: string}
+        root_path_display: {type: string}
+        exec_policy: {enum: [READ_ONLY, LOCAL_OPT_IN]}
+        capabilities: {$ref: './gateway.yaml#/components/schemas/EdgeMountCapabilities'}
+        status: {enum: [ACTIVE, REVOKED]}
+        online: {type: boolean}
+    EdgeDeviceList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [device_id, device_name, os_arch, status, online, mounts]
+            additionalProperties: false
+            properties:
+              device_id: {type: string, format: uuid}
+              device_name: {type: string}
+              os_arch: {type: string}
+              status: {enum: [ACTIVE, REVOKED]}
+              last_seen_at: {type: string, format: date-time}
+              online: {type: boolean}
+              mounts: {type: array, items: {$ref: '#/components/schemas/EdgeMount'}}
+    EdgeBinding:
+      type: object
+      additionalProperties: false
+      required: [target_edge_device_id, target_mount_id]
+      properties:
+        target_edge_device_id: {type: string, format: uuid}
+        target_mount_id: {type: string, format: uuid}
+    EdgeBindingView:
+      oneOf:
+        - {$ref: '#/components/schemas/EdgeBinding'}
+        - {type: object, maxProperties: 0}
+    Participant:
+      type: object
+      required: [actor_id, display_name, actor_type]
+      properties:
+        actor_id: {type: string, minLength: 1, maxLength: 256}
+        display_name: {type: string, minLength: 1, maxLength: 256}
+        actor_type: {enum: [HUMAN, AGENT, SYSTEM]}
+        reply_to_external_message_id: {type: string, maxLength: 256}
+    ExternalMessage:
+      type: object
+      description: >
+        External identifiers are at most 256 UTF-8 bytes. Application servers authorize room membership and actor identity.
+        Incoming message IDs reserve the lamp:event: prefix for server-authored events.
+        Use external_session_key or an existing session ID. When also supplied, Idempotency-Key must equal external_message_id.
+        A service bearer binds the participant's actor ID and type. Raw-key callers attest to the participant and its type.
+      allOf: [{$ref: '#/components/schemas/Message'}]
+      unevaluatedProperties: false
+      required: [external_message_id]
+      properties:
+        external_session_key: {type: string, minLength: 1, maxLength: 256}
+        upsert_session: {type: boolean, default: false, description: Creating a binding requires external_session_key.}
+        external_message_id: {type: string, minLength: 1, maxLength: 256, pattern: '^(?!lamp:event:)'}
+        topology: {enum: [DIRECT, GROUP]}
+        delivery_mode: {enum: [INGEST_ONLY, TRIGGER_RUN], default: TRIGGER_RUN}
+        participant: {$ref: '#/components/schemas/Participant'}
+        bot_hop_count: {type: integer, minimum: 0, maximum: 65535}
+    ExternalReceipt:
+      type: object
+      required: [session_id, event_id, seq_no, delivery_mode, duplicate, stream_url]
+      properties:
+        session_id: {type: string, format: uuid}
+        event_id: {type: string, format: uuid}
+        seq_no: {type: integer, minimum: 1}
+        delivery_mode: {enum: [INGEST_ONLY, TRIGGER_RUN], description: Effective disposition after bot-hop checks.}
+        run_id: {type: string, format: uuid}
+        duplicate: {type: boolean}
+        stream_url: {type: string, format: uri-reference}
+      if: {properties: {delivery_mode: {const: TRIGGER_RUN}}}
+      then: {required: [run_id]}
+      else: {not: {required: [run_id]}}
+    WebhookEvent:
+      type: object
+      required: [event_id, app_id, agent_id, session_id, external_session_key, trigger_external_message_id, run_id, event_type, payload, created_at]
+      properties:
+        event_id: {type: string, format: uuid}
+        app_id: {type: string}
+        agent_id: {$ref: './gateway.yaml#/components/schemas/AgentSlug'}
+        session_id: {type: string, format: uuid}
+        external_session_key: {type: string}
+        trigger_external_message_id: {type: string}
+        run_id: {type: string, format: uuid}
+        event_type: {enum: [run.completed, run.failed, run.canceled, interaction.ask_user, interaction.hitl_required, proactive.message]}
+        payload:
+          type: object
+          required: [status]
+          description: Interaction fields accompany human waits. Delegated notifications name the child run and correlate it with the originating business room.
+          properties:
+            status: {type: string}
+            bot_hop_count: {type: integer, minimum: 0}
+            external_message_id: {type: string, description: Canonical assistant message ID if available.}
+            event_id: {type: string, format: uuid, description: Canonical assistant event that produced the text.}
+            text: {type: string}
+            code: {type: string}
+            delegated: {type: boolean}
+            parent_session_id: {type: string, format: uuid}
+            origin: {enum: [USER_TURN, PROACTIVE_CRON, PROACTIVE_EVENT_BATCH, MEMORY_WEAVE]}
+        created_at: {type: string, format: date-time}
+    ArtifactReference:
+      type: object
+      required: [artifact_id, artifact_uri, mime_type, size_bytes, line_count, sha256]
+      properties:
+        artifact_id: {type: string}
+        artifact_uri: {type: string, pattern: '^artifact://'}
+        mime_type: {type: string}
+        size_bytes: {type: integer, minimum: 0}
+        line_count: {type: integer, minimum: 0}
+        sha256: {type: string}
+        width: {type: integer, minimum: 1, description: Pixel width when verified from the stored media header.}
+        height: {type: integer, minimum: 1, description: Pixel height when verified from the stored media header.}
+        duration_ms: {type: integer, minimum: 1, description: Duration when present in a supported audio or video container.}
+    Message:
+      type: object
+      properties:
+        session_id: {type: string, description: Optional session selection when posting to an Agent.}
+        canvas_selection: {$ref: '#/components/schemas/CanvasSelection'}
+        text: {type: string, description: Up to 65536 UTF-8 bytes.}
+        attachment_ids: {type: array, maxItems: 4, items: {type: string}}
+        idempotency_key: {type: string, maxLength: 200}
+        overrides: {$ref: './gateway.yaml#/components/schemas/WorkbenchOverrides'}
+        mode: {enum: [auto, queue], default: auto}
+        response_directives: {type: string, description: Optional presentation instructions for this turn. Maximum 8192 UTF-8 bytes. When also present in overrides the values must agree.}
+      anyOf: [{required: [text], properties: {text: {minLength: 1}}}, {required: [attachment_ids], properties: {attachment_ids: {minItems: 1}}}]
+    QueueItem:
+      type: object
+      required: [id, session_id, text, status, position, attachment_count]
+      properties:
+        id: {type: string, description: Identifier of the queued run.}
+        session_id: {type: string}
+        text: {type: string}
+        status: {type: string}
+        position: {type: integer, minimum: 1}
+        attachment_count: {type: integer, minimum: 0}
+    SteerItem:
+      type: object
+      required: [id, session_id, run_id, text, status]
+      properties:
+        id: {type: string}
+        session_id: {type: string}
+        run_id: {type: string}
+        text: {type: string}
+        status: {enum: [PENDING, APPLIED, EXPIRED]}
+    Interaction:
+      type: object
+      required: [interaction_id, kind, call_id, tool_name]
+      properties:
+        interaction_id: {type: string, description: Opaque identifier of the checkpointed proposal or question.}
+        kind: {enum: [ask_user, hitl_required]}
+        call_id: {type: string}
+        question: {type: string}
+        options:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [id, label]
+            properties: {id: {type: string}, label: {type: string}, description: {type: string}}
+        allow_multiple: {type: boolean}
+        allow_freeform: {type: boolean}
+        tool_name: {type: string}
+        proposed_args: {}
+        risk_reason:
+          type: string
+          description: TAINTED_UNTRUSTED_EGRESS_EXFILTRATION_RISK and UNALIGNED_INJECTION_SUSPECTED require a high-severity warning on the associated approval.
+        severity: {type: string, const: HIGH, readOnly: true}
+        security_warning:
+          type: string
+          readOnly: true
+          const: '[SECURITY WARNING: Action was NOT requested in your prompt and may originate from untrusted external content]'
+        allowed_decisions: {$ref: '#/components/schemas/AllowedDecisions'}
+    AllowedDecisions:
+      type: array
+      uniqueItems: true
+      description: Decision codes offered by the current HITL checkpoint. When omitted the three ordinary decisions apply. A checkpoint requiring external reconciliation offers only REJECT.
+      items: {enum: [APPROVE, MODIFY_AND_APPROVE, REJECT]}
+    Answer:
+      type: object
+      additionalProperties: false
+      required: [interaction_id, call_id]
+      properties:
+        interaction_id: {type: string}
+        call_id: {type: string}
+        option_ids: {type: array, uniqueItems: true, items: {type: string}}
+        freeform: {type: string}
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [interaction_id, call_id, decision]
+      properties:
+        interaction_id: {type: string}
+        call_id: {type: string}
+        decision: {enum: [APPROVE, MODIFY_AND_APPROVE, REJECT]}
+        modified_args: {type: object}
+        feedback: {type: string}
+      if: {properties: {decision: {const: MODIFY_AND_APPROVE}}}
+      then: {required: [modified_args]}
+    TriggerSpec:
+      type: object
+      required: [session_id, agent_id, kind, instruction]
+      properties:
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        kind: {enum: [CRON, ONE_SHOT_TIMER, EVENT_STREAM]}
+        instruction: {type: string, minLength: 1, maxLength: 8192}
+        cron: {type: string, description: Five fields or @hourly or @daily.}
+        timezone: {type: string, default: UTC}
+        misfire_policy: {enum: [FIRE_ONCE_NOW, SKIP_MISSED]}
+        max_catchup_seconds: {type: integer, minimum: 1, maximum: 2678400, default: 3600}
+        fire_at: {type: string, format: date-time}
+        coalesce_window_ms: {type: integer, minimum: 1, maximum: 86400000, default: 30000}
+        max_batch_size: {type: integer, minimum: 1, maximum: 32, default: 10}
+        operation_id: {type: string}
+        hmac_secret_ref: {type: string, writeOnly: true, description: Operator-provisioned stream signing reference.}
+      allOf:
+        - if: {properties: {kind: {const: CRON}}}
+          then: {required: [cron]}
+        - if: {properties: {kind: {const: ONE_SHOT_TIMER}}}
+          then: {required: [fire_at]}
+    Trigger:
+      allOf:
+        - {$ref: '#/components/schemas/TriggerSpec'}
+        - type: object
+          required: [id, status, revision, signed_events, created_at, updated_at]
+          properties:
+            id: {type: string, format: uuid}
+            status: {enum: [ACTIVE, COMPLETED, CANCELED]}
+            revision: {type: integer, minimum: 1}
+            signed_events: {type: boolean}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+            next_fire_at: {type: string, format: date-time}
+    PlanProgress:
+      type: object
+      required: [revision, goal, items]
+      properties:
+        revision: {type: integer, minimum: 1}
+        goal: {type: string}
+        items:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [item_id, position, title, status, required]
+            properties:
+              item_id: {type: string}
+              position: {type: integer, minimum: 1}
+              title: {type: string}
+              status: {enum: [pending, in_progress, completed, blocked, skipped]}
+              required: {type: boolean}
+              assigned_agent_id: {type: string}
+              acceptance_criteria: {type: string}
+              outcome_note: {type: string}
+    SwarmProgress:
+      type: object
+      required: [swarm_group_id, status, members]
+      properties:
+        swarm_group_id: {type: string}
+        status: {enum: [RUNNING, JOINING, COMPLETED, TIMED_OUT]}
+        join_policy: {enum: [ALL, QUORUM]}
+        quorum_count: {type: integer}
+        timeout_at: {type: string, format: date-time}
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              task_key: {type: string}
+              target_agent_id: {type: string}
+              child_run_id: {type: string}
+              child_session_id: {type: string}
+              max_token_budget: {type: integer}
+              status: {type: string}
+              summary_text: {type: string}
+              detail_artifact_uri: {type: string}
+    PreviewReady:
+      type: object
+      required: [preview_id, port, label, visibility]
+      properties:
+        preview_id: {type: string, pattern: '^[1-9][0-9]*$'}
+        port: {type: integer, minimum: 1024, maximum: 65535}
+        label: {type: string}
+        visibility: {const: private}
+    PreviewLaunch:
+      type: object
+      additionalProperties: false
+      required: [url, expires_at]
+      properties:
+        url: {type: string, format: uri}
+        expires_at: {type: string, format: date-time}
+    AgentEvent:
+      type: object
+      required: [seq_no, session_id, run_id, type]
+      properties:
+        seq_no: {type: integer, minimum: 1}
+        session_id: {type: string}
+        run_id: {type: string, description: Empty for a session event without an associated run.}
+        type:
+          type: string
+          description: >
+            Includes agent.message.delta, agent.thinking.delta, agent.tool.proposed,
+            agent.tool.started, agent.tool.completed, agent.interaction.ask_user,
+            agent.interaction.hitl_required, agent.steer.applied, agent.steer.expired, agent.queue.updated
+            and agent.run.completed. agent.model.usage can carry cached input token counts. Thinking deltas carry only public summaries.
+        data: {type: object, description: Interaction events carry the checkpointed interaction. Lifecycle and tool events carry their run or tool data.}
+      allOf:
+        - if: {properties: {type: {enum: [agent.canvas.created, agent.canvas.patched, agent.canvas.user_updated]}}}
+          then:
+            required: [data]
+            properties:
+              data:
+                allOf: [{$ref: '#/components/schemas/CanvasChange'}]
+                required: [session_id, title, language]
+                properties:
+                  session_id: {type: string, format: uuid}
+                  title: {type: string}
+                  language: {type: string}
+        - if: {properties: {type: {const: agent.workspace.checkpoint}}}
+          then: {required: [data], properties: {data: {$ref: '#/components/schemas/WorkspaceCheckpointEvent'}}}
+        - if: {properties: {type: {const: agent.plan.updated}}}
+          then: {required: [data], properties: {data: {$ref: '#/components/schemas/PlanProgress'}}}
+        - if: {properties: {type: {const: agent.swarm.updated}}}
+          then: {required: [data], properties: {data: {$ref: '#/components/schemas/SwarmProgress'}}}
+        - if: {properties: {type: {const: agent.preview.ready}}}
+          then: {required: [data], properties: {data: {$ref: '#/components/schemas/PreviewReady'}}}
+        - if: {properties: {type: {enum: [agent.interaction.ask_user, agent.interaction.hitl_required]}}}
+          then: {required: [data], properties: {data: {$ref: '#/components/schemas/Interaction'}}}
+        - if: {properties: {type: {enum: [agent.message.delta, agent.thinking.delta]}}}
+          then: {properties: {data: {type: object, properties: {text: {type: string}, step: {type: integer}}}}}
+        - if: {properties: {type: {const: agent.model.usage}}}
+          then:
+            properties:
+              data:
+                type: object
+                properties:
+                  usage:
+                    type: object
+                    properties:
+                      cached_prompt_tokens: {type: integer, minimum: 0, description: Subset of the model step's input tokens.}

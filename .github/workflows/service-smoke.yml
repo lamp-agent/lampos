@@ -1,0 +1,28 @@
+name: LampOS Service Acceptance
+
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    name: ${{ matrix.scenario }} acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.scenario == 'distributed' && 55 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [computer, distributed]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the pinned MinIO source for distributed acceptance
+        if: matrix.scenario == 'distributed'
+        timeout-minutes: 30
+        run: docker build deploy/minio
+      - name: Exercise deployed service boundaries on loopback
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: timeout --signal=TERM --kill-after=45s 20m bash deploy/tests/phase3_smoke.sh "$SCENARIO"

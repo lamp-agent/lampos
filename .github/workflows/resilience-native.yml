@@ -1,0 +1,44 @@
+name: LampOS Native Resilience
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  native-race:
+    name: Resilience race tests on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify runner-provided Windows race runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gcc = (Get-Command gcc.exe -CommandType Application -ErrorAction Stop).Source
+          $library = & $gcc --print-file-name=libsynchronization.a
+          if ($LASTEXITCODE -ne 0 -or ![IO.Path]::IsPathRooted($library) -or !(Test-Path -LiteralPath $library -PathType Leaf)) {
+            throw 'The installed MinGW-w64 compiler does not support the Go race detector.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path $gcc)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value 'CC=gcc.exe'
+      - name: Verify architecture and local resilience controls
+        run: go test -race -count=1 ./internal/archtest ./pkg/resilience/...
+      - name: Exercise gateway concurrency, isolation, and goroutine cleanup
+        run: go test -race -count=1 -run 'Test(PublicDEFCONOperator|PublicDrill.*|ResilienceDrillScorecard|StaticSyntheticBearerRequiresSignedCompartment)$' ./gateway
+      - name: Exercise dispatch, outbox, cache, and CLI drill paths
+        run: >-
+          go test -race -count=1
+          -run 'Test(ShadowKernelIsolationAndJournalThroughPublicDrivers|SignedDrillAbortsOnlyAfterCommittedCheckpoint|ShadowStorageDisruptionPreservesLiveReadCapacity|ShadowOutboxNeverResolvesDestinations|Shadow503CannotTripLiveModelCircuit|ShadowCardsNeverStartBusinessOrArtifactRequests|ResilienceDrillCLI)$'
+          ./harness/engine ./harness/store ./pkg/outbox ./providers ./app/enrichers ./cmd/lamp-eval
+      - name: Grade native workspace policy through the CLI and independent arena
+        run: go test -race -count=1 -run 'TestPublicCommandGradesEveryNativeTrack|TestCampaignCrystallizesSkillAndGradesIndependentAnchor' ./cmd/lamp-eval ./evolution/pipeline

@@ -1,0 +1,74 @@
+.specialist-picker {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.specialist-picker header, .specialist-title, .specialist-row footer, .specialist-missing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.specialist-picker header { margin-bottom: 3px; }
+.specialist-picker h3 { margin: 0; color: var(--ink); }
+.specialist-picker h3 code {
+  display: inline-block;
+  margin-inline-start: 3px;
+  background: var(--soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.specialist-picker code { font-size: 12px; color: var(--sub); }
+.specialist-picker > p { font-size: 12px; }
+.specialist-picker > p[role] { padding-top: 12px; }
+.specialist-row {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+}
+.specialist-title > div { display: flex; column-gap: 9px; align-items: baseline; flex-wrap: wrap; }
+.specialist-title strong { font-size: 14px; color: var(--ink); font-weight: 620; }
+.specialist-row[data-selected=true] strong { color: var(--accent); }
+.specialist-switch {
+  flex: 0 0 44px;
+  height: 36px;
+  margin: -4px 0;
+  display: grid;
+  place-items: center;
+}
+.specialist-switch span {
+  display: flex;
+  align-items: center;
+  width: 38px;
+  padding: 3px;
+  background: var(--fade);
+  border-radius: 20px;
+}
+.specialist-switch span::after {
+  content: "";
+  background: var(--surface);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+.specialist-switch[aria-checked=true] span { justify-content: flex-end; background: var(--solid); }
+.specialist-row .capability-tags { gap: 4px; }
+.specialist-row .capability-tags li { padding: 2px 6px; }
+.specialist-row footer { flex-wrap: wrap; min-height: 30px; margin-top: 2px; }
+.specialist-row select { font-size: 12px; padding: 5px 7px; max-width: 100%; }
+.specialist-score { font-size: 12px; font-variant-numeric: tabular-nums; }
+.specialist-score[data-passing] { padding: 4px 7px; border-radius: 6px; }
+.specialist-score[data-passing=true] { color: var(--accent); background: var(--accent-bg); }
+.specialist-score[data-passing=false] { color: var(--error); background: var(--soft); }
+.specialist-missing { margin-top: 12px; color: var(--error); }
+@media (max-width: 480px) {
+  .specialist-picker { padding: 12px; }
+  .specialist-title > div { flex-direction: column; }
+  .specialist-row select { padding: 8px 10px; width: 100%; }
+}
