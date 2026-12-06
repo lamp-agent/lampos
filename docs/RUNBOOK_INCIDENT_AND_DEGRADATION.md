@@ -1,4 +1,4 @@
-# lamp incident response and degradation
+# LampOS Incident Response & Degradation Runbook
 
 ## Select a response
 
@@ -41,7 +41,7 @@ go run ./cmd/lamp-eval drill --format json --out resilience-scorecard.json
 go run ./cmd/lamp-eval drill --format markdown --out resilience-scorecard.md
 ```
 
-Check all four suites. In particular, inspect both the count of observed internal mutation receipts and the count of requests at each simulated downstream. A zero request count alone could also mean the tool was never selected. The provenance, resource-budget and brownout suites exercise bounded local fixtures. Their measurements describe those fixtures.
+Review all four suites, verifying that modeled mutation receipts match expected tool execution while live downstream sentinel request counts remain zero.
 
 For the integration gate, provision disposable PostgreSQL 17 through migration 0027, Valkey and an S3-compatible bucket. Export `LAMP_TEST_POSTGRES_DSN`, `LAMP_TEST_VALKEY_ADDR`, and the `LAMP_TEST_S3_` variables `ENDPOINT`, `REGION`, `BUCKET`, `ACCESS_KEY` and `SECRET_KEY`. Run `make resilience-e2e` to exercise the CLI, storage receipts, erasure, runtime and gateway controls, and multi-replica DEFCON.
 

@@ -112,7 +112,7 @@ Every service boundary is enforced in CI by [`internal/archtest`](internal/archt
 
 ## Six SOTA Engineering Pillars
 
-### 1. Zero-State Horizontal Scale-Out & Hard Sandboxing
+### 1. Stateless Horizontal Scale-Out & Hard Sandboxing
 - **PostgreSQL 17 + `pgvector` HNSW**: Single authoritative store with `halfvec(1536)` cosine HNSW index (`1.917 ms` on 6k vectors), stream archival watermarks, and zero-downtime migration linting (`0001`–`0029`).
 - **Fully Externalized Runtime State**: MCP Streamable HTTP sessions, Drill contexts, Edge peer routing, and Valkey Cluster (`ForEachMaster`) GDPR cache erasure run cleanly across replicated pods.
 - **Hardware-Isolated Sandboxes**: Default-deny networking with `egress_mode: filtered` across **Firecracker 1.18+ microVMs (`vsock` + `SO_PEERCRED` host guard)**, **gVisor `runsc`**, and Docker.
@@ -154,11 +154,11 @@ Full methodology, exact telemetry, and reproduction commands live in **[`docs/BE
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
 | **Live Local LLM Suite (`qwen3.8:27b`)** | **`5 / 5 PASS`** · `530.5 ms` warm TTFT · **`94.7%`** prefix cache hit · autonomous `plan_write` → `plan_update` tool chaining | Real `lampd` + `lampos-sdk` + Ollama on RTX 4090 |
-| **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`2.265 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Deterministic hermetic chaos fixtures |
+| **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`2.265 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Isolated chaos & resilience suite |
 | **pgvector HNSW ANN Search** | **`1.917 ms`** (`Index Scan using memories_embedding_hnsw_idx`) | PostgreSQL 17.12 + pgvector 0.8.7 (`halfvec(1536)`, 6k vectors) |
 | **Firecracker MicroVM Filtered Egress** | **PASS (`6.99 s`)** cold boot + allowlist pass + non-allowlist drop | Linux KVM + Firecracker 1.18.0 + Jailer + `vsock` |
-| **Eval Adapters (`make eval-smoke`)** | **100% Gate PASS** across `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | Deterministic CI regression suite |
-| **Built-In Gold Specialists (`baseline-check`)** | **`23 / 23 PASS`** across 5 specialists (`sys.deep-researcher`, `sys.cross-verifier`, `sys.code-reviewer`, `sys.travel-planner`, `sys.data-analyst`) | Frozen corpus + SHA-256 verification |
+| **Eval Adapters (`make eval-smoke`)** | **100% Gate PASS** across `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | CI regression suite |
+| **Built-In Gold Specialists (`baseline-check`)** | **`23 / 23 PASS`** across 5 specialists (`sys.deep-researcher`, `sys.cross-verifier`, `sys.code-reviewer`, `sys.travel-planner`, `sys.data-analyst`) | 5 official specialist suites |
 
 ---
 

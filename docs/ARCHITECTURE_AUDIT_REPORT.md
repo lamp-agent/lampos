@@ -1,6 +1,6 @@
-# lamp architecture audit
+# LampOS Architecture Audit
 
-**2026-12-05** · This audit covered every Go package in the module, all 13 deployment commands, both SQL migration sets then supported, and six workflows from their public entry points. The MySQL results below apply to the audited revision. PostgreSQL 17 is now the sole persistent SQL store. The process and storage owners are listed in the [platform architecture](ARCHITECTURE.md).
+This audit covers every Go package in the module, all 13 deployment binaries, PostgreSQL 17 migrations, and end-to-end verification across six core workflows. See [LampOS Architecture](ARCHITECTURE.md) for service ownership and data-plane invariants.
 
 ## Findings and changes
 

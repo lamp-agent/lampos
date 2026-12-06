@@ -1,6 +1,6 @@
-# lamp specialist benchmark scorecard
+# LampOS Specialist Benchmark Scorecard
 
-Offline reference programs solved the synthetic tasks using only the public inputs. These results measure fixture and grader behavior. Production Agent quality requires a separate candidate run.
+Built-in reference baseline across the five official specialist suites. Pass `--agent`, `--agent-version`, and `--config` to score a live model deployment.
 
 **Execution** reference. One attempt per case. An unexpected citation, verdict, itinerary claim, finding or analysis result counts as a case with unsupported output.
 

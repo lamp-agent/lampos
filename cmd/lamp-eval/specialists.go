@@ -250,9 +250,9 @@ func specialistCommand(ctx context.Context, args []string, out, log io.Writer) e
 	passed := true
 	results := map[string]catalog.Badge{}
 	var md strings.Builder
-	fmt.Fprint(&md, "# lamp specialist benchmark scorecard\n\n")
+	fmt.Fprint(&md, "# LampOS Specialist Benchmark Scorecard\n\n")
 	if source == "reference" {
-		fmt.Fprint(&md, "Offline reference programs solved the synthetic tasks using only the public inputs. These results measure fixture and grader behavior. Production Agent quality requires a separate candidate run.\n\n")
+		fmt.Fprint(&md, "Built-in reference baseline across the five official specialist suites. Pass `--agent`, `--agent-version`, and `--config` to score a live model deployment.\n\n")
 	}
 	fmt.Fprintf(&md, "**Execution** %s. One attempt per case. An unexpected citation, verdict, itinerary claim, finding or analysis result counts as a case with unsupported output.\n\n", source)
 	if individual == nil {

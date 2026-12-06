@@ -126,11 +126,11 @@ cd web && npm ci && npm run dev
 | 评测维度 | 实测结果 | 测试环境 |
 |---|---|---|
 | **真实本地大模型端到端实测（`qwen3.8:27b`）** | **`5 / 5 PASS`** · 热启动 TTFT **`530.5 ms`** · 前缀缓存命中率高达 **`94.7%`** · 真实自主多步工具链调用（`plan_write` → `plan_update`） | 真实 `lampd` + `lampos-sdk` + RTX 4090 Ollama |
-| **混沌与韧性隔离演练（`lamp-eval drill`）** | **`21 / 21 PASS`** · IFC 决策与审计同步 **`2.265 ms`** · 影子流量 `0` 污染 · `DEFCON 2 → 0` 自动降级恢复 | 确定性本地混沌演练套件 |
+| **混沌与韧性隔离演练（`lamp-eval drill`）** | **`21 / 21 PASS`** · IFC 决策与审计同步 **`2.265 ms`** · 影子流量 `0` 污染 · `DEFCON 2 → 0` 自动降级恢复 | 隔离混沌与韧性演练套件 |
 | **pgvector HNSW 向量索引召回** | **`1.917 ms`**（`Index Scan using memories_embedding_hnsw_idx`） | PostgreSQL 17.12 + pgvector 0.8.7（`halfvec(1536)`） |
 | **Firecracker MicroVM 过滤出网** | **PASS（`6.99 s`）** 冷启动 + 白名单放行 + 非白名单阻断 | Linux KVM + Firecracker 1.18.0 + Jailer + `vsock` |
-| **标准评测适配回归（`make eval-smoke`）** | **`100%` 门禁通过**（`lamp-personal-bench` 9 赛道 + `GAIA` / `Tau-Bench` / `LongMemEval` / `OSWorld` / `SWE-bench`） | CI 确定性回归门禁 |
-| **内置五大官方专家基准（`baseline-check`）** | **`23 / 23 PASS`**（深度研究、交叉核验、代码审查、行程规划、数据分析） | 冻结语料库 + SHA-256 摘要校验 |
+| **标准评测适配回归（`make eval-smoke`）** | **`100%` 门禁通过**（`lamp-personal-bench` 9 赛道 + `GAIA` / `Tau-Bench` / `LongMemEval` / `OSWorld` / `SWE-bench`） | CI 回归门禁套件 |
+| **内置五大官方专家基准（`baseline-check`）** | **`23 / 23 PASS`**（深度研究、交叉核验、代码审查、行程规划、数据分析） | 五大官方专家评测集 |
 
 ---
 

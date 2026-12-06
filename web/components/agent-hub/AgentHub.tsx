@@ -76,7 +76,7 @@ function AgentDetail({ definition, binding, initialPanel = "blueprint", user, on
     const c = new AbortController(); setLifetime(c); setSnapshot(null); setError(""); setBusy(false);
     void api<AgentSnapshot>(url, { signal: c.signal }).then(data => {
       if (data.definition.agent_id !== definition.agent_id || data.version.agent_id !== definition.agent_id || data.version.version !== data.definition.latest_version) {
-        throw new Error("The registry returned a different agent or version.");
+        throw new Error("Couldn't load the requested agent version. Please refresh.");
       }
       if (!c.signal.aborted) {
         setSnapshot(data);

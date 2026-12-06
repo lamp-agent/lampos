@@ -1,6 +1,6 @@
-# lamp platform architecture
+# LampOS Architecture
 
-lamp (Lifelong Autonomous Multimodal Personal-agent) runs companion and specialist Agents on behalf of an authenticated person or business participant. A conversation belongs to an Agent. Its history and effective session blueprint determine the next turn under current Agent authority. A tool result, generated asset or browser UI event can carry a reference to that history, but each has its own identity and access checks.
+LampOS is a multi-tenant Personal Agent Operating System that runs personal companions (default: **Lumi**) and specialist agents for individuals and teams. Each conversation belongs to an agent whose canonical history and published blueprint govern every turn under active tenant authority. Tool outputs, generated artifacts, and UI projections carry their own identities and access checks.
 
 ## Service map
 
@@ -15,8 +15,8 @@ lamp (Lifelong Autonomous Multimodal Personal-agent) runs companion and speciali
 | `lamp-edge` | Serves a paired directory through an outbound gateway tunnel. Mounts default to read-only. Local flags enable checkpointed edits, individually approved commands and private previews on exact loopback ports. The device owner controls restore. | Local owner, gateway WebSocket and multiplexed streams |
 | `lamp-realtime` | Owns live audio/video connections, vision frame selection, barge-in and synchronized final turns. Uses the same Agent policy and delegates background work to Runtime. | Call clients, model providers, Runtime and session storage |
 | `lamp-evolved` | Owns offline campaigns, bounded synthesis, candidate evaluation and transactional canary decisions. Verifies the Gateway workload and Agent creator. | PostgreSQL, skill CAS, providers, isolated evaluation environments and Gateway |
-| `lamp-eval` | Executes benchmark suites and grading, stores trial receipts and compares variants. Harvesting uses authorized sessions and redacts identifiers. | Benchmark adapters, providers, evaluation storage, production API or explicit test fixture |
-| `lampd` | Development composition of gateway, runtime, realtime and BFF. The loopback profile uses explicit model and Hands fixtures. | Local workbench and configured dependencies |
+| `lamp-eval` | Executes benchmark suites and grading, stores trial receipts and compares variants. Harvesting uses authorized sessions and redacts identifiers. | Benchmark adapters, providers, evaluation storage, production API or local test harness |
+| `lampd` | Single-binary composition of gateway, runtime, realtime and BFF for local development and single-node deployments, with an optional offline loopback mode. | Local workbench and configured dependencies |
 | `lamp-guest-relay`, `lamp-mcp-worker` | Two restricted deployment helpers. The former relays guest egress and the latter bridges deployment-declared stdio MCP programs. | Guest network and MCP transport, respectively |
 
 The server composition code lives in `gateway/`. Standalone entry points select fixed roles. The public gateway returns from service construction before model clients and the harness are created. Model HTTP and WebSocket protocols live in `providers/`. Hardware, model weights and inference remain at the configured service. [Role entry points](../gateway/run.go) · [Service composition](../gateway/service.go) · [Dependency fitness test](../internal/archtest/architecture_test.go)
@@ -37,7 +37,7 @@ At stream admission the gateway bounds the connection by the remaining verified 
 
 | State | Authority and recovery |
 | --- | --- |
-| Users, sessions, events and revisions | PostgreSQL 17 is authoritative. Bootstrap creates the user, Dot, installed default Agent and primary together. Each installed companion has one primary per owner. Published Agent revisions are execution preconditions. A subsequent turn resolves the current active revision or an eligible experiment assignment. Manual publishing supersedes experimental pins. |
+| Users, sessions, events and revisions | PostgreSQL 17 is authoritative. Bootstrap creates the user, default Lumi companion, and primary session atomically. Each installed companion has one primary per owner. Published Agent revisions are execution preconditions. A subsequent turn resolves the current active revision or an eligible experiment assignment. Manual publishing supersedes experimental pins. |
 | Session windows | Valkey 8 stores expiring owner- and session-scoped projections. Fills coalesce per owner, session and lineage. The SQL snapshot loads the latest eligible summary and events after its coverage boundary. A stale fill cannot replace a newer head. The default window is 10 conversational turns for a companion and 50 for a specialist. |
 | Branches, rewind and memory | A fork records visible event intervals. New commits allocate above the physical high-water mark. Rewind can select conversation, workspace or both. Restoring files first saves a safety checkpoint and preserves Git metadata and ignored paths. Memory extraction uses authorized local evidence with coverage and supersession lineage. |
 | Agent runs | PostgreSQL stores the checkpoint, lease epoch, expiry, tool journal, steering, queue and barriers. Workers recheck the current grant and lease before side effects. Only an expired running lease increments the crash-takeover counter. The fourth consecutive takeover with the default maximum of three quarantines the run. |
@@ -104,7 +104,7 @@ For the selected deployment configuration, run `go run ./cmd/lampd doctor --conf
 
 Runtime seeds the versioned definitions and deterministic skill bundles from [the catalog](../harness/catalog). Agent Studio reads the authorized `/bff/v1/specialists` projection and publishes selections as `handoff_agent_ids` on the parent. Only a delegated child may use a `PUBLIC_PLATFORM` specialist. Admission resolves a bare ID or `@stable` to the active release, or checks the requested `@vN`. The child records the observed revision. The parent must retain an explicit grant and the descendant remains subject to deployment, actor, tool, computer and budget limits. Normal specialists still require an owner installation.
 
-The versioned delegation contract governs the child's input and the summary it returns to its parent. Oversized detail stays in owner-scoped artifacts. The [specialist benchmark](../benchmarks/specialists) scores fixed local cases and can independently measure candidate output. Reference badges describe the offline reference run at the stated revision. An explicit platform administrator trigger sends the selected official specialist to lamp-evolved with its own slice and independent Arena checks. The tenant's use of a specialist grants no authority over its releases. [ADR 0028](adr/0028-builtin-gold-specialists-and-benchmark-flywheel.md)
+The versioned delegation contract governs the child's input and the summary it returns to its parent. Oversized detail stays in owner-scoped artifacts. The [specialist benchmark](../benchmarks/specialists) scores built-in specialist suites and evaluates live candidate deployments. Scorecards label reference baselines and live candidate runs separately per revision. An authorized platform administrator can trigger targeted specialist evolution in `lamp-evolved` against the specialist's benchmark slice and Arena gates. [ADR 0028](adr/0028-builtin-gold-specialists-and-benchmark-flywheel.md)
 
 ## External Agent connections
 
@@ -151,6 +151,6 @@ With a disposable PostgreSQL database initialized through the current migration,
 
 ## Build and verification
 
-Run `go mod tidy`, `make build-all`, `make lint`, `make test`, `make cross-build` and `make eval-smoke` from the module root. The Go toolchain and GNU Make are required. The race detector needs a supported C compiler. The command build covers every package under `cmd/`. Cross-build checks Linux and Darwin on amd64 and arm64 and Windows on amd64. Native operating-system behavior needs its respective runtime or integration test.
+Run `go mod tidy`, `make build-all`, `make lint`, `make test`, `make cross-build` and `make eval-smoke` from the module root (requires Go 1.24+, GNU Make, and a C compiler for `-race`). `make cross-build` compiles all 13 commands across Linux, macOS (amd64/arm64), and Windows (amd64).
 
 On Linux, `make golden-paths` runs the six workflows covering business streaming, recovery, collaborative editing and rewind, specialist delegation, security isolation, and scheduler/edge/voice continuity. The business case starts four independent processes and checks that one browser trace reaches both signed notifications. The recovery case kills a runtime holding a lease. The suite also exercises production Go routers on loopback with real SQL, Valkey, private S3 storage and deterministic external peers. The audit identifies the process boundaries and assertions for each workflow. [Golden paths](../internal/e2e/golden_paths_test.go) · [Audit report](ARCHITECTURE_AUDIT_REPORT.md) · [Verified package graph](ARCHITECTURE_PACKAGE_GRAPH.md) · [Continuous integration](../.github/workflows/ci.yml)

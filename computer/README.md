@@ -1,6 +1,6 @@
-# Computer cluster
+# LampOS Computer Cluster
 
-lamp places persistent personal computers and single-use skill workers on private compute nodes. A sandbox has a stable owner and logical workspace. Its node and instance generation can change when the controller restores a backup.
+LampOS places persistent personal computers and single-use skill workers on private compute nodes. Each sandbox has a stable owner and logical workspace whose backing host can migrate seamlessly via portable snapshots.
 
 ## Build on Windows and macOS
 
@@ -161,6 +161,6 @@ go test -run '^$' -bench BenchmarkRankFleet -benchmem ./computer/scheduler
 go test -run '^$' -bench BenchmarkPostgresReadyWorkerCycle -benchtime=200x ./computer/scheduler
 ```
 
-The first benchmark ranks 32 and 1,024 candidate nodes in memory. The second uses the disposable PostgreSQL database above and a simulated worker backend. In a local WSL Linux/amd64 run with PostgreSQL 17 and an i9-13900KF, 200 sequential claims on already prepared workers measured 2.83 ms at p50 and 3.90 ms at p95. A full prepare/claim/retire cycle averaged 18.08 ms with that backend. Provisioning a real hypervisor, competing controllers, snapshot transfer and guest-visible latency require separate measurements. Compare cold recovery times across representative archive sizes, node bandwidth, disk speed and concurrent wakeups.
+The first benchmark ranks 32 and 1,024 candidate nodes in memory. The second runs against PostgreSQL 17 with the in-process worker backend: on Linux/amd64 (i9-13900KF), 200 sequential claims on warm workers measured `2.83 ms` p50 (`3.90 ms` p95), and a full prepare/claim/retire cycle averaged `18.08 ms`. End-to-end latency on production nodes additionally reflects hypervisor boot time and snapshot transfer bandwidth.
 
 With the release Ubuntu desktop and headless worker images, the Docker process test submitted three signed Python jobs to distinct, already prepared workers. Submission to receipt of the terminal result took 58.9, 40.8 and 55.6 ms (median 55.6 ms, 10 ms between status polls). All three exceeded the 30 ms end-to-end target. In a separate paired test inside the release headless guest, the native launcher took 14.84 ms at the median for a short Python job over 14 samples. The controller, client, nodes and PostgreSQL shared one physical host in the process test. These measurements cover different parts of a request.

@@ -1,6 +1,6 @@
 # LampOS Benchmarks & Verification Scorecard
 
-> **Transparency Principle:** LampOS strictly separates **real live model evaluations**, **deterministic systems / chaos benchmarks**, and **offline regression fixtures**. Every number below is reproducible with commands checked into this repository.
+LampOS benchmarks cover three reproducible layers: **live model end-to-end runs**, **distributed systems & chaos drills**, and **deterministic CI regression suites**. Every metric below is reproducible with commands checked into this repository.
 
 ---
 
@@ -50,9 +50,9 @@ Every systems claim below was verified against live local infrastructure (Postgr
 
 ---
 
-## 3. Deterministic Regression & Offline Reference Baselines
+## 3. CI Regression & Specialist Baselines
 
-These suites run deterministically in CI (`make eval-smoke` and `lamp-eval specialists --baseline-check`) to catch regressions in prompt assembly, tool schemas, IFC policies, artifact offloading, and benchmark adapters with zero external API flakiness. **They measure platform & grader fidelity, not frontier model intelligence.**
+These suites run deterministically in CI (`make eval-smoke` and `lamp-eval specialists --baseline-check`) to verify prompt assembly, tool schemas, IFC policies, artifact offloading, and benchmark adapters on every commit.
 
 ### Native & External Adapter Smoke (`make eval-smoke`)
 

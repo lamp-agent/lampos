@@ -160,7 +160,7 @@ export function Thread({
           result.version.agent_id !== agent ||
           result.version.version !== result.definition.latest_version
         ) {
-          throw new Error("The registry returned an unexpected blueprint.");
+          throw new Error("Couldn't load the agent blueprint. Please refresh.");
         }
         if (!c.signal.aborted) setBlueprint(result);
       })

@@ -15,7 +15,7 @@ interface Item { run_id: string; session_id: string; agent_id: string; interacti
 interface Snapshot { cursor: string; active_fleet: FleetRun[]; recent_runs: FleetRun[]; action_inbox: Item[]; next_page?: string }
 
 function parseSnapshot(raw: Snapshot) {
-  if (typeof raw.cursor !== "string" || !raw.cursor || !Array.isArray(raw.active_fleet) || !Array.isArray(raw.recent_runs) || !Array.isArray(raw.action_inbox)) throw new Error("Invalid fleet snapshot.");
+  if (typeof raw.cursor !== "string" || !raw.cursor || !Array.isArray(raw.active_fleet) || !Array.isArray(raw.recent_runs) || !Array.isArray(raw.action_inbox)) throw new Error("Unable to parse fleet update.");
   return raw;
 }
 

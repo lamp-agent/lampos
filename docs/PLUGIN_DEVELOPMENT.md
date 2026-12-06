@@ -1,4 +1,4 @@
-# Develop a lamp plugin
+# Develop a LampOS Plugin
 
 Choose a compiled adapter when you control the service binary and need a Go interface. Choose a runtime package for remote business tools, card lookups or event projections that should change on the next request. An operator approves service destinations before installation. A package author can then change bindings without restarting any daemon.
 
@@ -16,7 +16,7 @@ The host retains lease epochs, Ed25519 delegation, quotas, IFC, prefix canonical
 
 This example counts the tool calls proposed by a model step. It logs only the count and takes a validated threshold. The same registration callback can come from a separate imported Go module.
 
-From a lamp checkout with Go 1.24 or later, create a separate distribution module. These commands use a POSIX shell.
+From a LampOS checkout with Go 1.24 or later, create a separate distribution module:
 
 ```sh
 lamp_root=$(pwd)
