@@ -41,7 +41,7 @@ export interface AgentSnapshot {
 
 export function agentName(id: string) {
   if (id.startsWith("sys.")) return id;
-  return id === defaultAgent ? "Personal Dot" : id.split("-").map(word => word[0]?.toUpperCase() + word.slice(1)).join(" ");
+  return id === defaultAgent ? "Lumi" : id.split("-").map(word => word[0]?.toUpperCase() + word.slice(1)).join(" ");
 }
 
 export function agentPath(id: string) { return "/agents/" + encodeURIComponent(id); }

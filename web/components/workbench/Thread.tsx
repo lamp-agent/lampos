@@ -147,7 +147,7 @@ export function Thread({
   const [blueprint, setBlueprint] = useState<AgentSnapshot | null>(null);
   const agent = session.agent_id;
   const dot = agent === defaultAgent;
-  const assistant = dot ? "Dot" : agentName(agent);
+  const assistant = dot ? "Lumi" : agentName(agent);
   const owner = useRef<AbortController | null>(null);
   useEffect(() => {
     const c = new AbortController();
@@ -344,7 +344,7 @@ export function Thread({
               <h2>{primary ? "What shall we build today?" : "Start this task"}</h2>
               <p>
                 {primary && dot
-                  ? "Chat with Dot, jump into a live full-duplex voice or video call, or dispatch isolated specialists."
+                  ? "Chat with Lumi, jump into a live full-duplex voice or video call, or dispatch isolated specialists."
                   : "Send the first instruction to launch this durable workspace."}
               </p>
               {primary && dot && (

@@ -209,7 +209,7 @@ export function VoiceStudio({
       saved: sync !== "off",
       error: "",
       captions: [
-        { key: "d1", role: "user", text: mode === "screen" ? "Can you inspect the latency graph I'm sharing?" : "Hey Dot, give me a quick status check on our cluster." },
+        { key: "d1", role: "user", text: mode === "screen" ? "Can you inspect the latency graph I'm sharing?" : "Hey Lumi, give me a quick status check on our cluster." },
       ],
     });
     dialog.current?.showModal();
@@ -285,7 +285,7 @@ export function VoiceStudio({
           </div>
           <div className="voice-hero-copy">
             <span className="mini-label">Real-Time Multimodal Companion</span>
-            <h2>Talk to Dot like a colleague in the room.</h2>
+            <h2>Talk to Lumi like a colleague in the room.</h2>
             <p>
               Full-duplex voice, live camera vision, and screen co-piloting powered by LiveKit WebRTC SFU with automatic
               WebSocket fallback, natural interruption, and optional chat timeline sync.
@@ -346,7 +346,7 @@ export function VoiceStudio({
             {history.map((event) => (
               <article key={event.id} className="voice-history-item">
                 <div className="voice-history-meta">
-                  <strong>{event.role === "user" ? "You" : "Dot"}</strong>
+                  <strong>{event.role === "user" ? "You" : "Lumi"}</strong>
                   <span className="turn-source">
                     <Icon name={event.modality === "VIDEO_CALL" ? "video" : "phone"} size={12} />
                     {event.modality === "VIDEO_CALL" ? "Video call" : "Voice call"}

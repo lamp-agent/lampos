@@ -23,7 +23,7 @@
 
 **LampOS** 是一个面向生产环境、支持服务端分布式水平扩展、具备安全沙箱、实时音视频通话与有界自进化能力的企业级 **Personal Agent 操作系统**（Go + Next.js）。
 
-市面上多数开源 Agent 框架仍停留在单机脚本或单进程事件循环阶段。**LampOS** 为每位用户提供持久化、多租户隔离的专属智能体（`Dot`）与专家蜂群（Swarm），底层由 **PostgreSQL 17 持久化租约状态机**、**Firecracker / gVisor 硬件级隔离沙箱**、**LiveKit WebRTC 全双工音视频通话**、**四层双时态知识图谱记忆** 与 **带统计学护栏的 RSI 2.0 自进化引擎** 驱动。
+市面上多数开源 Agent 框架仍停留在单机脚本或单进程事件循环阶段。**LampOS** 为每位用户提供持久化、多租户隔离的专属智能体（**Lumi**）与专家蜂群（Swarm），底层由 **PostgreSQL 17 持久化租约状态机**、**Firecracker / gVisor 硬件级隔离沙箱**、**LiveKit WebRTC 全双工音视频通话**、**四层双时态知识图谱记忆** 与 **带统计学护栏的 RSI 2.0 自进化引擎** 驱动。
 
 你可以从笔记本上的**单个二进制（`lampd`）** 60 秒起步，无需改写一行 Agent 代码即可无缝拆分为 **7 个无状态 Kubernetes 微服务** 水平扩展至数千租户。
 
@@ -35,12 +35,12 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Personal Dot 主工作台" /><br/><sub><strong>Personal Dot 主工作台</strong> · 极简编辑风聊天舞台、快捷任务启动卡与 ⌘K 命令面板</sub></td>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Lumi 主工作台" /><br/><sub><strong>Lumi 主工作台</strong> · 极简编辑风聊天舞台、快捷任务启动卡与 ⌘K 命令面板</sub></td>
     <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS 音视频通话工作室" /><br/><sub><strong>Voice &amp; Video 通话工作室</strong> · 专属 LiveKit 全双工语音/视频/屏幕协作入口与免硬件演示预览</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS 空间语音通话" /><br/><sub><strong>全双工空间语音通话</strong> · 60fps 48 频段声波光球、悬浮实时字幕与随时打断（Barge-In）</sub></td>
-    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS 视频通话与屏幕协作" /><br/><sub><strong>视频通话与屏幕 Co-Pilot</strong> · 16:9 实时屏幕/摄像头画布、Dot 画中画声波与毛玻璃控制栏</sub></td>
+    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS 视频通话与屏幕协作" /><br/><sub><strong>视频通话与屏幕 Co-Pilot</strong> · 16:9 实时屏幕/摄像头画布、Lumi 画中画声波与毛玻璃控制栏</sub></td>
   </tr>
 </table>
 

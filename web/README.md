@@ -18,7 +18,7 @@ Open **Evolution Lab** for an Agent you created. Enable **Skills** in the evolut
 
 Open **Evaluations** in the workspace dock or visit `/eval` to inspect saved benchmark runs. Pick a suite or load older runs in the history panel. The leaderboard ranks variants with full grading coverage across the loaded runs that share a suite, dataset fingerprint and trial count. A run comparison shows changes only when both variants scored the same cases. Token averages and latency deltas also require measurements from the same trials. Partial measurements show how many trials contributed. Open **Failure evidence** for the trial error, grader evidence, output and recorded trace.
 
-The Next.js workbench opens a personal Dot session, sends messages and image attachments, and reconnects to each session's event stream. The task dock opens delegated or manually created sessions and shows their current run. The computer drawer can wake or pause the personal sandbox and opens an authenticated noVNC takeover lease. The primary session offers one-click voice and video calls.
+The Next.js workbench opens a personal Lumi session, sends messages and image attachments, and reconnects to each session's event stream. The task dock opens delegated or manually created sessions and shows their current run. The computer drawer can wake or pause the personal sandbox and opens an authenticated noVNC takeover lease. The primary session offers one-click voice and video calls.
 
 From this directory, use Node 22 or later.
 

@@ -206,7 +206,7 @@ export function Composer({
             agent !== defaultAgent
               ? "Message " + agentName(agent) + "…"
               : primary
-                ? "Ask Dot anything, attach screenshots, or start a live task…"
+                ? "Ask Lumi anything, attach screenshots, or start a live task…"
                 : "Give this task an instruction…"
           }
           disabled={busy}

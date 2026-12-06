@@ -289,9 +289,9 @@ export function DotStage() {
     if (!me) return [];
     const base: PaletteAction[] = [
       {
-        id: "dot",
-        label: "Personal Dot · Chat",
-        hint: "Return to your primary conversation with Dot",
+        id: "lumi",
+        label: "Lumi · Chat",
+        hint: "Return to your primary conversation with Lumi",
         section: "Companion",
         icon: "dot",
         run: () => void openKnown(me.primary_session),

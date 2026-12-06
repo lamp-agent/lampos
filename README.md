@@ -23,7 +23,7 @@
 
 **LampOS** is an enterprise-grade, horizontally scalable, self-evolving **Personal Agent Operating System** written in Go and Next.js.
 
-Most open-source agent frameworks run as fragile local scripts or single-process event loops. **LampOS** gives every user a persistent, multi-tenant AI companion (`Dot`) and specialist swarm backed by **PostgreSQL 17 durable execution leases**, **Firecracker/gVisor hardware-isolated sandboxes**, **LiveKit WebRTC full-duplex voice & video calls**, **4-layer bi-temporal Knowledge Graph memory**, and a **statistically gated Bounded Recursive Self-Improvement (RSI 2.0)** loop.
+Most open-source agent frameworks run as fragile local scripts or single-process event loops. **LampOS** gives every user a persistent, multi-tenant AI companion (**Lumi**) and specialist swarm backed by **PostgreSQL 17 durable execution leases**, **Firecracker/gVisor hardware-isolated sandboxes**, **LiveKit WebRTC full-duplex voice & video calls**, **4-layer bi-temporal Knowledge Graph memory**, and a **statistically gated Bounded Recursive Self-Improvement (RSI 2.0)** loop.
 
 Scale from a **single binary (`lampd`)** on your laptop to **7 stateless Kubernetes microservices** serving thousands of concurrent tenants without rewriting a single agent.
 
@@ -35,12 +35,12 @@ Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Ca
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Personal Dot Workbench" /><br/><sub><strong>Personal Dot Workbench</strong> · Editorial chat, starter workflows, ⌘K palette &amp; live task dock</sub></td>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Lumi Workbench" /><br/><sub><strong>Lumi Personal Workbench</strong> · Editorial chat, starter workflows, ⌘K palette &amp; live task dock</sub></td>
     <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS Voice & Video Studio" /><br/><sub><strong>Voice &amp; Video Studio</strong> · Dedicated LiveKit WebRTC multimodal hub with instant UI preview</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS Spatial Voice Call" /><br/><sub><strong>Spatial Full-Duplex Voice Call</strong> · 48-bar acoustic orb, live captions &amp; barge-in interrupt</sub></td>
-    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS Screen Co-Pilot & Video Call" /><br/><sub><strong>Video Call &amp; Screen Co-Pilot</strong> · 16:9 shared screen, Dot PiP orb &amp; floating control dock</sub></td>
+    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS Screen Co-Pilot & Video Call" /><br/><sub><strong>Video Call &amp; Screen Co-Pilot</strong> · 16:9 shared screen, Lumi PiP orb &amp; floating control dock</sub></td>
   </tr>
 </table>
 

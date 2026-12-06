@@ -72,7 +72,7 @@ export function CallStageContent({
               {demoBadge || "LiveKit WebRTC · Full-Duplex"}
             </span>
           </div>
-          <h2 id="call-title">Personal Dot</h2>
+          <h2 id="call-title">Lumi</h2>
         </div>
         <div className="call-top-right">
           {live && (
@@ -99,7 +99,7 @@ export function CallStageContent({
             <Preview stream={view.stream} mirror={view.source === "camera"} />
             <div className={"call-pip-dot" + (speaking ? " speaking" : "")} aria-hidden="true">
               <AudioOrb stage={view.stage} muted={view.muted} size={64} />
-              <span>Dot</span>
+              <span>Lumi</span>
             </div>
           </>
         ) : (
@@ -117,7 +117,7 @@ export function CallStageContent({
           <div className="call-subtitles" aria-label="Live captions" role="log" aria-live="off">
             {view.captions.slice(-3).map((line) => (
               <p key={line.key} className={line.role === "assistant" ? "dot-caption" : "user-caption"}>
-                <strong>{line.role === "user" ? "You" : "Dot"}</strong>
+                <strong>{line.role === "user" ? "You" : "Lumi"}</strong>
                 <span>{line.text}</span>
               </p>
             ))}

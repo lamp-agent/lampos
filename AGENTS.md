@@ -1,6 +1,6 @@
 # LampOS Engineering Rules
 
-LampOS is a multi-tenant, horizontally scalable Personal Agent Operating System. Write the product name as `LampOS` in user-visible titles and wordmarks. Preserve exact protocol and environment identifiers such as `LAMP_LISTEN`, `X-Lamp-App-Key`, and `lampd`. Dot is the default companion's name. Use [the platform architecture](docs/ARCHITECTURE.md) for process ownership, storage, authorization and the cross-cutting invariants. Validate every change at the public entry point used by its caller.
+LampOS is a multi-tenant, horizontally scalable Personal Agent Operating System. Write the product name as `LampOS` in user-visible titles and wordmarks. Preserve exact protocol and environment identifiers such as `LAMP_LISTEN`, `X-Lamp-App-Key`, and `lampd`. Lumi is the default companion's display name (backing agent ID `dot-default` is preserved for storage compatibility). Use [the platform architecture](docs/ARCHITECTURE.md) for process ownership, storage, authorization and the cross-cutting invariants. Validate every change at the public entry point used by its caller.
 
 ## Dependencies
 

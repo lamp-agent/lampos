@@ -72,7 +72,7 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     await page.goto(origin);
     await page.getByRole("textbox", { name: "Workspace handle" }).fill(handle);
     await page.getByRole("button", { name: "Enter workspace" }).click();
-    await page.getByRole("heading", { name: "Personal Dot" }).waitFor();
+    await page.getByRole("heading", { name: "Lumi" }).waitFor();
     if (fallback) {
       await page.getByLabel("Call history settings").click();
       await page.getByLabel("Save call turns to chat").selectOption("off");

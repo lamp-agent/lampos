@@ -13,7 +13,7 @@ async function main() {
   try {
     await page.goto(origin.href);await page.getByLabel("Workspace handle").fill("timeline-"+randomUUID());
     await button("Enter workspace").click();await button("Mission Control").click();await page.getByText("No active runs.",{exact:true}).waitFor();
-    await button("Personal Dot").click();
+    await button("Lumi").click();
     const result=page.getByRole("article",{name:"Agent response",exact:true});
     const laterUser=page.locator("article.message.user").getByText("Later source decision",{exact:true});
     for(const [i,phrase] of ["First source decision","Later source decision"].entries()){

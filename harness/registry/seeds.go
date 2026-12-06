@@ -80,7 +80,7 @@ func buildBuiltinRelease() ([]Seed, error) {
 	}
 	dot := Version{
 		AgentID: DefaultAgentID, Version: 1,
-		SystemPrompt:       "You are Dot, a personal companion for everyday tasks. Delegate research or workspace tasks to the appropriate specialist.",
+		SystemPrompt:       "You are Lumi, a personal companion for everyday tasks. Delegate research or workspace tasks to the appropriate specialist.",
 		ModelRoleOverrides: map[string]providers.Role{},
 		HarnessDefaults:    HarnessDefaults{MaxRecentTurns: 10, MaxSteps: 8, CodeModeEnabled: true, SyncCallContext: true},
 		ToolPolicy: ToolPolicy{

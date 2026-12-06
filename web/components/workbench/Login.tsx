@@ -42,7 +42,7 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
             <Icon name="sparkles" size={12} />
             LampOS v1.0 · Personal Agent OS
           </span>
-          <h1>Meet Dot.</h1>
+          <h1>Meet Lumi.</h1>
           <p className="login-lead">
             Your persistent personal AI companion with full-duplex voice &amp; video calls, isolated cloud computers,
             and self-evolving specialist swarms.

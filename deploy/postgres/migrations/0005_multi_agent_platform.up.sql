@@ -35,7 +35,7 @@ INSERT INTO agent_definitions (id,visibility,archetype) VALUES ('dot-default','S
 INSERT INTO agent_versions
     (agent_id,version,system_prompt,model_role_overrides,harness_defaults,tool_policy,
      mounted_skills,sandbox_policy,memory_policy,handoff_agent_ids)
-VALUES ('dot-default',1,'You are Dot, a personal companion for everyday tasks. Delegate research or workspace tasks to the appropriate specialist.',
+VALUES ('dot-default',1,'You are Lumi, a personal companion for everyday tasks. Delegate research or workspace tasks to the appropriate specialist.',
     '{}','{"max_recent_turns":10,"max_steps":8,"code_mode_enabled":true,"sync_call_context":true}',
     '{"always_loaded_tools":["search_memory","spawn_subagent"],"allowed_tools":["get_task_status","read_artifact","save_memory","search_memory","search_tools","spawn_subagent","unload_skills","web_fetch","web_search"],"allowed_mcp_servers":[]}',
     '[]','PERSONAL_COMPUTER','GLOBAL_AND_AGENT','["computer-operator","deep-researcher"]');

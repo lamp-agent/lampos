@@ -127,7 +127,7 @@ export function SessionDock({
           onClick={() => onSelect(me.primary_session)}
         >
           <Icon name="dot" size={16} />
-          <span>Personal Dot</span>
+          <span>Lumi</span>
         </button>
         <button className={"nav-item" + (voice ? " selected" : "")} onClick={onVoice}>
           <Icon name="headphones" size={16} />

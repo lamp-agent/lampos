@@ -17,7 +17,7 @@ async function main() {
     await page.goto(origin.href);
     await page.getByLabel("Workspace handle").fill("studio-" + randomUUID());
     await button("Enter workspace").click();
-    await page.getByRole("heading", { name: "Personal Dot", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Lumi", exact: true }).waitFor();
     // The loopback model echoes the prompt through the real gateway, lexer and app journal.
     const sample = 'Report\n\n<lamp-file id="missing" format="pdf" title="Unavailable report"/>\n\nNext paragraph\n\n```text\n<lamp-card type="entity-detail" ref="literal"/>\n```';
     await page.getByLabel("Message", { exact: true }).fill(sample);
@@ -62,7 +62,7 @@ async function main() {
     assert.equal(reply.request().postDataJSON().text, "Summarize the test notebook.");
     const dock = page.getByRole("complementary", { name: "Session dock" });
     await dock.locator(".nav-row .agent-identity", { hasText: "Deep Researcher · v1" }).first().waitFor();
-    await button("Personal Dot").click();
+    await button("Lumi").click();
     await button("Voice call").waitFor();
     assert.equal(await page.getByText("Summarize the test notebook.", { exact: true }).count(), 0);
     await hub();

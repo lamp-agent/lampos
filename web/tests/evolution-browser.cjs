@@ -85,7 +85,7 @@ async function main() {
     await page.getByLabel("Workspace handle").fill("lab-"+randomUUID());
     await button("Enter workspace").click();
     await button("Agent Hub").click();
-    await page.getByText("Personal Dot",{exact:true}).first().waitFor();
+    await page.getByText("Lumi",{exact:true}).first().waitFor();
     assert.equal(await button("Evolution Lab").count(),0);
     await button("Create an agent").click();
     await page.getByLabel("Agent ID",{exact:true}).fill(agent);

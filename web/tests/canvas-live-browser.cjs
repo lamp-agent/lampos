@@ -166,7 +166,7 @@ async function main() {
     });
     await page.reload();
     const message = page.getByLabel("Message", { exact: true });
-    await page.getByRole("heading", { name: "Personal Dot", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Lumi", exact: true }).waitFor();
     await message.fill("Personal draft");
     // Hold authorization for the selected task. The previous room must not
     // accept input during this interval and must retain its draft on failure.
@@ -183,7 +183,7 @@ async function main() {
       await page.getByRole("status").filter({hasText: "Opening Studio workspace"}).waitFor();
       assert.equal(await message.isVisible(), false, "old session composer remained interactive during navigation");
     } finally { release(); }
-    await page.getByRole("heading", {name: "Personal Dot", exact: true}).waitFor();
+    await page.getByRole("heading", {name: "Lumi", exact: true}).waitFor();
     assert.equal(await message.inputValue(), "Personal draft");
     await task.click();
     await page.getByRole("heading", {name: "Studio workspace", exact: true}).waitFor();

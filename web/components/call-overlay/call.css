@@ -247,7 +247,7 @@ dialog.call-overlay::backdrop {
   font-size: 13px;
   line-height: 1.45;
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr);
   gap: 8px;
   overflow-wrap: anywhere;
   color: #eaf5ee;

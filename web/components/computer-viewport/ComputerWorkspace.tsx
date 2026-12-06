@@ -274,7 +274,7 @@ export function ComputerWorkspace({
       {manageEdge && (
         <EdgeDevices
           session={sessionId}
-          title="Personal Dot"
+          title="Lumi"
           allowAttach={true}
           onClose={() => setManageEdge(false)}
         />
