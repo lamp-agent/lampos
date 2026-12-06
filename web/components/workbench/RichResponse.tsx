@@ -182,7 +182,8 @@ function Card({ block, session,onCanvas }: { block: Slot; session: string;onCanv
 
 export function RichResponse({ turn, session, agent,onCanvas }: { turn: AssistantTurn; session: string; agent: string;onCanvas:(link:CanvasLink)=>void }) {
   if (!turn.steps.some(s => s.blocks.length) && !turn.expiredSteers?.length && !turn.plan && !turn.swarms?.length && !turn.previews?.length && !turn.checkpoints?.length) return null;
-  return <article className="message assistant" aria-label={turn.finished ? "Agent response" : "Streaming response"}><strong>{agent}</strong>
+  return <article className="message assistant" aria-label={turn.finished ? "Agent response" : "Streaming response"}>
+    <div className="message-header"><span className="assistant-badge" aria-hidden="true"><Icon name="dot" size={12}/></span><strong>{agent}</strong></div>
     {turn.checkpoints?.map(c=><small className="receipt" key={c.id}>{c.files} {c.files===1?"file":"files"} changed · +{c.added} / −{c.deleted}</small>)}
     <MissionControl turn={turn} session={session} report={(id, title) =>
       <Artifact session={session} block={{ type: "slot", id, kind: "file", component: "file",

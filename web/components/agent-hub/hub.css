@@ -1,22 +1,23 @@
-.agent-hub { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.agent-hub select { font: inherit; color: var(--ink); background: var(--surface); padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
+.agent-hub { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+.agent-hub select { font: inherit; color: var(--ink); background: var(--bg-subtle); padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; }
 .hub-create,.agent-actions { display: flex; gap: 8px; align-items: center; }
-.hub-body { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(190px, .75fr) minmax(320px, 1.8fr); align-items: start; }
-.agent-catalog { display: grid; gap: 7px; padding: 24px 15px; }
-.catalog-filters { display: flex; gap: 4px; margin: 0 4px 10px; }
-.catalog-filters button { font-size: 12px; padding: 5px 10px; border-radius: 20px; color: var(--sub); }
-.catalog-filters button[aria-pressed=true] { background: var(--solid); color: var(--on-solid); }
-.agent-card { display: flex; gap: 10px; align-items: center; padding: 13px 10px; text-align: left; border: 1px solid transparent; border-radius: 10px; }
-.agent-card:hover { background: var(--soft); } .agent-card[aria-pressed=true] { background: var(--surface); border-color: var(--line); }
+.hub-body { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(220px, .72fr) minmax(340px, 1.85fr); align-items: start; }
+.agent-catalog { display: grid; gap: 6px; padding: 22px 14px; }
+.catalog-filters { display: flex; gap: 4px; margin: 0 2px 10px; }
+.catalog-filters button { font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 99px; color: var(--sub); border: 1px solid transparent; }
+.catalog-filters button:hover { background: var(--soft); color: var(--ink); }
+.catalog-filters button[aria-pressed=true] { background: var(--accent-bg); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.agent-card { display: flex; gap: 11px; align-items: center; padding: 12px 11px; text-align: left; border: 1px solid transparent; border-radius: 12px; }
+.agent-card:hover { background: var(--soft); } .agent-card[aria-pressed=true] { background: var(--surface); border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
 .agent-card strong,.agent-card small { display: block; overflow-wrap: anywhere; }
-.agent-card strong { font-size: 14px; font-weight: 600; }
+.agent-card strong { font-size: 13.5px; font-weight: 640; }
 .agent-card small,.binding-settings small,.blueprint-form small { font-size: 12px; color: var(--sub); }
-.agent-symbol { display: grid; place-items: center; border-radius: 7px; color: var(--accent); background: var(--accent-bg); width: 32px; height: 32px; flex-shrink: 0; }
-.agent-detail { background: var(--surface); min-width: 0; margin: 24px clamp(12px,3vw,40px) 24px 0; padding: clamp(16px,3vw,38px); border: 1px solid var(--line); border-radius: 16px; }
+.agent-symbol { display: grid; place-items: center; border-radius: 10px; color: var(--accent); background: var(--accent-bg); width: 34px; height: 34px; flex-shrink: 0; }
+.agent-detail { background: var(--surface); min-width: 0; margin: 22px clamp(14px,3vw,38px) 28px 0; padding: clamp(20px,3vw,36px); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-sm); }
 .hub-detail-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-.hub-detail-head h2 { font: 400 clamp(27px,3.5vw,45px)/1.15 Georgia,serif; letter-spacing: -.035em; margin: 5px 0; overflow-wrap: anywhere; }
+.hub-detail-head h2 { font-family: var(--font-serif); font-weight: 400; font-size: clamp(32px,3.6vw,48px); line-height: 1.06; letter-spacing: -0.02em; margin: 5px 0; overflow-wrap: anywhere; }
 .hub-detail-head code,.skill-pins code { font-size: 12px; color: var(--sub); }
-.version-tag { font: 12px monospace; color: var(--accent); background: var(--accent-bg); padding: 4px 8px; border-radius: 5px; }
+.version-tag { font: 600 12px var(--font-mono); color: var(--accent); background: var(--accent-bg); border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); padding: 4px 10px; border-radius: 99px; }
 
 .agent-prompt { color: var(--sub); white-space: pre-wrap; overflow-wrap: anywhere; margin: 20px 0; }
 .agent-actions { flex-wrap: wrap; }

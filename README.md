@@ -29,6 +29,23 @@ Scale from a **single binary (`lampd`)** on your laptop to **7 stateless Kuberne
 
 ---
 
+## Live UI Showcase
+
+Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Canvas 2D audio-reactive visualization**, and bundled editorial typography (**Instrument Serif** + **Plus Jakarta Sans** + **JetBrains Mono**) with instant **Dark / Light** theme switching and a **`⌘K` Command Palette**.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Personal Dot Workbench" /><br/><sub><strong>Personal Dot Workbench</strong> · Editorial chat, starter workflows, ⌘K palette &amp; live task dock</sub></td>
+    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS Voice & Video Studio" /><br/><sub><strong>Voice &amp; Video Studio</strong> · Dedicated LiveKit WebRTC multimodal hub with instant UI preview</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS Spatial Voice Call" /><br/><sub><strong>Spatial Full-Duplex Voice Call</strong> · 48-bar acoustic orb, live captions &amp; barge-in interrupt</sub></td>
+    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS Screen Co-Pilot & Video Call" /><br/><sub><strong>Video Call &amp; Screen Co-Pilot</strong> · 16:9 shared screen, Dot PiP orb &amp; floating control dock</sub></td>
+  </tr>
+</table>
+
+---
+
 ## Why LampOS?
 
 | Capability | **LampOS** | OpenClaw / Local Assistants | LangGraph / CrewAI | Dify / Coze | OpenHands / Computer Agents |

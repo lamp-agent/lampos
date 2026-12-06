@@ -29,6 +29,23 @@
 
 ---
 
+## 界面与交互实景展示
+
+前端采用 **Next.js 16 + React 19 + Tailwind CSS v4 + Lucide + Canvas 2D 实时音频频谱可视化** 与本地打包的 **Instrument Serif / Plus Jakarta Sans / JetBrains Mono** 字体栈，支持深浅色主题一键切换与 **`⌘K` 全局命令面板**，覆盖文字聊天、空间语音/视频通话、云电脑与本地 Edge、Agent Hub、Evolution Lab、Mission Control 与评测中心全流程独立页面：
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Personal Dot 主工作台" /><br/><sub><strong>Personal Dot 主工作台</strong> · 极简编辑风聊天舞台、快捷任务启动卡与 ⌘K 命令面板</sub></td>
+    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS 音视频通话工作室" /><br/><sub><strong>Voice &amp; Video 通话工作室</strong> · 专属 LiveKit 全双工语音/视频/屏幕协作入口与免硬件演示预览</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS 空间语音通话" /><br/><sub><strong>全双工空间语音通话</strong> · 60fps 48 频段声波光球、悬浮实时字幕与随时打断（Barge-In）</sub></td>
+    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS 视频通话与屏幕协作" /><br/><sub><strong>视频通话与屏幕 Co-Pilot</strong> · 16:9 实时屏幕/摄像头画布、Dot 画中画声波与毛玻璃控制栏</sub></td>
+  </tr>
+</table>
+
+---
+
 ## 为什么选择 LampOS？
 
 | 核心能力 | **LampOS** | OpenClaw / 本地助手 | LangGraph / CrewAI | Dify / Coze | OpenHands / 电脑操控 |

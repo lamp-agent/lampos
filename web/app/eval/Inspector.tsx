@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, hasLogin, signOut } from "../../lib/gateway";
 import { Login } from "../../components/workbench/Login";
 import { Brand, Icon } from "../../components/workbench/Symbol";
+import { ThemeToggle } from "../../components/workbench/ThemeToggle";
 import { Failures } from "./Failures";
 import { agentLabel, Differences, executionLabel, MetricsTable, ModelEvidence, OperationsTable, TrackBreakdown, sameCohort, sourceName, stamp, type Detail, type Row, type Summary } from "./metrics";
 
@@ -126,7 +127,7 @@ function Workspace() {
   for (const r of runs) if (!options.has(r.suite)) options.set(r.suite, r.suite);
 
   return <main className="ev-shell"><header className="ev-bar"><Brand/><nav aria-label="Workspace navigation"><a href="/">Workspace</a><a href="/eval" aria-current="page">Evaluations</a></nav>
-    <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="exit"/></button></header>
+    <div className="ev-bar-actions"><ThemeToggle compact/><button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="exit"/></button></div></header>
     <div className="ev-body"><div className="ev-heading"><h1>Evaluation inspector</h1><button className="secondary" disabled={busy} onClick={() => void load()}>Refresh</button></div>
       <div className="ev-grid"><aside className="ev-side" aria-label="Run history"><h2>Run history</h2>
         <label className="ev-select">Suite<select value={filter} onChange={e => setFilter(e.target.value)}><option value="">All suites</option>

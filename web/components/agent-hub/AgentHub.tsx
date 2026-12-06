@@ -9,11 +9,11 @@ import { PluginInspector } from "./PluginInspector";
 import "./hub.css";
 
 type Props = {
-  definitions: AgentDefinition[]; bindings: AgentBinding[]; initialID: string; user: string;
+  definitions: AgentDefinition[]; bindings: AgentBinding[]; initialID: string; initialPanel?: "blueprint" | "evolution"; user: string;
   refresh: (signal: AbortSignal) => Promise<void>; onSession: (s: Session) => void; onDock: () => void;
 };
 
-export function AgentHub({ definitions, bindings, initialID, user, refresh, onSession, onDock }: Props) {
+export function AgentHub({ definitions, bindings, initialID, initialPanel = "blueprint", user, refresh, onSession, onDock }: Props) {
   const [selection, setSelection] = useState(initialID);
   const [tab, setTab] = useState<"all" | "installed">("all");
   const [creating, setCreating] = useState(false);
@@ -37,7 +37,7 @@ export function AgentHub({ definitions, bindings, initialID, user, refresh, onSe
       <section className="agent-detail" aria-label="Agent details">
       {creating ? <EditorView key="new" refresh={refresh} onCancel={() => setCreating(false)} onSaved={id => {
         setTab("all"); setSelection(id); setCreating(false); setRevision(v => v + 1);
-      }}/> : selected && <AgentDetail key={selected.agent_id + "/" + revision} definition={selected} user={user}
+      }}/> : selected && <AgentDetail key={selected.agent_id + "/" + revision + "/" + initialPanel} definition={selected} initialPanel={initialPanel} user={user}
         binding={bindings.find(b => b.agent_id === selected.agent_id)} refresh={refresh} onSession={onSession} onSaved={() => setRevision(v => v + 1)}/>}
       </section>
     </div>
@@ -54,8 +54,8 @@ function EditorView({ initial, onCancel, onSaved, refresh }: {
   }}/>;
 }
 
-function AgentDetail({ definition, binding, user, onSession, refresh, onSaved }: {
-  definition: AgentDefinition; binding?: AgentBinding; user: string; refresh: Props["refresh"];
+function AgentDetail({ definition, binding, initialPanel = "blueprint", user, onSession, refresh, onSaved }: {
+  definition: AgentDefinition; binding?: AgentBinding; initialPanel?: "blueprint" | "evolution"; user: string; refresh: Props["refresh"];
   onSession: Props["onSession"]; onSaved: () => void;
 }) {
   const number = definition.latest_version;
@@ -64,7 +64,10 @@ function AgentDetail({ definition, binding, user, onSession, refresh, onSaved }:
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(false);
   const [settings, setSettings] = useState(false);
-  const [panel, setPanel] = useState<"blueprint" | "evolution" | "connect" | "plugins">("blueprint");
+  const canEvolve = definition.owner_user_id === user;
+  const [panel, setPanel] = useState<"blueprint" | "evolution" | "connect" | "plugins">(
+    initialPanel === "evolution" && canEvolve ? "evolution" : "blueprint",
+  );
   const canConnect = definition.owner_user_id === user && definition.visibility !== "SYSTEM" && definition.status === "ACTIVE";
   const [lifetime, setLifetime] = useState<AbortController | null>(null);
   const [attempt, setAttempt] = useState(0);

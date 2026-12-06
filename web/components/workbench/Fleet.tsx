@@ -99,9 +99,14 @@ export function Fleet({ onSession, onDock }: { onSession: (s: Session) => void; 
       <button className="text-btn" onClick={() => void jump(r.session_id)}>Open session</button>
       <TraceButton open={() => selectRun(r.run_id)}/></article>;
   }
-  return <main className="fleet"><header className="stage-header"><button className="icon-btn mobile-only" aria-label="Open sessions" onClick={onDock}><Icon name="panes"/></button><Icon name="wave"/><h1>Mission Control</h1><small>{status}</small></header>
+  return <main className="fleet"><header className="stage-header"><button className="icon-btn mobile-only" aria-label="Open sessions" onClick={onDock}><Icon name="panes"/></button><Icon name="wave" size={18}/><div className="stage-title"><h1>Mission Control</h1><span className={"connection" + (status === "Live" ? " online" : "")}>{status}</span></div></header>
     <div className="fleet-content">{error && <p role="alert" className="error">{error} <button className="text-btn" onClick={() => refresh.current()}>Retry</button></p>}
-      {snapshot && <><section aria-label="Action required inbox"><h2>Action required</h2>{!snapshot.action_inbox.length && <p>No pending decisions.</p>}
+      {snapshot && <><div className="fleet-kpis" aria-label="Fleet summary">
+        <div className="fleet-kpi"><span>Pending decisions</span><strong>{snapshot.action_inbox.length}</strong></div>
+        <div className="fleet-kpi"><span>Active fleet runs</span><strong>{snapshot.active_fleet.length}</strong></div>
+        <div className="fleet-kpi"><span>Recent runs</span><strong>{snapshot.recent_runs.length}</strong></div>
+        <div className="fleet-kpi"><span>Telemetry stream</span><strong>{status}</strong></div>
+      </div><section aria-label="Action required inbox"><h2>Action required</h2>{!snapshot.action_inbox.length && <p>No pending decisions.</p>}
       {snapshot.action_inbox.map(i => <article key={i.run_id + "/" + i.interaction?.interaction_id} className="fleet-inbox"><div className="edge-row"><strong>{i.agent_id}</strong><button className="text-btn" onClick={() => void jump(i.session_id)}>Open session</button></div>
         <InboxAction item={i} changed={() => refresh.current()}/></article>)}</section>
       <section aria-label="Active fleet"><h2>Active fleet</h2>{!snapshot.active_fleet.length && <p>No active runs.</p>}<div className="fleet-grid">{snapshot.active_fleet.map(card)}</div></section>
