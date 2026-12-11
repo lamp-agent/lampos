@@ -93,6 +93,33 @@ func (s *channelState) get(ctx context.Context, key string, now time.Time) (stri
 	return value.raw, now.Before(value.expires), nil
 }
 
+// Pin the parent's thread even if its reply arrives first. The same relay
+// message must keep its original room on retry.
+func (s *channelState) emailThread(ctx context.Context, owner api.Scope, m channels.Message, now time.Time) (string, error) {
+	thread := m.Thread
+	if m.EmailParentID != "" {
+		var err error
+		thread, err = s.assignEmailThread(ctx, owner, m.EmailParentID, thread, now)
+		if err != nil {
+			return "", err
+		}
+	}
+	return s.assignEmailThread(ctx, owner, m.ID, thread, now)
+}
+
+func (s *channelState) assignEmailThread(ctx context.Context, owner api.Scope, id, thread string, now time.Time) (string, error) {
+	key := channelStateKey(owner, "email-thread", id)
+	stored, err := s.put(ctx, key, thread, now, channelReplyTTL)
+	if err != nil || stored {
+		return thread, err
+	}
+	thread, found, err := s.get(ctx, key, now)
+	if !found && err == nil {
+		return "", errors.New("email thread assignment expired")
+	}
+	return thread, err
+}
+
 func (s *channelState) recordTarget(ctx context.Context, owner api.Scope, room, message string, target channels.Target, now time.Time, ttl time.Duration) error {
 	key := channelStateKey(owner, "target", room, message)
 	raw, err := json.Marshal(target)

@@ -29,6 +29,7 @@ func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 	bind := func(method, path string, h ownedHandler) {
 		mux.HandleFunc(method+" "+agentAPIPrefix+path, s.authenticated(h))
 	}
+	bind("POST", "/skills/import", s.importSkillHTTP)
 	bind("POST", "/sessions/{session_id}/prewarm", s.prewarmHTTP)
 	bind("DELETE", "/sessions/{session_id}", s.task)
 	bind("GET", "/sessions/{session_id}/stream", func(w http.ResponseWriter, r *http.Request, o api.Scope) {

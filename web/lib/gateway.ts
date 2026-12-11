@@ -133,6 +133,9 @@ export class GatewayError extends Error {
 
 async function responseError(r: Response) {
   const problem = await r.json().catch(() => ({}));
+  if (problem.code === "invalid_skill_markdown" && typeof problem.message === "string") {
+    return new GatewayError(r.status, problem.message);
+  }
   return new GatewayError(r.status, typeof problem.error === "string" ? problem.error : typeof problem.code === "string" ? problem.code : "Gateway request failed (" + r.status + ")");
 }
 

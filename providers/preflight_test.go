@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,6 +30,22 @@ func TestPreflightUsesModelCatalogWithoutInference(t *testing.T) {
 	}
 	if err := ProbeEndpoint(context.Background(), e, func(string) string { return "" }, srv.Client()); err == nil || requests != 2 {
 		t.Fatal("empty credential made a request")
+	}
+}
+
+func TestGeminiLivePreflightChecksWebSocketTransport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("Gemini Live transport probe issued an HTTP request")
+	}))
+	defer srv.Close()
+	for _, protocol := range []string{"gemini-live", "gemini_live"} {
+		e := Endpoint{Protocol: protocol, BaseURL: "ws" + strings.TrimPrefix(srv.URL, "http"), Model: "live", Timeout: time.Second, MaxConcurrency: 1, APIKeyEnv: "TEST_KEY"}
+		if mode := EndpointProbeMode(e); mode != "transport" {
+			t.Fatalf("%s probe mode = %s", protocol, mode)
+		}
+		if err := ProbeEndpoint(t.Context(), e, func(string) string { return "fixture" }, srv.Client()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

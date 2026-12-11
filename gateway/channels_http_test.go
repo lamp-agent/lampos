@@ -179,6 +179,157 @@ func TestTelegramChannelPublicIngressAndSignedReply(t *testing.T) {
 	}
 }
 
+func TestWhatsAppBatchAndEmailReplyChainAtGateway(t *testing.T) {
+	const app = "fixture-im"
+	env := map[string]string{
+		"VERIFY": "subscribe-token", "META": "meta-app-key", "MAIL": "mail-relay-key",
+		"BOT": "access-token", "SIGN": newUUID(),
+	}
+	submitted := make(chan workbenchRequest, 4)
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case brainPrefix + "TenantAppPolicy":
+			writeJSON(w, 200, appPolicy{ID: app, Allowed: []string{api.DefaultAgentID}})
+		case brainPrefix + "Workbench":
+			var q workbenchRequest
+			if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.External == nil || q.Action != "interactive.submit" {
+				http.Error(w, "invalid runtime submission", 400)
+				return
+			}
+			submitted <- q
+			writeJSON(w, 200, workbenchReply{Receipt: &store.IngressReceipt{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer runtime.Close()
+	brain, err := newBrainClient(runtime.URL, newUUID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayed := make(chan map[string]string, 2)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var reply map[string]string
+		if err != nil || json.Unmarshal(body, &reply) != nil || r.URL.Path != "/reply/" ||
+			r.Header.Get("Authorization") != "Bearer "+env["BOT"] || !channels.VerifySignature(r.Header, "X-Lamp-Signature-256", env["MAIL"], body) {
+			http.Error(w, "invalid relay delivery", 400)
+			return
+		}
+		relayed <- reply
+		w.WriteHeader(204)
+	}))
+	defer relay.Close()
+	c := channels.Config{ID: "phone", AppID: app, AgentID: api.DefaultAgentID, Provider: "whatsapp", PhoneNumberID: "321",
+		SecretEnv: "VERIFY", AppSecretEnv: "META", BotTokenEnv: "BOT", ReplySigningSecretEnv: "SIGN"}
+	mail := channels.Config{ID: "inbox", AppID: app, AgentID: api.DefaultAgentID, Provider: "email", BaseURL: relay.URL + "/reply/",
+		SecretEnv: "MAIL", BotTokenEnv: "BOT", ReplySigningSecretEnv: "SIGN"}
+	gw := &service{roles: Roles{Gateway: true}, config: Config{Channels: []channels.Config{c, mail}}, brain: brain}
+	if err := gw.initChannels(func(name string) string { return env[name] }); err != nil {
+		t.Fatal(err)
+	}
+	handler := gw.handler(func() bool { return true })
+	const whatsappPath = "/v1/channels/whatsapp/phone/webhook"
+	const emailPath = "/v1/channels/email/inbox/inbound"
+	challenge := requestAPI(t, handler, "GET", whatsappPath+"?hub.mode=subscribe&hub.verify_token=subscribe-token&hub.challenge=12345", "", "", "", 200)
+	if challenge.Body.String() != "12345" || challenge.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("incorrect webhook challenge response")
+	}
+	requestAPI(t, handler, "GET", whatsappPath+"?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=12345", "", "", "", 401)
+	requestAPI(t, handler, "GET", "/v1/channels/whatsapp/inbox/webhook", "", "", "", 404)
+	post := func(path, header, key, body string) {
+		t.Helper()
+		mac := hmac.New(sha256.New, []byte(key))
+		io.WriteString(mac, body)
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set(header, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s HTTP %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	post(whatsappPath, "X-Hub-Signature-256", env["META"], `{"object":"whatsapp_business_account","entry":[{"changes":[{
+		"field":"messages","value":{"metadata":{"phone_number_id":"321"},"messages":[
+		{"from":"1234","id":"m1","type":"text","text":{"body":"first"}},
+		{"from":"1234","id":"m2","type":"text","text":{"body":"second"}}]}}]}]}`)
+	post(emailPath, "X-Lamp-Signature-256", env["MAIL"], `{"message_id":"a","from":"pat@example.org","to":"bot@example.org","subject":"News","text":"initial"}`)
+	post(emailPath, "X-Lamp-Signature-256", env["MAIL"], `{"message_id":"b","in_reply_to":"a","from":"pat@example.org","to":"bot@example.org","subject":"Updated","text":"follow-up"}`)
+	if len(submitted) != 4 {
+		t.Fatalf("runtime received %d submissions, want 4", len(submitted))
+	}
+	first, second, initial, follow := <-submitted, <-submitted, <-submitted, <-submitted
+	if first.Input.Text != "first" || second.Input.Text != "second" || first.External.ExternalSessionKey != second.External.ExternalSessionKey ||
+		first.OperationID == second.OperationID || initial.External.ExternalSessionKey != follow.External.ExternalSessionKey || initial.Owner == second.Owner {
+		t.Fatal("gateway lost batch ordering, channel isolation or mail thread identity")
+	}
+	event := wire.Event{ID: newUUID(), AppID: app, AgentID: api.DefaultAgentID, Type: "run.completed",
+		SessionID:          store.ExternalSessionID(app, api.DefaultAgentID, follow.External.ExternalSessionKey),
+		ExternalSessionKey: follow.External.ExternalSessionKey, TriggerExternalMessageID: follow.OperationID, Payload: json.RawMessage(`{"text":"reply"}`)}
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(env["SIGN"]))
+	mac.Write(body)
+	for range 2 {
+		r := httptest.NewRequest("POST", "/v1/channels/replies/"+app, bytes.NewReader(body))
+		r.Header.Set("X-Lamp-Event-ID", event.ID)
+		r.Header.Set("X-Lamp-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != 204 {
+			t.Fatalf("outbox HTTP %d: %s", w.Code, w.Body.String())
+		}
+	}
+	if len(relayed) != 1 {
+		t.Fatalf("relay received %d replies, want 1", len(relayed))
+	}
+	reply := <-relayed
+	if reply["in_reply_to"] != "b" || reply["subject"] != "Re: Updated" || reply["text"] != "reply" ||
+		reply["to"] != "pat@example.org" || follow.External.ExternalSessionKey != "im.inbox."+follow.Owner.UserID+"."+channelDigest(reply["thread_id"]) {
+		t.Fatalf("incorrect relay reply: %+v", reply)
+	}
+}
+
+func TestChannelRegistryScopesSharedSigningSecrets(t *testing.T) {
+	env := map[string]string{"VERIFY": "first-token", "OTHER_VERIFY": "another-token", "META": "shared-signing-key", "BOT": "bearer-token"}
+	lookup := func(name string) string { return env[name] }
+	a := channels.Config{ID: "phone-a", Provider: "whatsapp", AppID: "app-a", AgentID: api.DefaultAgentID,
+		PhoneNumberID: "1234", SecretEnv: "VERIFY", AppSecretEnv: "META", BotTokenEnv: "BOT"}
+	b := a
+	b.ID, b.AppID, b.SecretEnv = "phone-b", "app-b", "OTHER_VERIFY"
+	if _, err := channels.NewRegistry([]channels.Config{a, b}, lookup); err == nil {
+		t.Fatal("accepted duplicate signing key and phone ID across applications")
+	}
+	b.PhoneNumberID = "4321"
+	if _, err := channels.NewRegistry([]channels.Config{a, b}, lookup); err != nil {
+		t.Fatalf("distinct signed phone IDs: %v", err)
+	}
+	a.Provider, a.BaseURL = "email", "https://example.org/reply"
+	b.Provider, b.BaseURL, b.SecretEnv = "email", a.BaseURL, a.SecretEnv
+	if _, err := channels.NewRegistry([]channels.Config{a, b}, lookup); err == nil {
+		t.Fatal("accepted duplicate email signing keys across applications")
+	}
+}
+
+func TestEmailReplyArrivingBeforeParentStaysInRoom(t *testing.T) {
+	state := channelState{}
+	owner := api.Scope{TenantID: "app.fixture", UserID: "room-owner"}
+	now := time.Now()
+	child := channels.Message{ID: "second", Thread: "first", EmailParentID: "first"}
+	parent := channels.Message{ID: "first", Thread: "normalized-subject"}
+	for _, m := range []channels.Message{child, parent, child} {
+		if thread, err := state.emailThread(t.Context(), owner, m, now); err != nil || thread != "first" {
+			t.Fatalf("message %s moved rooms: %s, %v", m.ID, thread, err)
+		}
+	}
+	other := api.Scope{TenantID: owner.TenantID, UserID: "other-room"}
+	if thread, err := state.emailThread(t.Context(), other, parent, now); err != nil || thread != parent.Thread {
+		t.Fatal("a different mailbox reused the reply's thread")
+	}
+}
+
 func TestChannelDeliveryResumesAcknowledgedParts(t *testing.T) {
 	state := channelState{}
 	owner := api.Scope{TenantID: "app.fixture", UserID: "room-owner"}

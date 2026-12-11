@@ -26,6 +26,10 @@ cleanup() {
       echo "=== container logs: $service ===" >&2
       docker logs --tail 60 "$service" 2>&1 || true
     done
+    if ((infra_started)); then
+      echo "=== compose logs: postgres valkey ===" >&2
+      "${compose[@]}" logs --tail 40 postgres valkey 2>&1 || true
+    fi
   fi
   for service in "${services[@]}"; do docker rm -f "$service" >/dev/null 2>&1; done
   if [[ "$scenario" == computer ]]; then

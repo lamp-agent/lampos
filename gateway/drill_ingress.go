@@ -209,6 +209,7 @@ func guardPublicJSON(mux *http.ServeMux, next http.Handler) http.Handler {
 			case "", "POST " + agentAPIPrefix + "/sessions/{session_id}/artifacts",
 				"POST /v1/channels/telegram/{channel_id}/webhook", "POST /v1/channels/slack/{channel_id}/events",
 				"POST /v1/channels/discord/{channel_id}/interactions", "POST /v1/channels/feishu/{channel_id}/events",
+				"POST /v1/channels/whatsapp/{channel_id}/webhook", "POST /v1/channels/email/{channel_id}/inbound",
 				"POST /v1/channels/replies/{app_id}":
 				limit = 0 // File uploads and signed webhooks bound and validate their own bodies.
 			case "POST /v1/media/upload", "POST /v1/me/dot/images":

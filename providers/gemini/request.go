@@ -101,18 +101,40 @@ func (p *Client) chatRequest(req model.ChatRequest) (string, []byte, error) {
 	if !validModel(id) || req.MaxCompletionTokens < 0 {
 		return "", nil, errors.New("invalid Gemini model or completion token limit")
 	}
+	body, err := historyRequest(id, req.Messages)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(body.Contents) == 0 {
+		return "", nil, errors.New("empty Gemini chat history")
+	}
+	body.Tools, body.ToolConfig, err = toolDefinitions(req.Tools, req.ToolChoice)
+	if err != nil {
+		return "", nil, err
+	}
+	if req.MaxCompletionTokens != 0 || p.endpoint.ExposeReasoningSummary {
+		body.Generation = &generationConfig{MaxOutputTokens: req.MaxCompletionTokens}
+		if p.endpoint.ExposeReasoningSummary {
+			body.Generation.Thinking = &thinkingConfig{IncludeThoughts: true}
+		}
+	}
+	data, err := json.Marshal(body)
+	return id, data, err
+}
+
+func historyRequest(id string, messages []model.Message) (generateRequest, error) {
 	var body generateRequest
 	names := make(map[string]string)
-	for _, m := range req.Messages {
+	for _, m := range messages {
 		if m.Role == api.Tool {
 			name, ok := names[m.ToolCallID]
 			if !ok {
-				return "", nil, errors.New("Gemini tool response has no matching call")
+				return body, errors.New("Gemini tool response has no matching call")
 			}
 			delete(names, m.ToolCallID)
 			result, err := toolOutput(m.Parts)
 			if err != nil {
-				return "", nil, err
+				return body, err
 			}
 			x := part{FunctionResponse: &functionResponse{ID: originalCallID(m.ToolCallID), Name: name, Response: result}}
 			if n := len(body.Contents); n > 0 && body.Contents[n-1].Parts[0].FunctionResponse != nil {
@@ -124,7 +146,7 @@ func (p *Client) chatRequest(req model.ChatRequest) (string, []byte, error) {
 		}
 		parts, err := messageParts(m, id, names)
 		if err != nil {
-			return "", nil, err
+			return body, err
 		}
 		if len(parts) == 0 {
 			continue
@@ -140,25 +162,10 @@ func (p *Client) chatRequest(req model.ChatRequest) (string, []byte, error) {
 		case api.Assistant:
 			body.Contents = append(body.Contents, content{Role: "model", Parts: parts})
 		default:
-			return "", nil, errors.New("unknown Gemini message role")
+			return body, errors.New("unknown Gemini message role")
 		}
 	}
-	if len(body.Contents) == 0 {
-		return "", nil, errors.New("empty Gemini chat history")
-	}
-	var err error
-	body.Tools, body.ToolConfig, err = toolDefinitions(req.Tools, req.ToolChoice)
-	if err != nil {
-		return "", nil, err
-	}
-	if req.MaxCompletionTokens != 0 || p.endpoint.ExposeReasoningSummary {
-		body.Generation = &generationConfig{MaxOutputTokens: req.MaxCompletionTokens}
-		if p.endpoint.ExposeReasoningSummary {
-			body.Generation.Thinking = &thinkingConfig{IncludeThoughts: true}
-		}
-	}
-	data, err := json.Marshal(body)
-	return id, data, err
+	return body, nil
 }
 
 func messageParts(m model.Message, modelID string, calls map[string]string) ([]part, error) {

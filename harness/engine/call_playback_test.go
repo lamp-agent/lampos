@@ -104,7 +104,7 @@ func (p *recordedPeer) next(t *testing.T, ctx context.Context, kind providers.Me
 }
 
 func TestDuplexBargeInCommitsThirtyPercentOnceWhileToolRuns(t *testing.T) {
-	for _, trigger := range []string{"server VAD", "client barge-in", "disconnect"} {
+	for _, trigger := range []string{"server VAD", "server audio clear", "client barge-in", "disconnect"} {
 		t.Run(trigger, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
@@ -162,6 +162,10 @@ func TestDuplexBargeInCommitsThirtyPercentOnceWhileToolRuns(t *testing.T) {
 				if clear.TurnID != "item" || !first.CancelOnly || first.TurnID != "item" {
 					t.Fatal(clear, first)
 				}
+				client.events <- providers.RealtimeEvent{Kind: providers.Interrupt, TurnID: "item", Offset: played}
+			case "server audio clear":
+				model.events <- providers.RealtimeEvent{Kind: providers.AudioClear, TurnID: "item"}
+				client.next(t, ctx, providers.AudioClear)
 				client.events <- providers.RealtimeEvent{Kind: providers.Interrupt, TurnID: "item", Offset: played}
 			case "client barge-in":
 				client.events <- providers.RealtimeEvent{Kind: providers.Interrupt, TurnID: "item", Offset: played}

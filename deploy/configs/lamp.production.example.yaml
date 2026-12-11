@@ -170,6 +170,25 @@ passwordless_bootstrap:
 #     bot_token_env: LAMP_TELEGRAM_BOT_TOKEN
 #     bot_name: your_bot_username
 #     reply_signing_secret_env: LAMP_PERSONAL_IM_WEBHOOK_SIGNING_SECRET
+#   - id: whatsapp-personal
+#     provider: whatsapp
+#     app_id: personal-im
+#     agent_id: dot-default
+#     phone_number_id: "123456789012345"
+#     secret_env: META_VERIFY_TOKEN
+#     app_secret_env: META_APP_SECRET
+#     bot_token_env: META_ACCESS_TOKEN
+#     reply_signing_secret_env: LAMP_PERSONAL_IM_WEBHOOK_SIGNING_SECRET
+#   - id: email-personal
+#     provider: email
+#     app_id: personal-im
+#     agent_id: dot-default
+#     base_url: https://mail-relay.example.com/replies
+#     secret_env: MAIL_RELAY_HMAC_SECRET
+#     bot_token_env: MAIL_RELAY_BEARER_TOKEN
+#     reply_signing_secret_env: LAMP_PERSONAL_IM_WEBHOOK_SIGNING_SECRET
+# Subscribe Meta to /v1/channels/whatsapp/whatsapp-personal/webhook.
+# Have the mail relay post signed JSON to /v1/channels/email/email-personal/inbound.
 # Register /v1/channels/telegram/telegram-personal/webhook in Telegram.
 # Slack uses its signing secret, bot token and workspace ID. Discord uses its
 # Ed25519 public key and application ID and needs LAMP_ENVELOPE_KEYS on
@@ -204,6 +223,9 @@ providers:
     # Native alternatives. Replace example model IDs with models enabled for your account.
     # claude: {protocol: anthropic, base_url: "https://api.anthropic.com/v1", api_key_env: LAMP_ANTHROPIC_KEY, model: YOUR_CLAUDE_MODEL, timeout: 90s, max_concurrency: 8, cache_control: true}
     # gemini: {protocol: gemini, base_url: "https://generativelanguage.googleapis.com/v1beta", api_key_env: LAMP_GEMINI_KEY, model: YOUR_GEMINI_MODEL, timeout: 90s, max_concurrency: 8}
+    # To use Gemini Live, route dot.realtime to [gemini-live] and select a Live model enabled for your key.
+    # Gemini configures tools at call setup. Leave realtime_soft_quota disabled for this route.
+    # gemini-live: {protocol: gemini-live, api_key_env: LAMP_GEMINI_KEY, model: YOUR_GEMINI_LIVE_MODEL, timeout: 10m, max_concurrency: 8}
     # responses: {protocol: openai-responses, base_url: "https://api.openai.com/v1", api_key_env: LAMP_OPENAI_KEY, model: YOUR_OPENAI_MODEL, timeout: 90s, max_concurrency: 8}
     # gemini-vector: {protocol: gemini-embeddings, base_url: "https://generativelanguage.googleapis.com/v1beta", api_key_env: LAMP_GEMINI_KEY, model: YOUR_GEMINI_EMBEDDING_MODEL, embedding_dimensions: 1536, timeout: 20s, max_concurrency: 4}
     text:

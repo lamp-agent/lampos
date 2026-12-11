@@ -27,6 +27,26 @@ const hashSQL = "sha256(sha256(convert_to($1,'UTF8')) || convert_to($2,'UTF8'))"
 
 // CheckAccess fences still-valid access tokens and presigned upload issuance.
 func CheckAccess(ctx context.Context, db *sql.DB, owner api.Scope) error {
+	return checkAccess(ctx, db, owner)
+}
+
+// LockActiveOwner serializes an external write with erasure admission. The
+// caller holds the transaction until the bounded write has completed.
+func LockActiveOwner(ctx context.Context, tx *sql.Tx, owner api.Scope) error {
+	if err := owner.Validate(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, ownerLockSQL, owner.TenantID, owner.UserID); err != nil {
+		return err
+	}
+	return checkAccess(ctx, tx, owner)
+}
+
+const ownerLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended(encode(` + hashSQL + `,'hex'),26))`
+
+func checkAccess(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, owner api.Scope) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
@@ -71,7 +91,7 @@ func Request(ctx context.Context, db *sql.DB, owner api.Scope) (Status, error) {
 		return Status{}, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(encode(`+hashSQL+`,'hex'),26))`, owner.TenantID, owner.UserID); err != nil {
+	if _, err = tx.ExecContext(ctx, ownerLockSQL, owner.TenantID, owner.UserID); err != nil {
 		return Status{}, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO erasure_jobs(owner_hash,tenant_id,subject) VALUES(`+hashSQL+`,$1,$2) ON CONFLICT(owner_hash) DO NOTHING`, owner.TenantID, owner.UserID)

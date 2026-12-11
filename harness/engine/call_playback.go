@@ -102,6 +102,10 @@ func (p *callPlayback) observe(e providers.RealtimeEvent) (bool, *providers.Real
 		return false, nil, nil
 	}
 	t := p.turns[e.TurnID]
+	if t == nil && e.Kind == providers.AudioDone {
+		// Native multimodal providers can end a tool-only or empty turn.
+		return true, nil, nil
+	}
 	if t == nil {
 		if len(p.closed) >= 4096 || len(p.order) >= 16 {
 			return false, nil, fmt.Errorf("%w: call item limit", api.ErrInvalid)

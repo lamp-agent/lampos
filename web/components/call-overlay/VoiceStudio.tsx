@@ -6,7 +6,7 @@ import { Icon } from "../workbench/Symbol";
 import { AudioOrb } from "./AudioOrb";
 import { CallStageContent } from "./CallControls";
 import { CallMedia } from "./CallMedia";
-import { BrowserCall, type CallView } from "./session";
+import { BrowserCall, transportLabel, type CallTransport, type CallView } from "./session";
 
 function createSyntheticVideoStream(kind: "camera" | "screen"): MediaStream | null {
   if (typeof document === "undefined") return null;
@@ -127,10 +127,29 @@ export function VoiceStudio({
   const [expanded, setExpanded] = useState(false);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [historyError, setHistoryError] = useState("");
+  const [engine, setEngine] = useState<{ transport?: CallTransport; status: string }>({ status: "Checking voice pipeline…" });
   const call = useRef<BrowserCall | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const demoTimers = useRef<number[]>([]);
   const demoStream = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{ available: string[] }>("/system/Capabilities", { signal: controller.signal })
+      .then(({ available }) => {
+        if (controller.signal.aborted) return;
+        if (!available.includes("duplex_calls")) {
+          setEngine({ status: "Voice pipeline unavailable" });
+          return;
+        }
+        const webRTC = available.includes("livekit_realtime_media") && typeof RTCPeerConnection !== "undefined";
+        setEngine({ transport: webRTC ? "livekit" : "websocket", status: "Voice pipeline enabled" });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEngine({ status: "Voice pipeline status unknown" });
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const c = new AbortController();
@@ -255,6 +274,8 @@ export function VoiceStudio({
     setExpanded(false);
   }
 
+  const engineTransport = view?.transport ?? engine.transport;
+  const engineStatus = view?.transport && view.stage !== "Ended" ? "Call connected" : engine.status;
   return (
     <main className="voice-studio">
       <header className="stage-header">
@@ -264,7 +285,6 @@ export function VoiceStudio({
         <Icon name="headphones" size={18} />
         <div className="stage-title">
           <h1>Voice &amp; Video Studio</h1>
-          <span className="connection online">LiveKit WebRTC · Ready</span>
         </div>
         <div className="spacer" />
         <button type="button" className="secondary" onClick={onOpenChat}>
@@ -278,7 +298,9 @@ export function VoiceStudio({
           <div className="voice-hero-stage">
             <AudioOrb stage="Idle" size={230} />
             <div className="voice-hero-specs">
-              <span><Icon name="radio" size={13} /> Opus 24 kHz + VP8</span>
+              {engineTransport && (
+                <span><Icon name="radio" size={13} /> {engineTransport === "livekit" ? "Opus audio + VP8 video" : "PCM audio + JPEG frames"}</span>
+              )}
               <span><Icon name="wave" size={13} /> EN/ZH Semantic EOU</span>
               <span><Icon name="shield" size={13} /> Instant Barge-In</span>
             </div>
@@ -287,8 +309,7 @@ export function VoiceStudio({
             <span className="mini-label">Real-Time Multimodal Companion</span>
             <h2>Talk to Lumi like a colleague in the room.</h2>
             <p>
-              Full-duplex voice, live camera vision, and screen co-piloting powered by LiveKit WebRTC SFU with automatic
-              WebSocket fallback, natural interruption, and optional chat timeline sync.
+              Talk hands-free, share your camera or screen, and choose whether to save call turns to your chat.
             </p>
 
             <div className="voice-mode-grid">
@@ -310,6 +331,13 @@ export function VoiceStudio({
             </div>
 
             <div className="voice-studio-bar">
+              <div className="voice-engine-pill" role="status">
+                <Icon name="radio" size={15} />
+                <div>
+                  <strong>Realtime Engine{engineTransport && ` · ${transportLabel[engineTransport]}`}</strong>
+                  <span>{engineStatus}</span>
+                </div>
+              </div>
               <label className="voice-sync-select">
                 <span>Call transcript sync</span>
                 <select value={sync} onChange={(e) => setSync(e.target.value as typeof sync)}>

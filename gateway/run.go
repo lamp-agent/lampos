@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"sync/atomic"
 	"time"
 
@@ -105,10 +106,23 @@ func mainWithRoles(args []string, fixedRoles string, start DevHandsStarter, app 
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		logger.Error("lampd stopped", "error", err)
+		logger.Error("lampd stopped", "error", err, "reason", safeStartupMessage(err))
 		return 1
 	}
 	return 0
+}
+
+var startupURLPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+func safeStartupMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := startupURLPattern.ReplaceAllString(err.Error(), "[redacted-url]")
+	if len(msg) > 300 {
+		msg = msg[:300]
+	}
+	return msg
 }
 
 // Run validates configuration, constructs the requested roles and serves until ctx ends.

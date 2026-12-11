@@ -197,7 +197,17 @@ def scenario(work, dsn):
         stop(up)
         until(lambda: not online(), "device stopped before local restoration", 20)
         restore, log = cli("local-restore", ["restore", *local_args, "--request", request["operation_id"]])
-        check(restore.wait(timeout=30) == 0, "local CLI restore failed: " + log.read_text())
+        check(restore.wait(timeout=30) == 0, "local CLI safety capture failed: " + log.read_text())
+        review_text = log.read_text()
+        approval = re.search(r"--approve-sha256 ([a-f0-9]{64})", review_text)
+        check(approval, "local CLI restore did not emit an approval hash: " + review_text)
+        safety = call(room + "/timeline-operations/" + request["operation_id"], token=owner)
+        check(safety["stage"] == "SAFETY_SAVED" and safety["safety_checkpoint_id"] != checkpoint,
+              "local restore did not save a distinct safety checkpoint")
+        apply_restore, apply_log = cli("local-restore-apply", [
+            "restore", *local_args, "--request", request["operation_id"], "--approve-sha256", approval[1],
+        ])
+        check(apply_restore.wait(timeout=30) == 0, "local CLI restore apply failed: " + apply_log.read_text())
         complete = call(room + "/timeline-operations/" + request["operation_id"], token=owner)
         check(complete["stage"] == "COMPLETED" and complete["safety_checkpoint_id"] != checkpoint and
               complete["checkpoint"]["id"] == checkpoint, "rewind did not retain a distinct safety receipt")

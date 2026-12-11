@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -11,6 +12,8 @@ import (
 )
 
 var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
+
+const DefaultGeminiLiveOrigin = "https://generativelanguage.googleapis.com"
 
 type Endpoint struct {
 	Protocol               string        `yaml:"protocol"`
@@ -155,11 +158,22 @@ func (e Endpoint) Validate() error {
 	if (e.Protocol == "loopback" || e.Protocol == "scripted-loopback") && e.BaseURL == "" {
 		return nil
 	}
+	geminiLive := e.Protocol == "gemini-live" || e.Protocol == "gemini_live"
+	if geminiLive && e.BaseURL == "" {
+		return nil // The native client uses Google's HTTPS origin by default.
+	}
 	u, err := url.Parse(e.BaseURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("invalid endpoint URL")
 	}
-	if httpChat || httpEmbedding {
+	if geminiLive {
+		if u.Scheme == "wss" || u.Scheme == "https" {
+			return nil
+		}
+		if (u.Scheme == "ws" || u.Scheme == "http") && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
+			return nil
+		}
+	} else if httpChat || httpEmbedding {
 		if u.Scheme == "http" || u.Scheme == "https" {
 			return nil
 		}

@@ -7,6 +7,8 @@ servers:
   - url: /bff/v1
 security: [{bearer: []}]
 paths:
+  '/skills/import':
+    $ref: './agent-api.yaml#/paths/~1skills~1import'
   '/specialists':
     $ref: './agent-api.yaml#/paths/~1specialists'
   '/plugins':

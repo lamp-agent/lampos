@@ -13,8 +13,13 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "init" {
-		os.Exit(runInit(os.Args[2:], os.Stdout, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "init":
+			os.Exit(runInit(os.Args[2:], os.Stdout, os.Stderr))
+		case "import-skill":
+			os.Exit(runImportSkill(os.Args[2:], os.Stdout, os.Stderr))
+		}
 	}
 	os.Exit(gateway.DevMain(os.Args[1:], startDevHands, mountApp, evolved.Dev))
 }

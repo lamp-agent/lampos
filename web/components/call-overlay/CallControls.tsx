@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../workbench/Symbol";
 import { AudioOrb } from "./AudioOrb";
-import { BrowserCall, type CallView } from "./session";
+import { BrowserCall, transportLabel, type CallView } from "./session";
 
 function Preview({ stream, mirror }: { stream: MediaStream; mirror: boolean }) {
   const element = useRef<HTMLVideoElement>(null);
@@ -57,6 +57,7 @@ export function CallStageContent({
 }) {
   const live = !!view.started && view.stage !== "Ended";
   const speaking = view.stage === "Speaking";
+  const transport = demoBadge ?? (view.transport && transportLabel[view.transport]);
 
   return (
     <div className={"call-layout" + (expanded ? " expanded" : "")}>
@@ -67,10 +68,12 @@ export function CallStageContent({
               <Icon name={view.source ? "video" : "phone"} size={12} />
               {view.source === "screen" ? "Screen Co-Pilot" : view.source ? "Video call" : "Voice call"}
             </span>
-            <span className="call-transport-pill">
-              <Icon name="radio" size={11} />
-              {demoBadge || "LiveKit WebRTC · Full-Duplex"}
-            </span>
+            {transport && (
+              <span className="call-transport-pill">
+                <Icon name="radio" size={11} />
+                {transport}
+              </span>
+            )}
           </div>
           <h2 id="call-title">Lumi</h2>
         </div>

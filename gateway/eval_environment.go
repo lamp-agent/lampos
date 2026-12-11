@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/s3"
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
@@ -262,7 +263,7 @@ func (e *EvalEnvironment) selectCatalogAgent(ctx context.Context, catalog regist
 	if err != nil {
 		return eval.AgentTarget{}, err
 	}
-	mounted, err := skills.NewWithPackages(ctx, e.skillsDir, nil, publisher, registry.BuiltinSkillPackages())
+	mounted, err := e.evalSkillMounts(ctx, owner, publisher, snapshot)
 	if err != nil {
 		return eval.AgentTarget{}, err
 	}
@@ -284,4 +285,21 @@ func (e *EvalEnvironment) selectCatalogAgent(ctx context.Context, catalog regist
 		e.Native.opts.scratchAgent = e.scratchAgent
 	}
 	return target, nil
+}
+
+// The trial uses a scratch tenant. Resolve the approved mounts under the source
+// blueprint creator before handing that immutable view to the trial.
+func (e *EvalEnvironment) evalSkillMounts(ctx context.Context, viewer api.Scope, cas skills.BundlePublisher, snapshot registry.Snapshot) (*skills.Registry, error) {
+	catalog, err := skills.NewWithPackages(ctx, e.skillsDir, nil, cas, registry.BuiltinSkillPackages())
+	if err != nil {
+		return nil, err
+	}
+	objects, _ := cas.(*s3.Client)
+	imports := &importedSkillStore{dir: e.skillsDir, objects: objects}
+	catalog.SetImportReader(imports.readRevision)
+	var creator api.Scope
+	if snapshot.Definition.Visibility == registry.Private || snapshot.Definition.Visibility == registry.Public {
+		creator = api.Scope{TenantID: viewer.TenantID, UserID: snapshot.Definition.OwnerUserID}
+	}
+	return catalog.PinnedFor(ctx, creator, snapshot.Version.MountedSkills, snapshot.Version.SandboxPolicy)
 }

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 28 28" fill="none">
+  <title>LampOS</title>
+  <defs>
+    <linearGradient id="surface" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#3ee09e"/>
+      <stop offset="1" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#surface)" d="M0 0h28v28H0z"/>
+  <g stroke="#051c13" stroke-width="1.5">
+    <ellipse cx="14" cy="14" rx="9.8" ry="4.5" transform="rotate(-30 14 14)" opacity=".92"/>
+    <ellipse cx="14" cy="14" rx="9.8" ry="4.5" transform="rotate(30 14 14)" opacity=".72"/>
+  </g>
+  <circle cx="14" cy="14" r="3.1" fill="#051c13"/>
+</svg>

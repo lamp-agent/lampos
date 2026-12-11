@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,8 @@ type channelService struct {
 	client   *http.Client
 	now      func() time.Time
 }
+
+var channelProviders = []string{"telegram", "slack", "discord", "feishu", "whatsapp", "email"}
 
 func (s *service) initChannels(getenv func(string) string) error {
 	if !s.roles.Gateway || len(s.config.Channels) == 0 {
@@ -67,7 +70,7 @@ func (s *service) initChannels(getenv func(string) string) error {
 			secretEnv = app.SigningEnv
 		}
 		secret := []byte(getenv(secretEnv))
-		if secretEnv == "" || len(secret) < 32 || len(secret) > 1024 || string(secret) == getenv(binding.SecretEnv) || string(secret) == getenv(binding.BotTokenEnv) {
+		if secretEnv == "" || len(secret) < 32 || len(secret) > 1024 || string(secret) == getenv(binding.SecretEnv) || string(secret) == getenv(binding.BotTokenEnv) || string(secret) == getenv(binding.AppSecretEnv) {
 			return errors.New("channel requires a distinct tenant application reply signing secret")
 		}
 		if previous := c.signing[binding.AppID]; previous != nil && !hmac.Equal(previous, secret) {
@@ -95,12 +98,42 @@ func (s *service) mountChannels(mux *http.ServeMux) {
 	if s.channels == nil {
 		return
 	}
-	for _, provider := range []string{"telegram", "slack", "discord", "feishu"} {
+	for _, provider := range channelProviders {
 		mux.HandleFunc("POST /v1/channels/"+provider+"/{channel_id}/"+channels.ValidPath(provider), func(w http.ResponseWriter, r *http.Request) {
 			s.ingestChannel(w, r, provider)
 		})
 	}
+	mux.HandleFunc("GET /v1/channels/whatsapp/{channel_id}/webhook", s.verifyWhatsAppChallenge)
 	mux.HandleFunc("POST /v1/channels/replies/{app_id}", s.deliverChannelReply)
+}
+
+func (s *service) verifyWhatsAppChallenge(w http.ResponseWriter, r *http.Request) {
+	b := s.channels.bindings[r.PathValue("channel_id")]
+	verifier, ok := b.adapter.(interface {
+		VerifyChallenge(url.Values) (string, error)
+	})
+	if b.config.Provider != "whatsapp" || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		callProblem(w, http.StatusBadRequest, "invalid_channel_challenge")
+		return
+	}
+	challenge, err := verifier.VerifyChallenge(query)
+	if errors.Is(err, channels.ErrUnauthorized) {
+		callProblem(w, http.StatusUnauthorized, "invalid_channel_verification")
+		return
+	}
+	if err != nil {
+		callProblem(w, http.StatusBadRequest, "invalid_channel_challenge")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.WriteString(w, challenge)
 }
 
 func (s *service) mountChannelCatalog(mux *http.ServeMux) {
@@ -138,8 +171,8 @@ func (s *service) listChannelCatalog(w http.ResponseWriter, r *http.Request, own
 		}
 		slices.SortFunc(bindings, func(a, b channel) int { return strings.Compare(a.ID, b.ID) })
 	}
-	catalog := make([]provider, 0, 6)
-	for _, name := range []string{"telegram", "slack", "discord", "feishu", "whatsapp", "email"} {
+	catalog := make([]provider, 0, len(channelProviders))
+	for _, name := range channelProviders {
 		catalog = append(catalog, provider{Provider: name, Configured: configured[name]})
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -201,6 +234,12 @@ func (s *service) ingestChannel(w http.ResponseWriter, r *http.Request, provider
 	} else if m := incoming.Message; m != nil {
 		if !s.submitChannelMessage(w, r, binding, *m) {
 			return
+		}
+	} else {
+		for _, m := range incoming.Messages {
+			if !s.submitChannelMessage(w, r, binding, m) {
+				return
+			}
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -306,9 +345,17 @@ func (s *service) submitChannelMessage(w http.ResponseWriter, r *http.Request, b
 	if m.Direct {
 		topology = "DIRECT"
 	}
+	ctx := r.Context()
+	if b.config.Provider == "email" {
+		m.Thread, err = s.channels.state.emailThread(ctx, owner, m, s.channels.now())
+		if err != nil {
+			callProblem(w, http.StatusServiceUnavailable, "channel_delivery_unavailable")
+			return false
+		}
+		m.Target.Thread = m.Thread
+	}
 	key := "im." + b.config.ID + "." + owner.UserID + "." + channelDigest(m.Thread)
 	messageID := "im-" + channelDigest(m.ID)
-	ctx := r.Context()
 	if m.Trigger {
 		now := s.channels.now()
 		ttl := channelReplyTTL
@@ -341,20 +388,6 @@ func (s *service) submitChannelMessage(w http.ResponseWriter, r *http.Request, b
 	return true
 }
 
-func verifyChannelReply(key, body []byte, raw string) bool {
-	tag, ok := strings.CutPrefix(raw, "sha256=")
-	if !ok || len(key) == 0 || len(tag) != sha256.Size*2 {
-		return false
-	}
-	provided, err := hex.DecodeString(tag)
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write(body)
-	return hmac.Equal(provided, mac.Sum(nil))
-}
-
 func validDigestID(value string) bool {
 	_, err := hex.DecodeString(value)
 	return len(value) == sha256.Size*2 && err == nil
@@ -368,7 +401,7 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		rejectJSONBody(w, err)
 		return
 	}
-	if len(r.Header.Values("X-Lamp-Signature-256")) != 1 || !verifyChannelReply(c.signing[app], body, r.Header.Get("X-Lamp-Signature-256")) {
+	if !channels.VerifySignature(r.Header, "X-Lamp-Signature-256", string(c.signing[app]), body) {
 		callProblem(w, http.StatusUnauthorized, "invalid_reply_signature")
 		return
 	}

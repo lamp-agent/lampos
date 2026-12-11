@@ -6,6 +6,7 @@ import { BlueprintForm } from "./BlueprintForm";
 import { EvolutionLab } from "./EvolutionLab";
 import { InteropConnect } from "./InteropConnect";
 import { PluginInspector } from "./PluginInspector";
+import { SkillImportDialog, type SkillImportReceipt } from "./SkillImportDialog";
 import "./hub.css";
 
 type Props = {
@@ -17,13 +18,27 @@ export function AgentHub({ definitions, bindings, initialID, initialPanel = "blu
   const [selection, setSelection] = useState(initialID);
   const [tab, setTab] = useState<"all" | "installed">("all");
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importedSkill, setImportedSkill] = useState<SkillImportReceipt | null>(null);
   const [revision, setRevision] = useState(0);
   const visible = definitions.filter(d => tab === "all" || bindings.some(b => b.agent_id === d.agent_id));
   const selected = visible.find(d => d.agent_id === selection) || visible[0];
   return <main className="agent-hub">
     <header className="stage-header"><button className="icon-btn mobile-only" aria-label="Open sessions" onClick={onDock}><Icon name="panes"/></button>
       <div className="stage-title"><h1>Agent Hub</h1></div><div className="spacer"/>
-      <button className="secondary hub-create" onClick={() => setCreating(true)}><Icon name="plus" size={15}/>Create an agent</button></header>
+      <div className="hub-actions">
+        <button className="secondary" aria-haspopup="dialog" onClick={() => { setImportedSkill(null); setImporting(true); }}>
+          <Icon name="upload" size={15}/>Import SKILL.md
+        </button>
+        <button className="secondary hub-create" onClick={() => setCreating(true)}><Icon name="plus" size={15}/>Create an agent</button>
+      </div></header>
+    <div role="status" className="skill-import-status">{importedSkill && <><Icon name="check" size={15}/>Imported {importedSkill.name}.</>}</div>
+    {importedSkill?.bundle_digest && <label className="skill-import-pin">Mounted skills entry
+      <input readOnly value={importedSkill.name + " " + importedSkill.bundle_digest} onFocus={event => event.target.select()}/>
+    </label>}
+    {importing && <SkillImportDialog onCancel={() => setImporting(false)} onImported={receipt => {
+      setImportedSkill(receipt); setImporting(false);
+    }}/>}
     <div className="hub-body">
       <section aria-label="Agent catalog" className="agent-catalog">
         <div className="catalog-filters">{(["all", "installed"] as const).map(v => <button key={v} aria-pressed={tab === v} onClick={() => { setTab(v); setCreating(false); }}>{v === "all" ? "All agents" : "Installed"}</button>)}</div>

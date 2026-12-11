@@ -4,7 +4,9 @@ package channels
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,6 +35,7 @@ type Config struct {
 	EncryptKeyEnv         string `yaml:"encrypt_key_env"`
 	AppSecretEnv          string `yaml:"app_secret_env"`
 	ProviderAppID         string `yaml:"provider_app_id"`
+	PhoneNumberID         string `yaml:"phone_number_id"`
 	ReplySigningSecretEnv string `yaml:"reply_signing_secret_env"`
 }
 
@@ -44,16 +47,21 @@ var (
 
 type Target struct {
 	Room, Thread, Credential string
+	EmailTo                  string `json:",omitempty"`
+	Subject                  string `json:",omitempty"`
+	InReplyTo                string `json:",omitempty"`
 }
 
 type Message struct {
 	ID, Room, Thread, ActorID, DisplayName, Text string
+	EmailParentID                                string
 	Direct, Trigger                              bool
 	Target                                       Target
 }
 
 type Ingress struct {
 	Message   *Message
+	Messages  []Message // A provider batch, in delivery order.
 	Approval  *ApprovalAction
 	Response  any
 	PlainText string
@@ -88,8 +96,10 @@ func validID(s string) bool {
 
 func ValidPath(provider string) string {
 	switch provider {
-	case "telegram":
+	case "telegram", "whatsapp":
 		return "webhook"
+	case "email":
+		return "inbound"
 	case "slack", "feishu":
 		return "events"
 	case "discord":
@@ -111,6 +121,12 @@ func Validate(config []Config) error {
 		seen[c.ID] = true
 		if c.BaseURL != "" && !validBaseURL(c.BaseURL) {
 			return errors.New("channel base URL requires HTTPS or loopback HTTP")
+		}
+		if c.Provider == "whatsapp" && (!whatsappNumber.MatchString(c.PhoneNumberID) || !validEnv(c.BotTokenEnv)) {
+			return errors.New("WhatsApp requires phone_number_id and bot_token_env")
+		}
+		if c.Provider == "email" && (c.BaseURL == "" || !validEnv(c.BotTokenEnv)) {
+			return errors.New("email requires a reply webhook base_url and bot_token_env")
 		}
 		for _, name := range []string{c.BotTokenEnv, c.EncryptKeyEnv, c.AppSecretEnv, c.ReplySigningSecretEnv} {
 			if name != "" && !validEnv(name) {
@@ -150,9 +166,9 @@ func requireSecret(name string, getenv func(string) string) (string, error) {
 }
 
 type credentialBinding struct {
-	provider  string
-	digest    [32]byte
-	workspace string
+	provider string
+	digest   [32]byte
+	scope    string
 }
 
 func NewRegistry(config []Config, getenv func(string) string) (map[string]Adapter, error) {
@@ -163,17 +179,27 @@ func NewRegistry(config []Config, getenv func(string) string) (map[string]Adapte
 	bindings := make([]credentialBinding, 0, len(config))
 	feishuKeys := make(map[[32]byte]bool)
 	for _, c := range config {
-		secret, err := requireSecret(c.SecretEnv, getenv)
+		secretEnv, scope := c.SecretEnv, ""
+		switch c.Provider {
+		case "slack":
+			scope = c.WorkspaceID
+		case "whatsapp":
+			scope = c.PhoneNumberID
+			if c.AppSecretEnv != "" {
+				secretEnv = c.AppSecretEnv
+			}
+		}
+		secret, err := requireSecret(secretEnv, getenv)
 		if err != nil {
 			return nil, err
 		}
 		if c.Provider == "discord" {
 			secret = strings.ToLower(secret) // The provider key is hex encoded.
 		}
-		binding := credentialBinding{provider: c.Provider, digest: sha256.Sum256([]byte(secret)), workspace: c.WorkspaceID}
+		binding := credentialBinding{provider: c.Provider, digest: sha256.Sum256([]byte(secret)), scope: scope}
 		for _, previous := range bindings {
 			if previous.provider == binding.provider && previous.digest == binding.digest &&
-				!(c.Provider == "slack" && previous.workspace != "" && binding.workspace != "" && previous.workspace != binding.workspace) {
+				(previous.scope == "" || scope == "" || previous.scope == scope) {
 				return nil, errors.New("channel bindings share an unscoped ingress credential")
 			}
 		}
@@ -189,7 +215,9 @@ func NewRegistry(config []Config, getenv func(string) string) (map[string]Adapte
 			}
 			feishuKeys[digest] = true
 		}
-		c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+		if c.Provider != "email" {
+			c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+		}
 		var adapter Adapter
 		switch c.Provider {
 		case "telegram":
@@ -200,6 +228,10 @@ func NewRegistry(config []Config, getenv func(string) string) (map[string]Adapte
 			adapter, err = newDiscord(c, getenv)
 		case "feishu":
 			adapter, err = newFeishu(c, getenv)
+		case "whatsapp":
+			adapter, err = newWhatsApp(c, getenv)
+		case "email":
+			adapter, err = newEmail(c, getenv)
 		}
 		if err != nil {
 			return nil, err
@@ -214,19 +246,41 @@ func validTimestamp(value string, now time.Time) bool {
 	return err == nil && seconds >= now.Unix()-300 && seconds <= now.Unix()+300
 }
 
+// VerifySignature authenticates a webhook's original body with its single
+// sha256=<hex> HMAC header.
+func VerifySignature(headers http.Header, name, secret string, body []byte) bool {
+	tag, ok := strings.CutPrefix(headers.Get(name), "sha256=")
+	if len(headers.Values(name)) != 1 || secret == "" || !ok || len(tag) != sha256.Size*2 {
+		return false
+	}
+	provided, err := hex.DecodeString(tag)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hmac.Equal(provided, mac.Sum(nil))
+}
+
 func postJSON(ctx context.Context, client *http.Client, endpoint, bearer string, payload, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return ErrDelivery
 	}
+	headers := http.Header{}
+	if bearer != "" {
+		headers.Set("Authorization", "Bearer "+bearer)
+	}
+	return postJSONHeaders(ctx, client, endpoint, headers, body, out)
+}
+
+func postJSONHeaders(ctx context.Context, client *http.Client, endpoint string, headers http.Header, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return ErrDelivery
 	}
+	req.Header = headers.Clone()
 	req.Header.Set("Content-Type", "application/json")
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
 	if client == nil {
 		client = http.DefaultClient
 	}

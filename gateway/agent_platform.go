@@ -37,6 +37,7 @@ type agentRequest struct {
 	Create    createAgent
 	Blueprint registry.Version
 	Install   registry.InstallOptions
+	Import    *skillImportRequest `json:",omitempty"`
 }
 
 type agentReply struct {
@@ -47,6 +48,7 @@ type agentReply struct {
 	Binding     registry.Binding
 	Version     registry.Version
 	Session     sessionInfo
+	Imported    *skillImportReceipt `json:",omitempty"`
 }
 
 func (s *service) mountAgents(mux *http.ServeMux) {
@@ -244,11 +246,18 @@ func (s *service) localAgentControl(ctx context.Context, q agentRequest) (out ag
 	}
 	role := "viewer"
 	switch q.Action {
-	case "create", "publish", "install", "session", "route.new":
+	case "create", "publish", "install", "session", "route.new", "skills.import":
 		role = "member"
 	}
 	bound, err := s.checkOrgRole(ctx, q.Owner, role)
 	if err != nil {
+		return out, err
+	}
+	if q.Action == "skills.import" {
+		if strings.HasPrefix(q.Owner.TenantID, "app.") || q.Import == nil {
+			return out, api.ErrForbidden
+		}
+		out.Imported, err = s.registerImportedSkill(ctx, q.Owner, *q.Import)
 		return out, err
 	}
 	bindingID := q.ID
@@ -332,7 +341,7 @@ func (s *service) localAgentControl(ctx context.Context, q agentRequest) (out ag
 			if s.skillCatalog == nil {
 				return out, errWorkbenchUnavailable
 			}
-			pinned, pinErr := s.skillCatalog.Pinned(ctx, v.MountedSkills, v.SandboxPolicy)
+			pinned, pinErr := s.skillCatalog.PinnedFor(ctx, q.Owner, v.MountedSkills, v.SandboxPolicy)
 			if pinErr != nil {
 				return out, fmt.Errorf("%w: invalid skill mount", api.ErrInvalid)
 			}

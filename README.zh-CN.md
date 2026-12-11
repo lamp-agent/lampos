@@ -21,11 +21,9 @@
 
 ---
 
-**LampOS** 是一个面向生产环境、支持服务端分布式水平扩展、具备安全沙箱、实时音视频通话与有界自进化能力的企业级 **Personal Agent 操作系统**（Go + Next.js）。
+**LampOS** 为每位用户提供能记住对话的个人智能体 **Lumi** 和一组可分工协作的专家。你可以与 Lumi 通话，授权它使用自己的应用账号，并在工作台或聊天群里审批它准备执行的操作。
 
-市面上多数开源 Agent 框架仍停留在单机脚本或单进程事件循环阶段。**LampOS** 为每位用户提供持久化、多租户隔离的专属智能体（**Lumi**）与专家蜂群（Swarm），底层由 **PostgreSQL 17 持久化租约状态机**、**Firecracker / gVisor 硬件级隔离沙箱**、**LiveKit WebRTC 全双工音视频通话**、**四层双时态知识图谱记忆** 与 **带统计学护栏的 RSI 2.0 自进化引擎** 驱动。
-
-你可以从笔记本上的**单个二进制（`lampd`）** 60 秒起步，无需改写一行 Agent 代码即可无缝拆分为 **7 个无状态 Kubernetes 微服务** 水平扩展至数千租户。
+在笔记本上，一个 `lampd` 进程就能运行全部 Go 服务。生产环境可以把服务拆开部署到 Kubernetes。PostgreSQL 保存对话历史和执行租约，工作进程中断后，其他进程可以接手续跑。
 
 ---
 
@@ -46,18 +44,19 @@
 
 ---
 
-## 为什么选择 LampOS？
+## 用 Lumi 做什么
 
-| 核心能力 | **LampOS** | OpenClaw / 本地助手 | LangGraph / CrewAI | Dify / Coze | OpenHands / 电脑操控 |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **多租户服务端水平扩展** | **原生支持**（PG17 租约 + Valkey 集群 + 7 个 K8s 服务） | 单用户本地守护进程 | 仅编排框架 | 工作流平台 | 单会话容器 |
-| **崩溃接管与零拷贝回滚** | **租约 Fencing 接管 + 会话 Fork / CAS 文件 Rewind** | 手动重启 | 仅检查点 | 基础重试 | 容器重启 |
-| **硬隔离沙箱 + 过滤出网** | **Firecracker vsock + gVisor + Docker + Edge 本地读写执行** | 直接宿主机 Shell | 自行搭建 | 仅代码节点 | Docker 沙箱 |
-| **全双工实时语音 / 视频通话** | **原生 LiveKit WebRTC（Opus+VP8）+ 中英文语义 EOU** | 外部插件 | 无 | 仅单向语音 | 无 |
-| **认知级长期记忆** | **四层双时态知识图谱 + 2-Hop PPR + pgvector HNSW** | 本地 Markdown | 向量库 / KV | RAG 知识库 | 短上下文 |
-| **有界自进化（RSI 2.0）** | **Seccomp 沙箱技能合成 + 帕累托 Arena + SPRT 灰度回滚** | 无 | 无 | 手动改 Prompt | 无 |
-| **零信任安全与企业合规** | **IFC 污点追踪 + DEFCON 降级 + OIDC SSO + GDPR 擦除** | 宿主机信任 | 自行实现 | 仅 RBAC | 容器隔离 |
-| **24/7 IM 渠道与开放协议** | **Telegram · Slack · Discord · 飞书 + MCP + A2A** | IM 插件 | 自行对接 | Webhook | GitHub / CLI |
+| 入口 | 用法 |
+| --- | --- |
+| **Memory Studio** | 修改个人资料，查找 Lumi 记住的事实和操作流程，在图谱中查看它们之间的关联。 |
+| **Connections Hub** | 通过 OAuth 关联个人账号。授权后，Lumi 可以用个人 SaaS 工具查 Gmail 邮件、建 Google 日历日程、在 GitHub 或 Linear 提工单，也可以给 Notion 页面添一段笔记。 |
+| **Outbound MCP Hub** | 在 **Connections → Plugins & MCP** 按类别浏览 MCP 服务，查看传输方式和所需环境变量，再为自己的账号安装。 |
+| **Automations & Pulse** | 设置一次性提醒或定期任务，也可以让一批到达的事件触发指定会话中的任务。 |
+| **语义审批（HITL）** | 在工作台核对工具将要执行的操作、影响对象和参数，再批准、修改或拒绝。配置后也可以直接在 Telegram、Slack 或飞书消息中批准或拒绝。 |
+| **Agent Hub** | 点击 **Import SKILL.md**，上传 OpenClaw 或 Claude 技能的 Markdown 文件，或粘贴正文，预览后导入。命令行用法为 `lampd import-skill ./my-skill --out ./skills`。 |
+| **Voice & Video Studio** | Gemini Live 通过 WebSocket 接收音频、摄像头画面或共享屏幕帧，实时返回语音。本地语音栈用 Ollama 对话、Whisper 转写、Piper 或 MOSS-TTS 合成语音，通过兼容 OpenAI 的接口连接。[本地语音栈配置](deploy/configs/lamp.voice-local.yaml) |
+| **消息渠道** | 通过 Meta Cloud API 接入 WhatsApp，或用带签名的 Webhook 接收入站邮件。Lumi 在原聊天或邮件会话中回复。[渠道配置示例](deploy/configs/lamp.production.example.yaml) |
+| **可安装的工作台（PWA）** | 在支持的浏览器中安装 LampOS，即可从独立窗口打开。Service Worker 缓存公开的应用资源，对话和账号请求始终走网络。 |
 
 ---
 
@@ -65,7 +64,7 @@
 
 ### 方式一：Docker Compose 一键拉起全栈（推荐）
 
-自动拉起 PostgreSQL 17（`pgvector` + 29 个有序迁移）、Valkey 8、MinIO CAS、`lampd` 与 Next.js 工作台：
+这会启动 PostgreSQL 17（含 `pgvector`）、Valkey 8、MinIO CAS、`lampd` 与 Next.js 工作台。
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
@@ -114,7 +113,7 @@ cd web && npm ci && npm run dev
 2. **原生多厂商协议栈与四层双时态认知记忆**：原生支持 Anthropic Messages（4 断点缓存 + 扩展思考）、Google Gemini（对话 + 1536 维嵌入）、OpenAI Responses API 与 Ollama/vLLM/DeepSeek/Qwen，配合智能模型路由器；记忆升级为 **4 KiB 核心记忆块 + 情节记忆 + 程序性技能记忆 + 双时态知识图谱（2-Hop PPR + HNSW RRF 融合 + 睡眠期整合）**。
 3. **混合接地电脑操控与全双工 LiveKit WebRTC**：浏览器采用精简 AXTree（`@eN` 引用）+ Set-of-Mark 视觉标注，真实 CDP 穿透 Closed Shadow DOM 与 OOPIF iframe，并打通 X11 / AT-SPI 全桌面 GUI 与 OSWorld 适配；通话原生桥接 LiveKit SFU（Opus 音频 + VP8 视频帧），集成自适应噪声基底多特征 VAD、中英文语义轮次结束（EOU）判断与随时打断。
 4. **有界自进化 RSI 2.0**：支持从 `USER_REWIND`、`USER_STEER_CORRECTION` 与 `HITL_ARGS_MODIFIED` 挖掘反事实用例，自动合成经静态 AST Linter + Linux namespace/`libseccomp` 断网验证器检验的可执行 Python 技能；引入 **25% 隐藏 Holdout 防过拟合切分**、四维帕累托前沿与 **Newcombe-Wilson 95% CI + Always-Valid SPRT 鞅统计灰度自动回滚**，叠加在线快循环 Reflexion 纠错。
-5. **企业级 IAM、个人 OAuth 凭证库与 24/7 IM 渠道**：内置 OIDC PKCE/JWKS SSO、组织/工作区 RBAC、信封加密的个人 OAuth 凭证库（模型永远看不到原始 Refresh Token），原生支持 **Telegram、Slack、Discord、飞书（Feishu）** 签名 Webhook 接入与可靠 Outbox 回复。
+5. **身份管理、OAuth 凭证与消息渠道**。支持 OIDC PKCE/JWKS 单点登录、组织及工作区角色权限，以及信封加密的个人 OAuth 凭证库。网关验证来自 Telegram、Slack、Discord、飞书、WhatsApp 和入站邮件的事件，由持久化发件箱投递回复。
 6. **云原生一键交付**：内置多阶段 Dockerfile、生产级 **Helm v3 Chart**（`deploy/helm/lampos/`，含 HPA、PDB、Prometheus ServiceMonitor、Grafana 仪表盘 JSON）以及 OpenTelemetry + Langfuse 全链路追踪瀑布流。
 
 ---

@@ -180,6 +180,7 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		installBody  = `{"endpoint":"https://mcp.example.test/github","agent_ids":["dot-default"]}`
 	)
 	requestBodies := map[string]string{
+		"POST /skills/import": `{"name":"brief","content":"# Brief","overwrite":false}`,
 		"PUT /memory/core":    coreBody,
 		"POST " + installPath: installBody,
 	}
@@ -251,6 +252,8 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"POST", "/connectors/github/authorize", root, false},
 		{"DELETE", "/connectors/connection-1", root, false},
 		{"GET", "/mcp/catalog", agent, false},
+		{"POST", "/skills/import?preview=true", agent, false},
+		{"POST", "/skills/import", agent, false},
 		{"POST", installPath, agent, false},
 		{"GET", "/channels", agent, false},
 		{"GET", "/orgs", root, false},

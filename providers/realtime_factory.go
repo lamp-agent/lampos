@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/pkg/plugin"
+	"github.com/lamp-agent/lampos/providers/gemini"
 	"github.com/lamp-agent/lampos/providers/internal/model"
 	"github.com/lamp-agent/lampos/providers/realtime"
 )
@@ -47,6 +48,8 @@ func registerRealtime(r *plugin.Registry, c Config, chat map[string]ChatProvider
 			p = Loopback{}
 		case "openai-realtime", "openai_realtime":
 			p, err = realtime.NewOpenAI(e, httpClient, lookup)
+		case "gemini-live", "gemini_live":
+			p, err = gemini.NewLive(e, httpClient, lookup)
 		case "scripted-loopback":
 			p = NewScriptedLoopback()
 		case "composed-sts", "composed_sts":

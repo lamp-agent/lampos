@@ -149,9 +149,11 @@ if not policy:
 for call in (
     b'read', b'write', b'writev', b'close', b'exit', b'exit_group', b'brk', b'mmap',
     b'mremap', b'mprotect', b'munmap', b'madvise', b'futex', b'rt_sigreturn',
-    b'rt_sigaction', b'rt_sigprocmask', b'sigaltstack', b'clock_gettime', b'fstat',
-    b'lseek', b'getrandom', b'rseq', b'fcntl', b'prlimit64', b'getpid', b'gettid',
-    b'getuid', b'geteuid', b'getgid', b'getegid', b'sched_yield', b'restart_syscall',
+    b'rt_sigaction', b'rt_sigprocmask', b'sigaltstack', b'clock_gettime',
+    b'fstat', b'newfstatat', b'statx', b'lseek', b'pread64', b'getrandom', b'rseq',
+    b'fcntl', b'prlimit64', b'getpid', b'gettid', b'getuid', b'geteuid', b'getgid',
+    b'getegid', b'sched_yield', b'sched_getaffinity', b'sysinfo', b'uname',
+    b'tgkill', b'restart_syscall',
 ):
     number = seccomp.seccomp_syscall_resolve_name(call)
     if number >= 0 and seccomp.seccomp_rule_add(policy, allow, number, 0) != 0:

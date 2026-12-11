@@ -73,6 +73,13 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     await page.getByRole("textbox", { name: "Workspace handle" }).fill(handle);
     await page.getByRole("button", { name: "Enter workspace" }).click();
     await page.getByRole("heading", { name: "Lumi" }).waitFor();
+    if (unreachableSFU) {
+      await page.getByRole("button", { name: "Voice Studio", exact: true }).click();
+      const engine = page.getByRole("status").filter({ hasText: "Realtime Engine" });
+      await engine.getByText(/Direct Duplex WS/).waitFor();
+      await engine.getByText("Voice pipeline enabled").waitFor();
+      await page.getByRole("button", { name: "Back to chat" }).click();
+    }
     if (fallback) {
       await page.getByLabel("Call history settings").click();
       await page.getByLabel("Save call turns to chat").selectOption("off");
@@ -88,6 +95,7 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     await until(() => pcmSizes.length > 5, "24 kHz binary microphone packets");
     assert(pcmSizes.every(size => size === 960), "20 ms packets must have 480 PCM16 samples");
     const call = page.getByRole("dialog");
+    await call.getByText("Direct Duplex WS", { exact: true }).waitFor();
     await until(() => received.includes("transcript.final") && received.includes("audio.done"), "full-duplex response");
     if (interrupt) {
       await until(() => frames.some(f => f.type === "client.playback" && f.played_audio_ms >= 150), "partially audible reply");

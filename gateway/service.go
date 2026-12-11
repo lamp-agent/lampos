@@ -85,6 +85,7 @@ type service struct {
 	tenantApps            *tenantAppRegistry
 	agents                agentreg.Store
 	skillCatalog          *skills.Registry
+	importedSkills        importedSkillStore
 	evalReports           evalstorage.Repository
 	evalRedactions        []*regexp.Regexp
 	callRooms             realtime.Rooms
@@ -564,6 +565,9 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		return nil, fmt.Errorf("load skill catalog: %w", err)
 	}
 	s.skillCatalog = registry
+	s.importedSkills.dir = cfg.SkillsDir
+	s.importedSkills.objects = s.objects
+	registry.SetImportReader(s.importedSkills.readRevision)
 	if s.roles.Harness && s.db != nil {
 		seeds, err := agentreg.Builtins()
 		if err != nil {

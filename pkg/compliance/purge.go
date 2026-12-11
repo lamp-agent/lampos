@@ -17,7 +17,7 @@ func FenceSQL(ctx context.Context, tx *sql.Tx, owner api.Scope) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(encode(`+hashSQL+`,'hex'),26))`,
+	if _, err := tx.ExecContext(ctx, ownerLockSQL,
 		owner.TenantID, owner.UserID); err != nil {
 		return fmt.Errorf("serialize erasure: %w", err)
 	}

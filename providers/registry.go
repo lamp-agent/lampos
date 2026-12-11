@@ -52,7 +52,7 @@ func matches(r Role, p string) bool {
 	}
 	switch r {
 	case DotRealtime:
-		return p == "openai-realtime" || p == "openai_realtime" || p == "composed-sts" || p == "composed_sts" || p == "scripted-loopback" || p == "plugin-realtime"
+		return p == "openai-realtime" || p == "openai_realtime" || p == "gemini-live" || p == "gemini_live" || p == "composed-sts" || p == "composed_sts" || p == "scripted-loopback" || p == "plugin-realtime"
 	case MemoryEmbedding:
 		return model.NativeHTTPEmbedding(p) || p == "plugin-embeddings"
 	default:

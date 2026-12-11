@@ -193,9 +193,8 @@ func (c *Client) Put(ctx context.Context, key, mime string, data []byte) error {
 	return resp.Body.Close()
 }
 
-// PutImmutable conditionally creates a key and verifies existing bytes after
-// an idempotent retry. The condition is part of the request signature.
-func (c *Client) PutImmutable(ctx context.Context, key, mime string, data []byte) error {
+// PutIfAbsent atomically creates a key and reports fs.ErrExist on conflict.
+func (c *Client) PutIfAbsent(ctx context.Context, key, mime string, data []byte) error {
 	u, err := c.objectURL(key)
 	if err != nil {
 		return err
@@ -211,7 +210,17 @@ func (c *Client) PutImmutable(ctx context.Context, key, mime string, data []byte
 		return resp.Body.Close()
 	}
 	var status *StatusError
-	if !errors.As(err, &status) || status.StatusCode != http.StatusPreconditionFailed {
+	if errors.As(err, &status) && status.StatusCode == http.StatusPreconditionFailed {
+		return fs.ErrExist
+	}
+	return err
+}
+
+// PutImmutable conditionally creates a key and verifies existing bytes after
+// an idempotent retry. The condition is part of the request signature.
+func (c *Client) PutImmutable(ctx context.Context, key, mime string, data []byte) error {
+	err := c.PutIfAbsent(ctx, key, mime, data)
+	if !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	current, err := c.Get(ctx, key, int64(len(data)))

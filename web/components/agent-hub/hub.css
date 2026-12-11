@@ -1,6 +1,39 @@
 .agent-hub { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .agent-hub select { font: inherit; color: var(--ink); background: var(--bg-subtle); padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; }
-.hub-create,.agent-actions { display: flex; gap: 8px; align-items: center; }
+.hub-create,.agent-actions,.hub-actions { display: flex; gap: 8px; align-items: center; }
+.hub-actions { flex-shrink: 0; }
+.skill-import-status:not(:empty) {
+  display: flex; align-items: center; gap: 8px; padding: 8px clamp(16px, 2.5vw, 32px);
+  color: var(--accent-text); background: var(--accent-bg); font-size: 13px; overflow-wrap: anywhere;
+}
+.skill-import-pin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 clamp(16px, 2.5vw, 32px) 10px; background: var(--accent-bg); font-size: 12px; color: var(--sub); }
+.skill-import-pin input { flex: 1 1 20rem; min-width: 0; font: 12px var(--font-mono); }
+.skill-import-dialog h2 { margin: 0 0 16px; font-size: 20px; }
+.skill-import-dialog form,.skill-import-dialog fieldset { display: grid; gap: 14px; }
+.skill-import-dialog fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.skill-import-dialog textarea { resize: vertical; font: 13px/1.5 var(--font-mono); }
+.skill-import-dialog input[type=file] { font-size: 13px; }
+.skill-import-dialog input::file-selector-button {
+  border: 1px solid var(--line-strong); border-radius: 6px; padding: 5px 10px; margin-right: 8px;
+  background: var(--bg-subtle); color: var(--ink); font: inherit; cursor: pointer;
+}
+.skill-import-preview {
+  display: grid; gap: 5px; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg-subtle); font-size: 13px; overflow-wrap: anywhere;
+}
+.skill-import-preview h3 { margin: 0 0 3px; font-size: 12px; color: var(--sub); }
+.skill-import-preview strong { font-family: var(--font-mono); }
+.skill-import-preview p,.skill-import-preview dl,.skill-import-preview dd { margin: 0; }
+.skill-import-preview dl { display: grid; gap: 4px; }
+.skill-import-preview dl div { display: grid; grid-template-columns: 5em 1fr; }
+.skill-import-preview dt { color: var(--sub); }
+.skill-import-replace,.skill-import-actions { display: flex; align-items: center; gap: 8px; }
+.skill-import-replace { font-size: 13px; }
+.skill-import-actions { justify-content: flex-end; }
+@media(max-width: 520px) {
+  .agent-hub > .stage-header { flex-wrap: wrap; }
+  .hub-actions { width: 100%; flex-wrap: wrap; }
+}
 .hub-body { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(220px, .72fr) minmax(340px, 1.85fr); align-items: start; }
 .agent-catalog { display: grid; gap: 6px; padding: 22px 14px; }
 .catalog-filters { display: flex; gap: 4px; margin: 0 2px 10px; }

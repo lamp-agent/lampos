@@ -1,0 +1,53 @@
+# Start the three model services on the same host, then run
+# lampd --config deploy/configs/lamp.voice-local.yaml
+listen: "127.0.0.1:8080"
+interop_public_origin: "http://127.0.0.1:8080"
+passwordless_local_fixture: true
+sync_call_context: true
+storage: {driver: memory}
+media_dir: "var/media"
+
+# Optional local LiveKit server for WebRTC calls. Direct WebSocket is the default.
+# livekit:
+#   url: ws://127.0.0.1:7880
+#   api_key_env: LIVEKIT_API_KEY
+#   api_secret_env: LIVEKIT_API_SECRET
+
+providers:
+  endpoints:
+    ollama:
+      protocol: openai-chat
+      base_url: http://127.0.0.1:11434/v1
+      model: qwen3:8b
+      timeout: 90s
+      max_concurrency: 2
+    whisper:
+      # Whisper or Faster-Whisper serving POST /v1/audio/transcriptions.
+      protocol: openai-asr
+      base_url: http://127.0.0.1:8001/v1
+      model: whisper-1
+      timeout: 30s
+      max_concurrency: 2
+    speech:
+      # Piper or MOSS-TTS serving POST /v1/audio/speech as 24 kHz mono PCM16.
+      # Set model and local-call.voice to the names exposed by your speech server.
+      protocol: openai-tts
+      base_url: http://127.0.0.1:8003/v1
+      model: piper
+      timeout: 30s
+      max_concurrency: 2
+    local-call:
+      protocol: composed-sts
+      asr: whisper
+      chat: ollama
+      tts: speech
+      voice: en_US-lessac-medium
+      timeout: 30m
+      max_concurrency: 2
+  routes:
+    dot.chat: [ollama]
+    dot.compactor: [ollama]
+    dot.realtime: [local-call]
+    subagent.worker: [ollama]
+    eval.judge: [ollama]
+    security.verifier: [ollama]

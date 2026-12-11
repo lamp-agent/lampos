@@ -6,8 +6,10 @@ import { CallVision, type VisionSource } from "./vision";
 
 export type Stage = "Connecting" | "Listening" | "Thinking" | "Speaking" | "Spawning sub-agent" | "Ended";
 export type Caption = { key: string; role: "user" | "assistant"; text: string };
-export type CallView = { stage: Stage; started?: number; muted: boolean; stream: MediaStream | null; source?: VisionSource; working: boolean; captions: Caption[]; error: string; saved?: boolean };
-type Access = { call_id: string; token: string; signaling_url: string; sync_call_context: boolean; transport?: "livekit" | "websocket"; livekit?: LiveKitAccess };
+export const transportLabel = { livekit: "LiveKit WebRTC", websocket: "Direct Duplex WS" } as const;
+export type CallTransport = keyof typeof transportLabel;
+export type CallView = { stage: Stage; started?: number; transport?: CallTransport; muted: boolean; stream: MediaStream | null; source?: VisionSource; working: boolean; captions: Caption[]; error: string; saved?: boolean };
+type Access = { call_id: string; token: string; signaling_url: string; sync_call_context: boolean; transport?: CallTransport; livekit?: LiveKitAccess };
 type Wire = { type: string; turn_id?: string; role?: string; text?: string; data?: string; mime?: string; sample_rate_hz?: number; channels?: number; status?: string; offset_ms?: number };
 const quotaMessage = "This call reached its usage limit.";
 
@@ -122,7 +124,7 @@ export class BrowserCall {
 
   private connected(access: Access) {
     if (this.view.stage === "Connecting") this.set({ stage: "Listening" });
-    this.set({ started: Date.now(), saved: access.sync_call_context });
+    this.set({ started: Date.now(), saved: access.sync_call_context, transport: this.livekit ? "livekit" : "websocket" });
     this.timer = setInterval(() => this.report(), 40);
   }
 

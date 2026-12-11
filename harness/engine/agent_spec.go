@@ -228,13 +228,23 @@ func (h *DynamicHarness) assembleAgent(ctx context.Context, owner api.Scope, p H
 	mounts = slices.DeleteFunc(mounts, func(m registry.MountedSkill) bool { return !slices.Contains(p.SkillNames, m.SkillName) })
 	p.pinnedSkills = nil
 	if len(mounts) > 0 {
-		source, ok := h.cfg.Skills.(interface {
+		var pinned *skills.Registry
+		switch source := h.cfg.Skills.(type) {
+		case interface {
+			PinnedFor(context.Context, api.Scope, []registry.MountedSkill, string) (*skills.Registry, error)
+		}:
+			var creator api.Scope
+			if spec.Definition.Visibility == registry.Private || spec.Definition.Visibility == registry.Public {
+				creator = api.Scope{TenantID: owner.TenantID, UserID: spec.Definition.OwnerUserID}
+			}
+			pinned, err = source.PinnedFor(ctx, creator, mounts, p.SandboxPolicy)
+		case interface {
 			Pinned(context.Context, []registry.MountedSkill, string) (*skills.Registry, error)
-		})
-		if !ok {
+		}:
+			pinned, err = source.Pinned(ctx, mounts, p.SandboxPolicy)
+		default:
 			return HarnessProfile{}, fmt.Errorf("%w: pinned skill registry unavailable", api.ErrInvalid)
 		}
-		pinned, err := source.Pinned(ctx, mounts, p.SandboxPolicy)
 		if err != nil {
 			return HarnessProfile{}, err
 		}

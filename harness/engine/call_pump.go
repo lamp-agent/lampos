@@ -283,6 +283,15 @@ func (r *callRoom) provider(e providers.RealtimeEvent) error {
 		}
 		// A late response.cancel acknowledgement is not a second device clear.
 		return nil
+	case providers.AudioClear:
+		// A provider with server-side barge-in has already stopped this item.
+		// Use the device's playback cursor to commit only the audible prefix.
+		if r.playback.turns[e.TurnID] != nil {
+			return r.interrupt(providers.RealtimeEvent{TurnID: e.TurnID, Offset: -1}, false)
+		}
+		if _, closed := r.playback.closed[e.TurnID]; closed {
+			return nil
+		}
 	case providers.ToolCallReady, providers.ToolBatchReady:
 		return r.record(e, nil)
 	case providers.AudioChunk, providers.AudioDone, providers.TranscriptDelta, providers.TranscriptFinal:

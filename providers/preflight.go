@@ -18,7 +18,8 @@ import (
 
 // EndpointProbeMode describes the read-only check used by ProbeEndpoint.
 func EndpointProbeMode(e Endpoint) string {
-	if e.Protocol == "async-video" || isGemini(e.Protocol) && strings.HasSuffix(strings.TrimRight(e.BaseURL, "/"), "/publishers/google") {
+	if e.Protocol == "async-video" || e.Protocol == "gemini-live" || e.Protocol == "gemini_live" ||
+		isGemini(e.Protocol) && strings.HasSuffix(strings.TrimRight(e.BaseURL, "/"), "/publishers/google") {
 		return "transport"
 	}
 	if isGemini(e.Protocol) || e.Protocol == "anthropic" || e.Protocol == "anthropic-messages" || e.Protocol == "openai-responses" {
@@ -36,7 +37,11 @@ func ProbeEndpoint(ctx context.Context, e Endpoint, getenv func(string) string, 
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	u, err := url.Parse(e.BaseURL)
+	base := e.BaseURL
+	if base == "" && (e.Protocol == "gemini-live" || e.Protocol == "gemini_live") {
+		base = model.DefaultGeminiLiveOrigin
+	}
+	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
 		return errors.New("model endpoint has no remote address")
 	}
@@ -142,9 +147,10 @@ func isGemini(protocol string) bool {
 }
 
 func probeModelTransport(ctx context.Context, u *url.URL) error {
+	secure := u.Scheme == "https" || u.Scheme == "wss"
 	port := u.Port()
 	if port == "" {
-		if u.Scheme == "https" {
+		if secure {
 			port = "443"
 		} else {
 			port = "80"
@@ -154,7 +160,7 @@ func probeModelTransport(ctx context.Context, u *url.URL) error {
 	d := &net.Dialer{Timeout: 3 * time.Second}
 	var conn net.Conn
 	var err error
-	if u.Scheme == "https" {
+	if secure {
 		td := tls.Dialer{NetDialer: d, Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}}
 		conn, err = td.DialContext(ctx, "tcp", addr)
 	} else {

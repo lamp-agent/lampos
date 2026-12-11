@@ -93,6 +93,7 @@ type Registry struct {
 	sandboxPolicy  string
 	autoReferences map[string]bool
 	builtins       map[string]skill
+	readImport     func(context.Context, api.Scope, api.MountedSkill) (string, error)
 }
 
 // NewMemory snapshots and bundles the packages in a private development CAS.

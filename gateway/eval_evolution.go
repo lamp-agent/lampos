@@ -147,11 +147,8 @@ func (e *EvalEnvironment) ArenaDrivers(catalog registry.Store, cas skills.Bundle
 		source.Version = version
 		source.Definition.LatestVersion = version.Version
 		source.Binding.PrimarySessionID = ""
-		mounted, err := skills.NewWithPackages(ctx, e.skillsDir, nil, cas, registry.BuiltinSkillPackages())
+		mounted, err := e.evalSkillMounts(ctx, owner, cas, source)
 		if err != nil {
-			return nil, err
-		}
-		if _, err = mounted.Pinned(ctx, version.MountedSkills, version.SandboxPolicy); err != nil {
 			return nil, fmt.Errorf("resolve immutable arena skills: %w", err)
 		}
 		opts := e.Native.opts

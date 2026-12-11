@@ -14,6 +14,34 @@ servers:
   - url: /v1/agent-api
 security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
 paths:
+  /skills/import:
+    post:
+      operationId: importOwnerSkill
+      summary: Preview or import a SKILL.md for the authenticated owner
+      security: [{bearer: []}]
+      parameters:
+        - {name: preview, in: query, schema: {type: boolean, default: false}, description: Parse the document without registering it.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              additionalProperties: false
+              properties:
+                name: {type: string, description: Fallback name when omitted from frontmatter.}
+                content: {type: string, description: UTF-8 Markdown with YAML frontmatter (up to 64 KiB).}
+                overwrite: {type: boolean, default: false}
+      responses:
+        '200':
+          description: Preview of the normalized skill.
+          content: {application/json: {schema: {$ref: '#/components/schemas/SkillImport'}}}
+        '201':
+          description: Skill imported.
+          content: {application/json: {schema: {$ref: '#/components/schemas/SkillImport'}}}
+        '409': {description: A skill with this name already exists.}
+        default: {$ref: '#/components/responses/Error'}
   /admin/resilience/defcon:
     get:
       operationId: readResilienceLevel
@@ -1505,6 +1533,17 @@ components:
       description: Instruction admitted for a specific run.
       content: {application/json: {schema: {$ref: '#/components/schemas/SteerItem'}}}
   schemas:
+    SkillImport:
+      type: object
+      required: [name, description, tools, sandbox, status]
+      properties:
+        name: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,63}$'}
+        description: {type: string}
+        tools: {type: array, items: {type: string}}
+        sandbox: {type: string}
+        status: {type: string}
+        bundle_digest: {type: string}
+        version: {type: string}
     DefconSnapshot:
       type: object
       required: [level, automatic_level, manual, revision]

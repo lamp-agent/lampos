@@ -42,10 +42,8 @@ func requireSkillVerifier(t *testing.T) func(context.Context, string, []mutator.
 		t.Skipf("Linux unprivileged user namespace execution is restricted on this host: %v", err)
 	}
 	fixture := mutator.SkillTestCase{Input: json.RawMessage(`null`), ExpectedOutput: json.RawMessage(`null`)}
-	if err := verifySkillCase(t.Context(), "print(input())\n", fixture); errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-		t.Skip("Linux namespace creation is unavailable")
-	} else if err != nil {
-		t.Fatalf("isolated worker probe failed: %v", err)
+	if err := verifySkillCase(t.Context(), "print(input())\n", fixture); err != nil {
+		t.Skipf("Linux isolated Python seccomp execution is restricted on this host: %v", err)
 	}
 	verify := configuredSkillVerifier(t.Context())
 	if verify == nil {

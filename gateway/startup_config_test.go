@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,44 @@ func TestStorageDriverRejectsMySQL(t *testing.T) {
 	_, err := Load(strings.NewReader("storage: {driver: mysql}"), func(string) string { return "" })
 	if err == nil || !strings.Contains(err.Error(), "unsupported storage.driver \"mysql\": use postgres or memory") {
 		t.Fatalf("expected available storage drivers in validation error, got %v", err)
+	}
+}
+
+func TestLocalVoicePreset(t *testing.T) {
+	file, err := os.Open(filepath.Join("..", "deploy", "configs", "lamp.voice-local.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	emptyEnv := func(string) string { return "" }
+	cfg, err := Load(file, emptyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateStart(Roles{Gateway: true, Harness: true, Realtime: true}, emptyEnv); err != nil {
+		t.Fatal(err)
+	}
+	clients, err := newClients(cfg.Providers, emptyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clients.realtimeFor(t.Context(), providers.DotRealtime); err != nil {
+		t.Fatal(err)
+	}
+	route := cfg.Providers.Routes[providers.DotRealtime]
+	if len(route) != 1 {
+		t.Fatalf("unexpected realtime route %v", route)
+	}
+	call := cfg.Providers.Endpoints[route[0]]
+	if call.Protocol != "composed-sts" {
+		t.Fatalf("unexpected call protocol %q", call.Protocol)
+	}
+	for name, protocol := range map[string]string{call.ASR: "openai-asr", call.Chat: "openai-chat", call.TTS: "openai-tts"} {
+		e := cfg.Providers.Endpoints[name]
+		u, err := url.Parse(e.BaseURL)
+		if err != nil || u.Hostname() != "127.0.0.1" || e.Protocol != protocol || e.APIKeyEnv != "" {
+			t.Errorf("expected local %s endpoint for %q", protocol, name)
+		}
 	}
 }
 

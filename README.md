@@ -21,11 +21,9 @@
 
 ---
 
-**LampOS** is an enterprise-grade, horizontally scalable, self-evolving **Personal Agent Operating System** written in Go and Next.js.
+**LampOS** gives each user a persistent personal agent, **Lumi**, and a team of specialists. Talk to Lumi, connect the accounts it can use, and review its proposed actions from the web workbench or a messaging channel.
 
-Most open-source agent frameworks run as fragile local scripts or single-process event loops. **LampOS** gives every user a persistent, multi-tenant AI companion (**Lumi**) and specialist swarm backed by **PostgreSQL 17 durable execution leases**, **Firecracker/gVisor hardware-isolated sandboxes**, **LiveKit WebRTC full-duplex voice & video calls**, **4-layer bi-temporal Knowledge Graph memory**, and a **statistically gated Bounded Recursive Self-Improvement (RSI 2.0)** loop.
-
-Scale from a **single binary (`lampd`)** on your laptop to **7 stateless Kubernetes microservices** serving thousands of concurrent tenants without rewriting a single agent.
+Run the Go services together as `lampd` on a laptop or deploy them separately on Kubernetes. PostgreSQL holds conversation history and execution leases so another worker can resume an interrupted run.
 
 ---
 
@@ -46,18 +44,19 @@ Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Ca
 
 ---
 
-## Why LampOS?
+## Working with Lumi
 
-| Capability | **LampOS** | OpenClaw / Local Assistants | LangGraph / CrewAI | Dify / Coze | OpenHands / Computer Agents |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **Multi-Tenant Horizontal Scale-Out** | **Native** (PG17 Leases + Valkey Cluster + 7 K8s services) | Single-user local daemon | Framework only | Workflow SaaS | Per-session worker |
-| **Durable Crash Recovery & Rewind** | **Fenced PG epochs + zero-copy Fork & CAS Rewind** | Manual restart | Checkpointer only | Basic retry | Container restart |
-| **Hard Sandbox Isolation + Egress** | **Firecracker vsock + gVisor + Docker + Edge RW/Exec** | Local host shell | Bring your own | Code node only | Docker sandbox |
-| **Full-Duplex Voice & Video Calls** | **Native LiveKit WebRTC (Opus+VP8) + Semantic EOU** | External plugins | None | Voice TTS/ASR only | None |
-| **Cognitive Memory Architecture** | **4-Layer Bi-Temporal KG + 2-Hop PPR + pgvector HNSW** | Markdown files | Vector store / KV | RAG knowledge base | Short context |
-| **Self-Evolution (Bounded RSI)** | **Seccomp Skill Synth + Pareto Arena + SPRT Canary** | None | None | Manual prompt edit | None |
-| **Zero-Trust Security & Compliance** | **IFC Taint Tracking + DEFCON + OIDC SSO + GDPR Saga** | Host trust | DIY | RBAC only | Container isolation |
-| **24/7 IM Channels & Open Interop** | **Telegram · Slack · Discord · Feishu + MCP + A2A** | IM plugins | Custom integrations | Webhooks | GitHub / CLI |
+| Surface | What you can do |
+| --- | --- |
+| **Memory Studio** | Edit your core profile, search remembered facts and procedures, and explore the graph connecting them. |
+| **Connections Hub** | Link personal accounts with OAuth. Personal SaaS tools let Lumi find a Gmail message, schedule a Google Calendar event, open a GitHub or Linear issue, or append a note in Notion. |
+| **Outbound MCP Hub** | Open **Connections → Plugins & MCP** to browse servers by category, check their transport and required environment variables, and install one for your account. |
+| **Automations & Pulse** | Set a one-time reminder, schedule a recurring run, or let a batch of incoming events trigger work in a session. |
+| **Semantic approvals (HITL)** | Review the proposed action, target and arguments before approving, editing or rejecting it. Telegram, Slack and Feishu also support approve/reject buttons when configured. |
+| **Agent Hub** | Choose **Import SKILL.md** to preview and import an OpenClaw or Claude skill from a Markdown file or pasted text. From a terminal, run `lampd import-skill ./my-skill --out ./skills`. |
+| **Voice & Video Studio** | Gemini Live streams audio and camera or screen frames over a provider WebSocket. For local voice, pair Ollama with Whisper for transcription and Piper or MOSS-TTS for speech through OpenAI-compatible endpoints. [Local voice stack preset](deploy/configs/lamp.voice-local.yaml) |
+| **Messaging channels** | Connect WhatsApp through the Meta Cloud API or route inbound email through a signed webhook. Lumi replies in the originating chat or email thread. [Channel configuration examples](deploy/configs/lamp.production.example.yaml) |
+| **Installable workbench (PWA)** | Install LampOS from a supported browser to open it in its own window. The service worker caches public app assets. Conversations and account requests use the network. |
 
 ---
 
@@ -65,7 +64,7 @@ Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Ca
 
 ### Option 1 · One-Command Docker Compose (Recommended)
 
-Boots PostgreSQL 17 (`pgvector`, 29 versioned migrations), Valkey 8, MinIO CAS, `lampd`, and the LampOS Next.js Workbench:
+This starts PostgreSQL 17 with `pgvector`, Valkey 8, MinIO CAS, `lampd`, and the Next.js workbench.
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
@@ -139,7 +138,7 @@ Every service boundary is enforced in CI by [`internal/archtest`](internal/archt
 ### 5. Enterprise IAM, OAuth Token Vault & 24/7 IM Channels
 - **Native OIDC PKCE/JWKS SSO** and **Organization / Workspace RBAC** (`owner` / `admin` / `member` / `viewer`).
 - **Envelope-Encrypted Personal OAuth Token Vault**: Stores user tokens wrapped via KMS/local KEKs and mints short-lived, scope-narrowed tool leases on demand — raw refresh tokens never enter model context.
-- **Native IM Connectors**: Signed webhook ingress & durable outbox replies for **Telegram**, **Slack**, **Discord**, and **Feishu (Lark)**.
+- **Messaging connectors** accept authenticated events from Telegram, Slack, Discord, Feishu (Lark), WhatsApp and inbound email. A durable outbox delivers replies.
 - **Zero-Trust Security**: Information Flow Control (IFC) taint tracking, isolated Intent Verifier, `DEFCON` graceful degradation controller, and a fenced cross-plane **GDPR Erasure Saga** emitting signed compliance receipts.
 
 ### 6. Cloud-Native Production Delivery

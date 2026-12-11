@@ -128,15 +128,22 @@ func TestRealtimeRouteAssemblyAndCapacity(t *testing.T) {
 	cfg.Endpoints["asr"] = ep("openai-asr", "http://asr.invalid/v1")
 	cfg.Endpoints["tts"] = ep("openai-tts", "http://tts.invalid/v1")
 	cfg.Endpoints["native"] = ep("openai_realtime", "wss://model.invalid/v1/realtime")
+	cfg.Endpoints["gemini"] = ep("gemini-live", "")
+	cfg.Endpoints["geminiAlias"] = ep("gemini_live", "wss://model.invalid")
 	cfg.Endpoints["sim"] = ep("scripted-loopback", "")
 	cfg.Endpoints["mod"] = Endpoint{Protocol: "composed_sts", ASR: "asr", Chat: "a", TTS: "tts", MaxConcurrency: 1, Timeout: time.Minute}
-	cfg.Routes[DotRealtime] = []string{"mod", "native", "sim"}
+	cfg.Routes[DotRealtime] = []string{"mod", "native", "gemini", "geminiAlias", "sim"}
 	if _, err := NewRegistry(cfg); err != nil {
 		t.Fatal(err)
 	}
 	endpoints, err := NewRealtimeEndpoints(cfg, map[string]ChatProvider{"a": Loopback{}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"gemini", "geminiAlias"} {
+		if endpoints[name] == nil {
+			t.Fatal("missing Gemini Live factory route", name)
+		}
 	}
 	ctx := context.Background()
 	for _, name := range []string{"mod", "sim"} {
