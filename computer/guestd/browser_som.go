@@ -21,6 +21,16 @@ import (
 
 func (s *Server) browserObservation(ctx context.Context, page *websocket.Conn, q wire.DesktopRequest, command cdpCommand) (json.RawMessage, error) {
 	if q.Action != "snapshot" && !q.AnnotateSoM {
+		if q.Action == "screenshot" {
+			unlock, err := s.tabs.lockCapture(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if _, err := browserCall(ctx, page, cdpCommand{ID: 3, Method: "Page.bringToFront", Params: json.RawMessage("{}")}); err != nil {
+				return nil, err
+			}
+		}
 		out, err := browserCall(ctx, page, command)
 		if err != nil {
 			return nil, err
@@ -68,6 +78,14 @@ func (s *Server) browserObservation(ctx context.Context, page *websocket.Conn, q
 		}
 	} else {
 		snapshot, refs = p.snapshot(q)
+	}
+	unlock, err := s.tabs.lockCapture(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if _, err := browserCall(ctx, page, cdpCommand{ID: 3, Method: "Page.bringToFront", Params: json.RawMessage("{}")}); err != nil {
+		return nil, err
 	}
 	out, err := browserCall(ctx, page, command)
 	if err != nil {

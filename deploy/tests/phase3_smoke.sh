@@ -132,6 +132,8 @@ for role in runtime computerd gateway; do
   fi
   services+=("$run_id-$role")
   docker run -d "${common[@]}" --name "$run_id-$role" "${envargs[@]}" \
+    --tmpfs /tmp:rw,noexec,nosuid,size=16m,uid=65534,gid=65534,mode=0700 \
+    --env LAMP_AUDIT_DIR=/tmp/lamp-audit \
     --env "LAMP_LISTEN=127.0.0.1:$port" --mount "type=bind,source=$work/app,target=/app,readonly" \
     busybox:1.37 /app/lamp-"$role" "${args[@]}" >/dev/null
   probe=readyz

@@ -24,6 +24,7 @@ type browserTabs struct {
 	bySession map[string]browserTarget
 	locks     map[string]*tabLock
 	grounding map[string]browserGrounding
+	capture   chan struct{}
 }
 
 type tabLock struct {
@@ -66,6 +67,23 @@ func (b *browserTabs) lock(ctx context.Context, session string) (func(), error) 
 		return nil, ctx.Err()
 	case l.held <- struct{}{}:
 		return sync.OnceFunc(func() { <-l.held; drop() }), nil
+	}
+}
+
+// Viewport capture shares one browser window across tabs; serialize tab
+// activation and capture so concurrent tabs do not occlude one another.
+func (b *browserTabs) lockCapture(ctx context.Context) (func(), error) {
+	b.mu.Lock()
+	if b.capture == nil {
+		b.capture = make(chan struct{}, 1)
+	}
+	ch := b.capture
+	b.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case ch <- struct{}{}:
+		return sync.OnceFunc(func() { <-ch }), nil
 	}
 }
 

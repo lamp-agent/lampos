@@ -1,15 +1,21 @@
 """Bounded CDP bridge inside one owner's desktop network namespace."""
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 import http.client
 import io
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 from PIL import Image, ImageDraw
 import websocket
@@ -752,29 +758,44 @@ def execute(browser, request):
     raise ValueError("unsupported browser operation")
 
 
+@contextmanager
+def browser_lock():
+    lock_dir = os.path.dirname(STATE_DB)
+    if fcntl is None or not os.path.isdir(lock_dir):
+        yield
+        return
+    with open(os.path.join(lock_dir, "browser-cdp.lock"), "a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def main():
     request = json.load(sys.stdin)
     session = request.get("session_id")
     if (not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session)
             or re.fullmatch(r"(?:AUX|CON|NUL|PRN|COM[0-9]|LPT[0-9])", session, re.IGNORECASE)):
         raise ValueError("invalid session")
-    if sys.argv[1:] == ["--close-session"]:
-        resolve(session, close=True)
-        return
-    for attempt in range(40):
+    with browser_lock():
+        if sys.argv[1:] == ["--close-session"]:
+            resolve(session, close=True)
+            return
+        for attempt in range(40):
+            try:
+                target = resolve(session)
+                connection = websocket.create_connection("ws://127.0.0.1:9222/devtools/page/" + target,
+                                                         timeout=5, suppress_origin=True)
+                break
+            except OSError:
+                if attempt == 39:
+                    raise
+                time.sleep(0.1)
         try:
-            target = resolve(session)
-            connection = websocket.create_connection("ws://127.0.0.1:9222/devtools/page/" + target,
-                                                     timeout=5, suppress_origin=True)
-            break
-        except OSError:
-            if attempt == 39:
-                raise
-            time.sleep(0.1)
-    try:
-        json.dump(execute(Browser(connection, target), request), sys.stdout, separators=(",", ":"))
-    finally:
-        connection.close()
+            json.dump(execute(Browser(connection, target), request), sys.stdout, separators=(",", ":"))
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":
