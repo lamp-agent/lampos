@@ -120,7 +120,7 @@ import json, sys, re, math, statistics, datetime, collections, itertools
 import functools, decimal, fractions, csv, io, hashlib, base64, unicodedata
 import string, textwrap
 
-resource.setrlimit(resource.RLIMIT_AS, (96 << 20, 96 << 20))
+resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
 resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
@@ -147,9 +147,11 @@ policy = seccomp.seccomp_init(kill_process)
 if not policy:
     raise SystemExit(1)
 for call in (
-    b'read', b'write', b'close', b'exit', b'exit_group', b'brk', b'mmap',
+    b'read', b'write', b'writev', b'close', b'exit', b'exit_group', b'brk', b'mmap',
     b'mremap', b'mprotect', b'munmap', b'madvise', b'futex', b'rt_sigreturn',
-    b'rt_sigaction', b'rt_sigprocmask', b'clock_gettime', b'fstat', b'lseek',
+    b'rt_sigaction', b'rt_sigprocmask', b'sigaltstack', b'clock_gettime', b'fstat',
+    b'lseek', b'getrandom', b'rseq', b'fcntl', b'prlimit64', b'getpid', b'gettid',
+    b'getuid', b'geteuid', b'getgid', b'getegid', b'sched_yield', b'restart_syscall',
 ):
     number = seccomp.seccomp_syscall_resolve_name(call)
     if number >= 0 and seccomp.seccomp_rule_add(policy, allow, number, 0) != 0:

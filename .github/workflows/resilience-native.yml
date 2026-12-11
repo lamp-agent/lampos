@@ -24,12 +24,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $gcc = (Get-Command gcc.exe -CommandType Application -ErrorAction Stop).Source
-          $library = & $gcc --print-file-name=libsynchronization.a
-          if ($LASTEXITCODE -ne 0 -or ![IO.Path]::IsPathRooted($library) -or !(Test-Path -LiteralPath $library -PathType Leaf)) {
+          $selected = $null
+          foreach ($cmd in Get-Command gcc.exe -CommandType Application -All -ErrorAction Stop) {
+            $candidate = $cmd.Source
+            $library = & $candidate --print-file-name=libsynchronization.a 2>$null
+            if ($LASTEXITCODE -eq 0 -and $library -and [IO.Path]::IsPathRooted($library) -and (Test-Path -LiteralPath $library -PathType Leaf)) {
+              $selected = $candidate
+              break
+            }
+          }
+          if (-not $selected) {
             throw 'The installed MinGW-w64 compiler does not support the Go race detector.'
           }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path $gcc)
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path $selected)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value 'CC=gcc.exe'
       - name: Verify architecture and local resilience controls
         run: go test -race -count=1 ./internal/archtest ./pkg/resilience/...

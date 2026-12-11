@@ -22,7 +22,10 @@ cleanup() {
   fi
   if [[ "$status" != 0 ]]; then
     if [[ -s "$work/hands.log" ]]; then tail -40 "$work/hands.log"; fi
-    for service in "${services[@]}"; do docker logs --tail 40 "$service" 2>/dev/null; done
+    for service in "${services[@]}"; do
+      echo "=== container logs: $service ===" >&2
+      docker logs --tail 60 "$service" 2>&1 || true
+    done
   fi
   for service in "${services[@]}"; do docker rm -f "$service" >/dev/null 2>&1; done
   if [[ "$scenario" == computer ]]; then
@@ -46,6 +49,10 @@ wait_http() {
   fi
   for _ in {1..70}; do
     if "${check[@]}" "$target" 2>/dev/null; then return; fi
+    if [[ -n "${3:-}" ]] && [[ "$(docker inspect -f '{{.State.Running}}' "$3" 2>/dev/null || true)" == "false" ]]; then
+      echo "Container $3 exited before becoming ready at $target" >&2
+      return 1
+    fi
     sleep 1
   done
   echo "Local service did not become ready at $target" >&2
@@ -125,7 +132,7 @@ for role in runtime computerd gateway; do
     busybox:1.37 /app/lamp-"$role" "${args[@]}" >/dev/null
   probe=readyz
   if [[ "$role" == computerd ]]; then probe=healthz; fi
-  wait_http "http://127.0.0.1:$port/$probe" "$run_id-fixture"
+  wait_http "http://127.0.0.1:$port/$probe" "$run_id-fixture" "$run_id-$role"
 done
 docker run --rm "${common[@]}" "${fixture_mount[@]}" --env LAMP_SMOKE_LOGIN \
   python:3.12-alpine python -B /fixture.py distributed

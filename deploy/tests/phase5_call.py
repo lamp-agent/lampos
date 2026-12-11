@@ -9,8 +9,10 @@ inputs; the service RPCs, media transport, storage and playback acks are real.
 import contextlib
 import io
 import json
+import math
 import os
 import secrets
+import struct
 import subprocess
 import tempfile
 import time
@@ -27,7 +29,10 @@ from websockets.sync.client import connect
 from phase4_recovery import HTTP, ROOT, Model, base, call, check, cluster, database, listen, request, status, until
 
 
-INPUT_PCM = b"\x00\x20\x00\xe0" * 2400    # 200 ms, 24 kHz mono signed PCM16
+INPUT_PCM = b"".join(
+    struct.pack("<h", int(16000 * math.sin(2 * math.pi * 700 * i / 24000)))
+    for i in range(4800)
+)    # 200 ms, 24 kHz mono signed PCM16 speech-band tone
 OUTPUT_PCM = b"\xb0\x04\x50\xfb" * 1200   # 100 ms
 SPOKEN = ("shared spoken one", "shared spoken two", "private spoken one", "private spoken two")
 

@@ -712,6 +712,11 @@ def store_refs(target, refs):
 
 def execute(browser, request):
     action = request["action"]
+    if action in (
+        "snapshot", "screenshot", "click", "type", "fill", "select",
+        "press", "scroll", "hover", "download", "extract",
+    ):
+        browser.call("Page.bringToFront")
     if action == "navigate":
         store_refs(browser.target, {})
         return browser.call("Page.navigate", {"url": request["url"]})

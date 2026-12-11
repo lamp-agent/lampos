@@ -18,6 +18,7 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v3"
+	agentreg "github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/identity"
 	"github.com/redis/go-redis/v9"
@@ -44,7 +45,7 @@ func TestPostgresOIDCThroughSplitGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{Storage: StorageConfig{Driver: "postgres"}, OrganizationRBAC: OrganizationRBACConfig{Enabled: true}}
-	runtime := &service{config: cfg, roles: Roles{Harness: true}, db: db, repo: store.NewPostgres(db), runtimeAuthority: authorities[identity.Runtime]}
+	runtime := &service{config: cfg, roles: Roles{Harness: true}, db: db, agents: agentreg.NewPostgres(db), repo: store.NewPostgres(db), runtimeAuthority: authorities[identity.Runtime]}
 	internal := http.NewServeMux()
 	runtime.mountBrain(internal)
 	server := httptest.NewServer(internal)

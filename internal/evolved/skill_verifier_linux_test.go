@@ -30,6 +30,17 @@ func requireSkillVerifier(t *testing.T) func(context.Context, string, []mutator.
 	if err := probe.Run(); err != nil {
 		t.Skip("libseccomp is unavailable")
 	}
+	usernsProbe := exec.CommandContext(t.Context(), skillPython, "-I", "-S", "-c", "pass")
+	usernsProbe.Dir = "/"
+	usernsProbe.Env = []string{"LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC"}
+	usernsProbe.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}},
+	}
+	if err := usernsProbe.Run(); err != nil {
+		t.Skipf("Linux unprivileged user namespace execution is restricted on this host: %v", err)
+	}
 	fixture := mutator.SkillTestCase{Input: json.RawMessage(`null`), ExpectedOutput: json.RawMessage(`null`)}
 	if err := verifySkillCase(t.Context(), "print(input())\n", fixture); errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skip("Linux namespace creation is unavailable")

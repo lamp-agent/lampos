@@ -226,13 +226,18 @@ func (r *Registry) lookupBundle(ctx context.Context, digest, name string) (skill
 	return s, nil
 }
 
-// confinedFS exposes the traversal-resistant os.Root to io/fs.
+// confinedFS exposes the traversal-resistant os.Root to io/fs without relying on
+// dirfd-relative paths that os.DirEntry.Info can misresolve on earlier Go 1.24 releases.
 type confinedFS struct {
 	root *os.Root
 }
 
 func (c confinedFS) Open(name string) (fs.File, error) {
 	return c.root.Open(name)
+}
+
+func (c confinedFS) Stat(name string) (fs.FileInfo, error) {
+	return c.root.Lstat(name)
 }
 
 // NewFS reads one skill per child directory. Each package is confined to its own root.
@@ -372,7 +377,7 @@ func packageFiles(ctx context.Context, filesystem fs.FS) (map[string]string, err
 			return err
 		}
 		defer file.Close()
-		before, err := d.Info()
+		before, err := fs.Stat(filesystem, p)
 		if err != nil {
 			return err
 		}
