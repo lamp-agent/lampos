@@ -144,7 +144,7 @@ const sessionAuth = ` FROM sessions s JOIN dots d ON d.id=s.dot_id JOIN users u 
  JOIN agent_definitions a ON a.id=s.agent_id JOIN user_agent_bindings b ON b.agent_id=a.id AND b.user_id=u.id
  LEFT JOIN users creator ON creator.id=a.owner_user_id
  WHERE s.id=$1 AND s.agent_id=$2 AND u.tenant_id=sha256(convert_to($3,'UTF8')) AND u.subject=$4
- AND s.status='ACTIVE' AND a.status='ACTIVE' AND b.enabled
+ AND NOT u.erasing AND s.status='ACTIVE' AND a.status='ACTIVE' AND b.enabled
  AND (a.visibility='SYSTEM' OR a.owner_user_id=u.id OR a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id)
  AND ((s.app_id IS NULL AND left($3,4)<>'app.') OR ($3='app.'||s.app_id AND EXISTS(SELECT FROM tenant_apps ta WHERE ta.id=s.app_id AND ta.status='ACTIVE' AND ta.allowed_agent_ids ? s.agent_id)))`
 

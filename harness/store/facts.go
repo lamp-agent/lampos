@@ -38,23 +38,36 @@ func (m *Memory) Put(ctx context.Context, f harness.Memory) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.putFactLocked(f)
+}
+
+func (m *Memory) putFactLocked(f harness.Memory) error {
 	primary := m.sessions[m.primaries[f.Owner]]
 	if primary == nil || primary.session.DotID != f.DotID {
 		return ErrNotFound
 	}
-	if old, ok := m.facts[f.ID]; ok && (old.Owner != f.Owner || old.DotID != f.DotID || old.AgentID != f.AgentID || old.Scope != f.Scope) {
+	if m.studio != nil {
+		if _, retired := m.studio.superseded[f.ID]; retired {
+			return api.ErrConflict
+		}
+	}
+	if old, ok := m.facts[f.ID]; ok && (old.SupersededAt != nil || old.Owner != f.Owner || old.DotID != f.DotID || old.AgentID != f.AgentID || old.Scope != f.Scope) {
 		return api.ErrConflict
 	}
 	if m.facts == nil {
 		m.facts = make(map[string]harness.Memory)
 	}
 	m.facts[f.ID] = f
+	m.bumpMemoryGenerationLocked(f.Owner)
+	return nil
+}
+
+func (m *Memory) bumpMemoryGenerationLocked(owner api.Scope) {
 	if m.memoryGen == nil {
 		m.memoryGen = make(map[api.Scope]uint64)
 	}
-	m.memoryGen[f.Owner]++
-	m.bumpMutationLocked(f.Owner)
-	return nil
+	m.memoryGen[owner]++
+	m.bumpMutationLocked(owner)
 }
 
 func (m *Memory) SearchAgent(ctx context.Context, owner api.Scope, dotID, agentID string, includeGlobal bool, query string) ([]harness.Memory, error) {
@@ -75,7 +88,7 @@ func (m *Memory) SearchAgent(ctx context.Context, owner api.Scope, dotID, agentI
 	}
 	out := make([]harness.Memory, 0)
 	for _, f := range m.facts {
-		if f.Owner == owner && f.DotID == dotID && ((includeGlobal && f.Scope == harness.UserGlobal) || (f.AgentID == agentID && f.Scope == harness.AgentScoped)) && strings.Contains(f.Fact, query) {
+		if f.SupersededAt == nil && f.Owner == owner && f.DotID == dotID && ((includeGlobal && f.Scope == harness.UserGlobal) || (f.AgentID == agentID && f.Scope == harness.AgentScoped)) && strings.Contains(f.Fact, query) {
 			out = append(out, f)
 		}
 	}

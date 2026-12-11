@@ -103,6 +103,51 @@ func (s *service) mountChannels(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/channels/replies/{app_id}", s.deliverChannelReply)
 }
 
+func (s *service) mountChannelCatalog(mux *http.ServeMux) {
+	if s.roles.Gateway {
+		mux.HandleFunc("GET "+agentAPIPrefix+"/channels", s.authenticated(s.listChannelCatalog))
+	}
+}
+
+func (s *service) listChannelCatalog(w http.ResponseWriter, r *http.Request, owner api.Scope) {
+	type channel struct {
+		ID          string `json:"id"`
+		Provider    string `json:"provider"`
+		AgentID     string `json:"agent_id"`
+		BotName     string `json:"bot_name"`
+		WebhookPath string `json:"webhook_path"`
+	}
+	type provider struct {
+		Provider   string `json:"provider"`
+		Configured bool   `json:"configured"`
+	}
+	bindings := []channel{}
+	configured := map[string]bool{}
+	if s.channels != nil {
+		principal, app := appCaller(r.Context())
+		for _, binding := range s.channels.bindings {
+			c := binding.config
+			if !app || owner.TenantID != "app."+c.AppID || principal.Policy.ID != c.AppID || !slices.Contains(principal.Policy.Allowed, c.AgentID) {
+				continue
+			}
+			configured[c.Provider] = true
+			bindings = append(bindings, channel{
+				ID: c.ID, Provider: c.Provider, AgentID: c.AgentID, BotName: c.BotName,
+				WebhookPath: "/v1/channels/" + c.Provider + "/" + c.ID + "/" + channels.ValidPath(c.Provider),
+			})
+		}
+		slices.SortFunc(bindings, func(a, b channel) int { return strings.Compare(a.ID, b.ID) })
+	}
+	catalog := make([]provider, 0, 6)
+	for _, name := range []string{"telegram", "slack", "discord", "feishu", "whatsapp", "email"} {
+		catalog = append(catalog, provider{Provider: name, Configured: configured[name]})
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Channels []channel  `json:"channels"`
+		Catalog  []provider `json:"catalog"`
+	}{Channels: bindings, Catalog: catalog})
+}
+
 func channelDigest(values ...string) string {
 	return sha256Hex(envelope.Context(values...))
 }

@@ -42,6 +42,7 @@ type Memory struct {
 	checkpointNumbers    map[string]uint64
 	lastCheckpointNo     uint64
 	swarmBudgets         map[string]*memSwarmBudget
+	studio               *memoryStudioState
 	plans                map[string][]plan.Ledger
 	swarmGroups          map[string]*memorySwarm
 	swarmMembers         map[string]*memorySwarm

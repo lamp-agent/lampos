@@ -411,6 +411,10 @@ func (s *service) mountBrain(mux *http.ServeMux) {
 			s.rpcCallMemory(w, r)
 			return
 		}
+		if method == "Memory" {
+			s.rpcMemory(w, r)
+			return
+		}
 		if method == "Timeline" {
 			s.rpcTimeline(w, r)
 			return

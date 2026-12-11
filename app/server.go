@@ -184,6 +184,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 	}
 	for _, path := range []string{
 		"/auth/passwordless", "/auth/refresh", "/auth/token", "/me", "/me/agents", "/me/agents/{aid}/install",
+		"/auth/oidc/providers", "/auth/oidc/{provider}/login", "/auth/oidc/{provider}/callback",
 		"/agents", "/agents/{aid}", "/agents/{aid}/versions", "/agents/{aid}/sessions", "/agents/{aid}/messages",
 		"/sessions/{sid}", "/sessions/{sid}/messages", "/sessions/{sid}/events", "/sessions/{sid}/runs",
 		"/sessions/{sid}/steer", "/sessions/{sid}/queue", "/sessions/{sid}/queue/{item}", "/sessions/{sid}/queue/{item}/promote-to-steer",
@@ -227,6 +228,15 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		"GET /bff/v1/edge/devices", "DELETE /bff/v1/edge/devices/{device_id}",
 		"DELETE /bff/v1/edge/devices/{device_id}/mounts/{mount_id}",
 		"GET /bff/v1/sessions/{sid}/edge-mount", "PUT /bff/v1/sessions/{sid}/edge-mount", "DELETE /bff/v1/sessions/{sid}/edge-mount",
+		"GET /bff/v1/memory/core", "PUT /bff/v1/memory/core", "GET /bff/v1/memory/core/export", "POST /bff/v1/memory/core/import",
+		"GET /bff/v1/memory/items", "POST /bff/v1/memory/items", "DELETE /bff/v1/memory/items/{memory_id}",
+		"GET /bff/v1/memory/graph", "POST /bff/v1/memory/consolidate",
+		"GET /bff/v1/triggers", "POST /bff/v1/triggers", "GET /bff/v1/triggers/{trigger_id}",
+		"PUT /bff/v1/triggers/{trigger_id}", "DELETE /bff/v1/triggers/{trigger_id}", "POST /bff/v1/triggers/{trigger_id}/events",
+		"GET /bff/v1/connectors", "POST /bff/v1/connectors/{provider}/authorize", "DELETE /bff/v1/connectors/{connection_id}",
+		"GET /bff/v1/channels",
+		"GET /bff/v1/orgs", "POST /bff/v1/orgs", "GET /bff/v1/orgs/{org_id}/members",
+		"PUT /bff/v1/orgs/{org_id}/members/{user_id}", "DELETE /bff/v1/orgs/{org_id}/members/{user_id}",
 	} {
 		routes.Handle(route, ownerProxy)
 	}
@@ -436,7 +446,7 @@ func upstreamPath(p string) string {
 			if p == "/auth/token" {
 				return "/v1/agent-api" + p
 			}
-		case "specialists", "agents", "runs", "edge", "mission-control", "canvases", "plugins":
+		case "specialists", "agents", "runs", "edge", "mission-control", "canvases", "plugins", "memory", "triggers", "channels":
 			return "/v1/agent-api" + p
 		case "me":
 			if len(parts) > 1 && parts[1] == "agents" {

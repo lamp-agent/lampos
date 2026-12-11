@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
@@ -143,6 +144,66 @@ func TestMemoryFactOwnershipAndSearchLimit(t *testing.T) {
 	if err != nil || len(got) != store.MemorySearchLimit || got[0].ID != "00000000-0000-4000-8000-000000000000" {
 		t.Fatal(len(got), err)
 	}
+}
+
+func TestMemoryStudioRetiredFactsCannotBeRecalledOrReinserted(t *testing.T) {
+	ctx := t.Context()
+	repo := store.NewMemory()
+	owner := api.Scope{TenantID: "studio", UserID: "owner"}
+	dot, session, err := repo.EnsureDot(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	fact := harness.Memory{Owner: owner, DotID: dot.ID, Scope: harness.UserGlobal, Fact: "use a printed checklist"}
+	fact.ValidFrom = now.Add(-time.Second)
+	earlier, err := repo.PutFactStudio(ctx, fact, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact.ValidFrom = now
+	latest, err := repo.PutFactStudio(ctx, fact, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fact
+	legacy.ID = "00000000-0000-4000-8000-000000000000"
+	legacy.SupersededAt = &now
+	if err := repo.Put(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	assertRecall := func(ids ...string) {
+		t.Helper()
+		facts, err := repo.SearchAgent(ctx, owner, dot.ID, api.DefaultAgentID, true, fact.Fact)
+		if err != nil || len(facts) != len(ids) {
+			t.Fatalf("recall returned %d facts, want %d: %v", len(facts), len(ids), err)
+		}
+		for i, id := range ids {
+			if facts[i].ID != id {
+				t.Fatalf("recall returned %s, want %s", facts[i].ID, id)
+			}
+		}
+	}
+	before, err := repo.MemoryGeneration(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := repo.ConsolidateStudio(ctx, owner); count != 1 || err != nil {
+		t.Fatalf("consolidated %d facts, want 1: %v", count, err)
+	}
+	if after, err := repo.MemoryGeneration(ctx, session); after <= before || err != nil {
+		t.Fatalf("memory generation after consolidation is %d, was %d: %v", after, before, err)
+	}
+	assertRecall(latest.ID)
+	if err := repo.DeleteFact(ctx, owner, latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []store.StudioMemoryRecord{earlier, latest} {
+		if err := repo.Put(ctx, row.Memory); !errors.Is(err, api.ErrConflict) {
+			t.Fatalf("rewrote retired fact %s: %v", row.ID, err)
+		}
+	}
+	assertRecall()
 }
 
 func TestAgentMemorySQLScopes(t *testing.T) {

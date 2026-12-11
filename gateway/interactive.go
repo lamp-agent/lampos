@@ -19,6 +19,8 @@ const agentAPIPrefix = "/v1/agent-api"
 func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 	s.mountCanvas(mux)
 	s.mountPulse(mux)
+	s.mountMemoryStudio(mux)
+	s.mountChannelCatalog(mux)
 	s.mountEvolution(mux)
 	mux.HandleFunc("POST "+agentAPIPrefix+"/auth/token", s.exchangeApp)
 	s.mountAgentCatalog(mux, agentAPIPrefix)

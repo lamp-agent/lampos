@@ -170,6 +170,142 @@ func TestEdgeOwnerProxyRoutes(t *testing.T) {
 	}
 }
 
+func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
+	const (
+		loginPath    = "/v1/auth/oidc/example/login"
+		callbackPath = "/v1/auth/oidc/example/callback"
+		providerURL  = "https://login.example.test/authorize?state=example"
+		coreBody     = `{"expected_version":0,"content":"# Identity\nExample"}`
+	)
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != r.Header.Get("X-Expected-URI") || r.Method != r.Header.Get("X-Expected-Method") {
+			t.Errorf("upstream got %s %s", r.Method, r.URL.RequestURI())
+		}
+		auth := "Bearer owner"
+		if strings.HasPrefix(r.URL.Path, "/v1/auth/oidc/") {
+			auth = ""
+		}
+		if r.Header.Get("Authorization") != auth {
+			t.Errorf("upstream credentials on %s", r.URL.Path)
+		}
+		if r.Method == http.MethodPut && r.URL.Path == "/v1/agent-api/memory/core" {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != coreBody || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("memory edit body changed at the BFF")
+			}
+		}
+		if r.Method == http.MethodPut && r.URL.Path == "/v1/agent-api/triggers/trigger-1" && r.Header.Get("If-Match") != `"7"` {
+			t.Error("trigger revision precondition lost at the BFF")
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.URL.Path {
+		case loginPath:
+			http.SetCookie(w, &http.Cookie{Name: "oidc-proof", Value: "example", Path: "/", HttpOnly: true})
+			http.Redirect(w, r, providerURL, http.StatusFound)
+		case callbackPath:
+			if c, err := r.Cookie("oidc-proof"); err != nil || c.Value != "example" {
+				t.Error("OIDC proof cookie lost at the BFF")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer up.Close()
+	server, err := Open(t.Context(), Config{GatewayURL: up.URL, ViewDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	const agent = "/v1/agent-api"
+	const root = "/v1"
+	routes := []struct {
+		method, path, prefix string
+		public               bool
+	}{
+		{"GET", "/memory/core?agent_id=dot-default", agent, false},
+		{"PUT", "/memory/core", agent, false},
+		{"GET", "/memory/core/export?format=soul_md", agent, false},
+		{"POST", "/memory/core/import", agent, false},
+		{"GET", "/memory/items?q=search+terms&kind=FACT&limit=10", agent, false},
+		{"POST", "/memory/items", agent, false},
+		{"DELETE", "/memory/items/item-1", agent, false},
+		{"GET", "/memory/graph?q=project", agent, false},
+		{"POST", "/memory/consolidate", agent, false},
+		{"GET", "/triggers", agent, false},
+		{"POST", "/triggers", agent, false},
+		{"GET", "/triggers/trigger-1", agent, false},
+		{"PUT", "/triggers/trigger-1", agent, false},
+		{"DELETE", "/triggers/trigger-1", agent, false},
+		{"POST", "/triggers/trigger-1/events", agent, false},
+		{"GET", "/connectors", root, false},
+		{"POST", "/connectors/github/authorize", root, false},
+		{"DELETE", "/connectors/connection-1", root, false},
+		{"GET", "/channels", agent, false},
+		{"GET", "/orgs", root, false},
+		{"POST", "/orgs", root, false},
+		{"GET", "/orgs/org-1/members", root, false},
+		{"PUT", "/orgs/org-1/members/user-1", root, false},
+		{"DELETE", "/orgs/org-1/members/user-1", root, false},
+		{"GET", "/auth/oidc/providers", root, true},
+		{"GET", "/auth/oidc/example/login?provider_hint=example", root, true},
+		{"GET", "/auth/oidc/example/callback?state=example&code=fixture", root, true},
+	}
+	for _, row := range routes {
+		t.Run(row.method+" "+row.path, func(t *testing.T) {
+			bffPath := "/bff/v1" + row.path
+			path, _, _ := strings.Cut(row.path, "?")
+			if got := upstreamPath("/bff/v1" + path); got != row.prefix+path {
+				t.Fatalf("upstreamPath(%q) = %q, want %q", path, got, row.prefix+path)
+			}
+			if !row.public {
+				w := httptest.NewRecorder()
+				server.ServeHTTP(w, httptest.NewRequest(row.method, bffPath, nil))
+				if w.Code != http.StatusUnauthorized {
+					t.Fatalf("anonymous request got %d", w.Code)
+				}
+			}
+			body := ""
+			if row.method == http.MethodPut && path == "/memory/core" {
+				body = coreBody
+			}
+			req := httptest.NewRequest(row.method, bffPath, strings.NewReader(body))
+			req.Header.Set("X-Expected-URI", row.prefix+row.path)
+			req.Header.Set("X-Expected-Method", row.method)
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if row.method == http.MethodPut && path == "/triggers/trigger-1" {
+				req.Header.Set("If-Match", `"7"`)
+			}
+			if row.prefix+path == callbackPath {
+				req.AddCookie(&http.Cookie{Name: "oidc-proof", Value: "example"})
+			}
+			if !row.public {
+				req.Header.Set("Authorization", "Bearer owner")
+			}
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, req)
+			status := http.StatusNoContent
+			if row.prefix+path == loginPath {
+				status = http.StatusFound
+				if w.Header().Get("Location") != providerURL || !strings.Contains(w.Header().Get("Set-Cookie"), "oidc-proof=example") {
+					t.Fatal("OIDC login redirect or proof cookie lost at the BFF")
+				}
+			}
+			if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("got status %d and cache control %q, want %d and no-store", w.Code, w.Header().Get("Cache-Control"), status)
+			}
+		})
+	}
+	if got := int(calls.Load()); got != len(routes) {
+		t.Fatalf("got %d upstream calls, want %d", got, len(routes))
+	}
+}
+
 func TestConsumerProxyInjectsOwnedDirectivesAndRewritesOnlyRoutingFields(t *testing.T) {
 	const auth = "Bearer fixture"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

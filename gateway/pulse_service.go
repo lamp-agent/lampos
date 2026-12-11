@@ -37,7 +37,14 @@ func (s *service) initPulses(ctx context.Context, log *slog.Logger) error {
 		}
 		return nil
 	}
-	if !s.roles.Gateway || !s.roles.Harness || s.config.Storage.Driver != "postgres" {
+	if !s.roles.Gateway || !s.roles.Harness {
+		return nil
+	}
+	if s.config.Storage.Driver == "memory" {
+		s.pulse = newMemPulseControl(s.repo)
+		return nil
+	}
+	if s.config.Storage.Driver != "postgres" {
 		return nil
 	}
 	host, err := scheduler.Open(ctx, s.db, s.cache, s.config.Scheduler, log)

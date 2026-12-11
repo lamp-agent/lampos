@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -151,27 +152,38 @@ type connectorReply struct {
 }
 
 func (s *service) registerConnectorRoutes(mux *http.ServeMux) {
-	if !s.roles.Gateway || s.connectorVault == nil {
+	if !s.roles.Gateway {
 		return
 	}
 	mux.HandleFunc("GET "+connectorPath, s.authenticated(s.connectorList))
+	if s.connectorVault == nil {
+		return
+	}
 	mux.HandleFunc("POST "+connectorPath+"/{provider}/authorize", s.authenticated(s.connectorAuthorize))
 	mux.HandleFunc("GET "+connectorPath+"/{provider}/callback", s.connectorCallback)
 	mux.HandleFunc("DELETE "+connectorPath+"/{connection_id}", s.authenticated(s.connectorRevoke))
 }
 
 func (s *service) connectorList(w http.ResponseWriter, r *http.Request, owner api.Scope) {
-	out, err := s.connectorControl(r.Context(), connectorRequest{Action: "list", Owner: owner})
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if out.Connections == nil {
-		out.Connections = []connectorMetadata{}
+	connections := []connectorMetadata{}
+	configured := []string{}
+	if v := s.connectorVault; v != nil {
+		out, err := s.connectorControl(r.Context(), connectorRequest{Action: "list", Owner: owner})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		connections = append(connections, out.Connections...)
+		for provider := range v.providers {
+			configured = append(configured, provider)
+		}
+		slices.Sort(configured)
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Connections []connectorMetadata `json:"connections"`
-	}{out.Connections})
+		Connections         []connectorMetadata `json:"connections"`
+		Providers           []string            `json:"providers"`
+		ConfiguredProviders []string            `json:"configured_providers"`
+	}{Connections: connections, Providers: []string{"github", "google", "slack", "linear", "notion"}, ConfiguredProviders: configured})
 }
 
 func (s *service) connectorRevoke(w http.ResponseWriter, r *http.Request, owner api.Scope) {
@@ -359,7 +371,11 @@ func (s *service) applyConnector(ctx context.Context, q connectorRequest) (conne
 		q.Action != "revoke" && q.ID != "" {
 		return connectorReply{}, api.ErrInvalid
 	}
-	if err := s.guardOrgRole(ctx, q.Owner, "member"); err != nil {
+	role := "member"
+	if q.Action == "list" {
+		role = "viewer"
+	}
+	if err := s.guardOrgRole(ctx, q.Owner, role); err != nil {
 		return connectorReply{}, err
 	}
 	switch q.Action {

@@ -198,6 +198,7 @@ func (s *service) guardAppRoute(r *http.Request, p *appPrincipal) error {
 			} // The create handler checks the decoded blueprint ID.
 		case "GET " + agentAPIPrefix + "/specialists", "GET " + agentAPIPrefix + "/mission-control", "GET " + agentAPIPrefix + "/mission-control/stream",
 			"GET " + agentAPIPrefix + "/agents", "GET " + agentAPIPrefix + "/me/agents",
+			"GET " + agentAPIPrefix + "/channels",
 			"POST " + agentAPIPrefix + "/triggers", "GET " + agentAPIPrefix + "/triggers",
 			"GET " + agentAPIPrefix + "/triggers/{trigger_id}", "PUT " + agentAPIPrefix + "/triggers/{trigger_id}",
 			"DELETE " + agentAPIPrefix + "/triggers/{trigger_id}", "POST " + agentAPIPrefix + "/triggers/{trigger_id}/events":

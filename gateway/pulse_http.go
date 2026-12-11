@@ -37,6 +37,21 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 	}
 	allows := func(id string) bool { return !isApp || slices.Contains(app.Policy.Allowed, id) }
 	id := r.PathValue("trigger_id")
+	checkGrant := func() bool {
+		if !isApp {
+			return true
+		}
+		row, err := s.pulse.Get(ctx, p, id)
+		if err != nil {
+			pulseError(w, err)
+			return false
+		}
+		if !allows(row.AgentID) {
+			fail(w, api.ErrForbidden)
+			return false
+		}
+		return true
+	}
 	if r.Method == http.MethodDelete || r.Method == http.MethodPut {
 		headers := r.Header.Values("If-Match")
 		if len(headers) == 0 {
@@ -53,11 +68,17 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 			fail(w, api.ErrInvalid)
 			return
 		}
+		if r.Method == http.MethodDelete && !checkGrant() {
+			return
+		}
 		// The revision passed to the store is compared under the trigger lock.
 		s.mutatePulse(w, r, p, id, revision, allows)
 		return
 	}
 	if r.Method == http.MethodPost && id != "" {
+		if !checkGrant() {
+			return
+		}
 		signatures := r.Header.Values("X-Lamp-Signature-256")
 		if len(signatures) > 1 || len(r.Header.Get("X-Lamp-Signature-256")) > 80 {
 			fail(w, api.ErrInvalid)

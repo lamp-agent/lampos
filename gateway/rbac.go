@@ -169,11 +169,17 @@ func (s *service) watchCallOrg(ctx context.Context, cancel context.CancelFunc, o
 }
 
 func (s *service) mountOrgRBAC(mux *http.ServeMux) {
+	if !s.roles.Gateway {
+		return
+	}
+	mux.HandleFunc("GET /v1/orgs", s.authenticated(func(w http.ResponseWriter, r *http.Request, owner api.Scope) {
+		s.organizationHTTP(w, r, owner, "list")
+	}))
 	if !s.config.OrganizationRBAC.Enabled {
 		return
 	}
 	for route, action := range map[string]string{
-		"GET /v1/orgs": "list", "POST /v1/orgs": "create",
+		"POST /v1/orgs":                              "create",
 		"GET /v1/orgs/{org_id}/members":              "members",
 		"PUT /v1/orgs/{org_id}/members/{user_id}":    "put",
 		"DELETE /v1/orgs/{org_id}/members/{user_id}": "delete",
@@ -233,10 +239,15 @@ func (s *service) organizationHTTP(w http.ResponseWriter, r *http.Request, owner
 		}
 		q.Role = req.Role
 	}
-	out, err := s.organizationControl(r.Context(), q)
-	if err != nil {
-		workbenchError(w, err)
-		return
+	var out organizationReply
+	enabled := s.config.OrganizationRBAC.Enabled
+	if enabled || action != "list" {
+		var err error
+		out, err = s.organizationControl(r.Context(), q)
+		if err != nil {
+			workbenchError(w, err)
+			return
+		}
 	}
 	switch action {
 	case "list":
@@ -244,7 +255,7 @@ func (s *service) organizationHTTP(w http.ResponseWriter, r *http.Request, owner
 		if out.Organization != nil {
 			items = append(items, *out.Organization)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": enabled, "items": items})
 	case "create":
 		writeJSON(w, http.StatusCreated, out.Organization)
 	case "members":

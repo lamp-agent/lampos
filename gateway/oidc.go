@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/pkg/identity"
@@ -20,6 +22,7 @@ type OIDCConfig struct {
 
 type OIDCProviderConfig struct {
 	ID               string   `yaml:"id"`
+	Label            string   `yaml:"label"`
 	Issuer           string   `yaml:"issuer"`
 	ClientID         string   `yaml:"client_id"`
 	ClientSecretEnv  string   `yaml:"client_secret_env"`
@@ -55,6 +58,7 @@ func newOIDCService(cfg OIDCConfig, getenv func(string) string) (*oidcService, e
 			p.DefaultRole = "member"
 		}
 		if !oidcProviderID.MatchString(p.ID) || !validOrgID(p.DefaultOrgID) || p.DefaultOrgID == fixtureTenant || orgRoleRank(p.DefaultRole) == 0 ||
+			p.Label != "" && (!utf8.ValidString(p.Label) || !validLoginID(p.Label, 120)) ||
 			!validLoginID(p.Issuer, 1024) || !validLoginID(p.ClientID, 512) || !api.ValidRemoteSecretRef(p.ClientSecretEnv) {
 			return nil, fmt.Errorf("invalid oidc.providers[%d] configuration", i)
 		}
@@ -91,10 +95,36 @@ type oidcState struct {
 }
 
 func (s *service) mountOIDC(mux *http.ServeMux) {
-	if s.roles.Gateway && s.oidc != nil {
+	if !s.roles.Gateway {
+		return
+	}
+	mux.HandleFunc("GET /v1/auth/oidc/providers", s.listOIDCProviders)
+	if s.oidc != nil {
 		mux.HandleFunc("GET /v1/auth/oidc/{provider}/login", s.oidcLogin)
 		mux.HandleFunc("GET /v1/auth/oidc/{provider}/callback", s.oidcCallback)
 	}
+}
+
+func (s *service) listOIDCProviders(w http.ResponseWriter, _ *http.Request) {
+	type provider struct {
+		ID       string `json:"id"`
+		Label    string `json:"label"`
+		LoginURL string `json:"login_url"`
+	}
+	providers := []provider{}
+	if s.oidc != nil {
+		for id, p := range s.oidc.providers {
+			label := p.config.Label
+			if label == "" {
+				label = id
+			}
+			providers = append(providers, provider{ID: id, Label: label, LoginURL: "/bff/v1/auth/oidc/" + id + "/login"})
+		}
+		slices.SortFunc(providers, func(a, b provider) int { return strings.Compare(a.ID, b.ID) })
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Providers []provider `json:"providers"`
+	}{Providers: providers})
 }
 
 func (s *service) oidcRequest(w http.ResponseWriter, r *http.Request) (oidcProvider, bool) {
