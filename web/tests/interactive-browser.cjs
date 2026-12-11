@@ -57,6 +57,7 @@ async function installFixture(page) {
     const p = url.pathname.slice("/bff/v1".length), method = request.method();
     const json = (body, code = 200) => route.fulfill({ json: body, status: code });
     if (p === "/auth/passwordless") return json({ access_token: "fixture", refresh_token: "fixture-refresh" });
+    if (p === "/auth/oidc/providers") return json({ providers: [] });
     if (p === "/media/image.png") return route.fulfill({ contentType: "image/png", body: png });
     if (p === "/media/report.pdf") return route.fulfill({ contentType: "application/pdf", body: samplePDF() });
     if (p === "/media/rows.csv") return route.fulfill({ contentType: "text/csv", body: "name,value\nAlpha,2" });

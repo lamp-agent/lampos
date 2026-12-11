@@ -17,6 +17,7 @@ async function fixture(page) {
     const path = new URL(req.url()).pathname.slice("/bff/v1".length);
     const reply = (data, status = 200) => route.fulfill({ json: data, status });
     if (path === "/auth/passwordless") return reply({ access_token: "mock", refresh_token: "mock-refresh" });
+    if (path === "/auth/oidc/providers") return reply({ providers: [] });
     assert.equal(req.headers().authorization, "Bearer mock");
     if (path === "/me") return reply({ user: { id: "owner", tenant_id: "org" }, dot: { id: "dot" }, primary_session: session });
     if (path === "/agents" && req.method() === "POST") {

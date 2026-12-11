@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { device, errorMessage, signIn } from "../../lib/gateway";
+import { useEffect, useState } from "react";
+import { device, errorMessage, oidcProviders, signIn, type OIDCProvider } from "../../lib/gateway";
 import { Brand, Icon, Orb } from "./Symbol";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -12,6 +12,15 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
   const [bootstrap, setBootstrap] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [providers, setProviders] = useState<OIDCProvider[]>([]);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void oidcProviders(abort.signal).then((items) => {
+      if (!abort.signal.aborted) setProviders(items);
+    }).catch(() => {});
+    return () => abort.abort();
+  }, []);
 
   async function enter(local: boolean, overrideHandle?: string) {
     setError("");
@@ -40,19 +49,12 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
           <Orb />
           <span className="login-eyebrow">
             <Icon name="sparkles" size={12} />
-            LampOS v1.0 · Personal Agent OS
+            Your personal agent
           </span>
           <h1>Meet Lumi.</h1>
           <p className="login-lead">
-            Your persistent personal AI companion with full-duplex voice &amp; video calls, isolated cloud computers,
-            and self-evolving specialist swarms.
+            Talk through ideas, pick up where you left off, and hand work to specialist agents.
           </p>
-          <div className="login-pills" aria-hidden="true">
-            <span><Icon name="phone" size={12} /> LiveKit WebRTC</span>
-            <span><Icon name="desktop" size={12} /> Firecracker Sandbox</span>
-            <span><Icon name="flask" size={12} /> Bounded RSI 2.0</span>
-            <span><Icon name="shield" size={12} /> Zero-Trust IFC</span>
-          </div>
         </div>
         <form
           className="login-form"
@@ -115,6 +117,17 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
             <Icon name="desktop" size={16} />
             Continue with this device
           </button>
+          {providers.length > 0 && (
+            <section className="login-sso" aria-label="Single sign-on">
+              <div className="login-divider">Single sign-on</div>
+              {providers.map((provider) => (
+                <a key={provider.id} className="secondary" href={provider.login_url}>
+                  <Icon name="key" size={16} />
+                  Continue with {provider.label}
+                </a>
+              ))}
+            </section>
+          )}
         </form>
       </div>
     </main>

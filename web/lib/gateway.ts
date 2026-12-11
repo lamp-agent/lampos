@@ -102,7 +102,7 @@ interface Tokens {
   refresh_token: string;
 }
 
-const tokenKey = "lamp.session.v1";
+export const tokenKey = "lamp.session.v1";
 const deviceKey = "lamp.device.v1";
 let renewal: Promise<Tokens> | undefined;
 
@@ -147,6 +147,22 @@ async function exchange(path: string, data: object) {
 export async function signIn(data: { handle?: string; device_fingerprint?: string; bootstrap_token?: string }) {
   const value = await exchange("passwordless", data);
   sessionStorage.setItem(tokenKey, JSON.stringify(value));
+}
+
+export interface OIDCProvider {
+  id: string;
+  label: string;
+  login_url: string;
+}
+
+export async function oidcProviders(signal: AbortSignal): Promise<OIDCProvider[]> {
+  const response = await fetch("/bff/v1/auth/oidc/providers", { signal, cache: "no-store" });
+  if (!response.ok) return [];
+  const { providers } = await response.json() as { providers?: OIDCProvider[] };
+  return (Array.isArray(providers) ? providers : []).filter((provider) =>
+    /^[A-Za-z0-9_-]{1,64}$/.test(provider.id) &&
+    provider.login_url === "/bff/v1/auth/oidc/" + provider.id + "/login",
+  );
 }
 
 function refresh(current: Tokens) {

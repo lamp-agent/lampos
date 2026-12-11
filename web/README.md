@@ -23,6 +23,8 @@ npx next start --hostname 0.0.0.0
 
 In split deployments, set `LAMP_APP_URL` to your `lamp-app` origin before building and disable proxy response buffering on `/bff/v1` for SSE and WebSocket upgrades.
 
+For browser single sign-on, register `https://<workbench-host>/sso/v1/auth/oidc/<provider>/callback` as the provider's redirect URL and use the same URL for its gateway `redirect_url`. Route `/sso/` to the workbench. The workbench passes the callback to the BFF and opens the signed-in session.
+
 ---
 
 ## Core Surfaces
@@ -32,6 +34,7 @@ In split deployments, set `LAMP_APP_URL` to your `lamp-app` origin before buildi
 - **Cloud Computer & Edge** — Full-stage isolated cloud desktop viewport (noVNC live takeover, wake/pause controls) paired with local workstation management (`lamp-edge`).
 - **Agent Hub & Evolution Lab** — Browse/install companions and specialists, author versioned blueprints, mount official `sys.*` specialists, configure MCP/A2A endpoints and declarative extensions, and inspect Bounded RSI 2.0 candidate diffs, Pareto scores, and canary rollouts.
 - **Mission Control** — Live fleet KPI strip, Action Required HITL inbox, active/recent run monitors, and recursive OpenTelemetry cost & latency waterfalls.
+- **Memory Studio, Connections, Automations & Pulse, and Settings** — Edit memory, manage integrations, schedule agent work, and administer your workspace from the sidebar or Command Palette.
 - **Evaluations (`/eval`)** — Benchmark leaderboard, variant comparison diffs, and case-level failure trace inspector.
 - **Global Navigation** — Press `⌘K` / `Ctrl+K` anywhere to open the Command Palette, or toggle Dark / Light themes from the sidebar footer.
 

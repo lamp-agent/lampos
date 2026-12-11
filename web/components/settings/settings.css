@@ -1,0 +1,298 @@
+.settings-hub .settings-content {
+  display: grid;
+  gap: clamp(16px, 2.5vw, 28px);
+}
+
+.settings-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(16px, 2.5vw, 28px);
+}
+
+.settings-hub .settings-panel {
+  min-width: 0;
+  display: grid;
+  gap: 18px;
+}
+
+.settings-section-heading,
+.settings-section-heading > div,
+.settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-section-heading {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.settings-section-heading h2 {
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.settings-section-heading > div > svg,
+.settings-notice > svg {
+  flex: none;
+  color: var(--accent-strong);
+}
+
+[data-theme="dark"] .settings-section-heading > div > svg,
+[data-theme="dark"] .settings-notice > svg {
+  color: var(--accent);
+}
+
+.settings-hub code {
+  font-size: .82rem;
+  overflow-wrap: anywhere;
+}
+
+.settings-identity {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+
+.settings-identity > div {
+  min-width: 0;
+  padding: 13px 15px;
+}
+
+.settings-identity > div:nth-child(even) { border-inline-start: 1px solid var(--line); }
+.settings-identity > div:nth-child(n + 3) { border-top: 1px solid var(--line); }
+
+.settings-identity dt,
+.settings-muted,
+.settings-capabilities summary span {
+  color: var(--sub);
+  font-size: .84rem;
+}
+
+.settings-identity dd { margin: 3px 0 0; }
+
+.settings-capabilities {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: clip;
+}
+
+.settings-capabilities summary {
+  cursor: pointer;
+  padding: 12px;
+}
+
+.settings-capabilities summary strong { margin-inline: 7px; }
+.settings-capabilities summary span { white-space: nowrap; }
+
+.settings-capability-content {
+  display: grid;
+  gap: 8px;
+  padding: 10px 13px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--sub);
+}
+
+.settings-capability-meta { margin: 0; }
+.settings-capability-meta > div { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.settings-capability-meta dt { color: var(--ink); font-weight: 650; }
+.settings-capability-meta dd { margin: 0; }
+
+.settings-capability-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-themes {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  margin: 0;
+}
+
+.settings-themes legend {
+  padding: 0;
+  margin-bottom: 8px;
+  color: var(--sub);
+  font-size: .84rem;
+}
+
+.settings-theme-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  cursor: pointer;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+}
+
+.settings-theme-option[data-selected="true"] {
+  border-color: var(--accent-strong);
+  background: var(--bg-subtle);
+}
+
+.settings-theme-preview {
+  flex: 0 0 56px;
+  height: 39px;
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  padding: 7px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--bg);
+}
+
+.settings-theme-preview span {
+  display: block;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--sub);
+}
+
+.settings-theme-preview span:nth-child(1) { width: 47%; background: var(--accent); }
+.settings-theme-preview span:nth-child(2) { width: 82%; }
+.settings-theme-preview span:nth-child(3) { width: 65%; }
+.settings-theme-label { display: grid; flex: 1; min-width: 0; }
+.settings-theme-label small { color: var(--sub); overflow-wrap: anywhere; }
+.settings-hub .settings-theme-option input[type="radio"] {
+  flex: none;
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  accent-color: var(--accent-strong);
+}
+
+.settings-notice,
+.settings-org-banner,
+.settings-device {
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+
+.settings-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-notice p { color: var(--sub); }
+.settings-org { display: grid; gap: 16px; }
+.settings-org-banner,
+.settings-member,
+.settings-device-header,
+.settings-mount {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.settings-org-banner > div,
+.settings-member-id,
+.settings-device-header > div,
+.settings-mount > div {
+  min-width: 0;
+}
+
+.settings-org-banner h3,
+.settings-roster h3,
+.settings-device h3 {
+  font-size: 1rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.settings-roster,
+.settings-device,
+.settings-devices {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-roster > button { justify-self: start; }
+.settings-member-list,
+.settings-mount-list,
+.settings-capability-tags,
+.settings-devices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.settings-member,
+.settings-mount {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-mount {
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+}
+
+.settings-mount strong, .settings-mount code { display: block; overflow-wrap: anywhere; }
+.settings-mount code, .settings-org-banner code { color: var(--sub); }
+
+.settings-member-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-select {
+  min-height: 37px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.settings-add-member,
+.settings-create-org {
+  display: grid;
+  grid-template-columns: minmax(0, 26rem) auto auto;
+  justify-content: start;
+  align-items: end;
+  gap: 10px;
+}
+
+.settings-create-org { grid-template-columns: minmax(0, 26rem) auto; }
+.settings-feedback { color: var(--accent-strong); }
+.settings-error { color: var(--error); overflow-wrap: anywhere; }
+
+@media (max-width: 1050px) {
+  .settings-overview { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 540px) {
+  .settings-add-member,
+  .settings-create-org {
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: stretch;
+  }
+  .settings-add-member > button,
+  .settings-create-org > button { justify-self: start; }
+  .settings-identity > div { padding: 10px; }
+  .settings-org-banner, .settings-device { padding: 12px; }
+}

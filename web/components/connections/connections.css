@@ -1,0 +1,313 @@
+.connection-tabs.studio-tabs {
+  gap: 5px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.connection-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 41px;
+}
+
+.connection-tabs button svg { flex: none; }
+
+.connection-tab-panel:not([hidden]) {
+  display: grid;
+  align-content: start;
+  gap: 17px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.connection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.connection-toolbar h2 {
+  font-size: clamp(18px, 2.2vw, 25px);
+  font-weight: 690;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.connection-toolbar p,
+.connection-card-title p,
+.connection-card-foot p,
+.connection-record p,
+.connection-details dt,
+.connection-empty {
+  color: var(--sub);
+  font-size: 13px;
+}
+
+.connection-toolbar p { margin: 4px 0 0; }
+
+.connection-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+@container (min-width: 566px) {
+  .connection-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (min-width: 838px) {
+  .connection-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.connection-card {
+  min-width: 0;
+  display: grid;
+  gap: 15px;
+  padding: clamp(16px, 2vw, 22px);
+}
+
+.connection-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.connection-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  color: var(--accent-text);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.connection-card-title {
+  display: grid;
+  gap: 2px;
+}
+
+.connection-card-title h3 {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 670;
+  line-height: 1.22;
+  letter-spacing: -0.03em;
+}
+
+.connection-card-foot {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.connection-card-foot p {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.connection-account-list,
+.connection-binding-list,
+.connection-scopes,
+.connection-plugin-counts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.connection-account-list,
+.connection-binding-list {
+  display: grid;
+  gap: 9px;
+}
+
+.connection-account-list > li,
+.connection-binding-list > li {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.connection-account-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+}
+
+.connection-record {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.connection-record-title,
+.connection-scopes,
+.connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.connection-record-title strong { min-width: 0; }
+.connection-record-title code { color: var(--sub); }
+
+.connection-scopes li {
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 11px;
+}
+
+.connection-text-action {
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--error);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.connection-text-action:not(:disabled):hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.connection-details {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+
+.connection-details > div {
+  display: grid;
+  grid-template-columns: 69px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.connection-details dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.connection-path {
+  display: block;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--accent-text);
+  background: var(--surface);
+}
+
+.connection-binding-list button { justify-self: start; }
+
+.connection-feedback {
+  width: fit-content;
+  padding: 8px 11px;
+  border-left: 2px solid var(--accent-text);
+  background: var(--surface);
+  color: var(--sub);
+  font-size: 13px;
+}
+
+.connections-hub .connection-error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.connection-agent-select { width: min(100%, 270px); }
+.connection-actions { gap: 8px; }
+
+.connection-list-panel { padding-block: 0; }
+
+.connection-list-panel h3 {
+  color: var(--ink);
+  font-size: 15px;
+  padding-block: 14px;
+}
+
+.connection-list-row {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 9px 14px;
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+
+.connection-list-row > .connection-record { flex: 1 1 160px; }
+.connection-list-panel .connection-icon { width: 33px; height: 33px; }
+
+.connection-plugin-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 13px;
+  color: var(--sub);
+  font-size: 13px;
+}
+
+.connection-empty { padding-bottom: 14px; }
+
+dialog.connection-install {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(490px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border-radius: 14px 0 0 14px;
+}
+
+.connection-install form {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.connection-install textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.connection-install .connection-size {
+  margin: 0;
+  color: var(--sub);
+  font: 12px var(--font-mono);
+}
+
+.connection-install .connection-actions { justify-content: flex-end; }
+
+@media (max-width: 520px) {
+  .connection-tabs.studio-tabs { gap: 5px; }
+  .connection-tabs button { padding-inline: 7px; gap: 5px; font-size: 12px; }
+  .connection-tabs button svg { width: 14px; height: 14px; }
+  .connection-list-row > .connection-record { flex-basis: 145px; }
+  dialog.connection-install {
+    inset: auto 0 0;
+    height: auto;
+    max-height: 90dvh;
+    border-radius: 14px 14px 0 0;
+  }
+}

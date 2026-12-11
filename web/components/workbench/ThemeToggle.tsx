@@ -19,8 +19,7 @@ export function useTheme() {
     return () => window.removeEventListener("lampos:theme-change", sync);
   }, []);
 
-  function toggle() {
-    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+  function setMode(next: ThemeMode) {
     document.documentElement.setAttribute("data-theme", next);
     try {
       localStorage.setItem("lampos.theme", next);
@@ -29,7 +28,11 @@ export function useTheme() {
     window.dispatchEvent(new Event("lampos:theme-change"));
   }
 
-  return { theme, toggle };
+  function toggle() {
+    setMode(theme === "dark" ? "light" : "dark");
+  }
+
+  return { theme, toggle, setMode };
 }
 
 export function ThemeToggle({ compact = false }: { compact?: boolean }) {

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, isActive, jsonBody, runLabel, signOut, type Me, type Session } from "../../lib/gateway";
 import { Brand, Icon } from "../workbench/Symbol";
 import { ThemeToggle } from "../workbench/ThemeToggle";
+import { workspaceViews, type WorkspaceView } from "../workbench/workspaceViews";
 import { agentName, defaultAgent, openAgentSession, type AgentBinding, type AgentDefinition } from "../../lib/agents";
 
 export function SessionDock({
@@ -21,12 +22,14 @@ export function SessionDock({
   voice,
   computer,
   mission,
+  activeView,
   pendingCount,
   onHub,
   onEvolution,
   onVoice,
   onComputer,
   onMission,
+  onWorkspace,
   onAgent,
   onPalette,
 }: {
@@ -44,12 +47,14 @@ export function SessionDock({
   voice: boolean;
   computer: boolean;
   mission: boolean;
+  activeView: string;
   pendingCount: number;
   onHub: () => void;
   onEvolution: () => void;
   onVoice: () => void;
   onComputer: () => void;
   onMission: () => void;
+  onWorkspace: (view: WorkspaceView) => void;
   onAgent: (id: string) => void;
   onPalette: () => void;
 }) {
@@ -131,8 +136,7 @@ export function SessionDock({
         </button>
         <button className={"nav-item" + (voice ? " selected" : "")} onClick={onVoice}>
           <Icon name="headphones" size={16} />
-          <span>Voice &amp; Video</span>
-          <span className="nav-pill">HD</span>
+          <span>Voice Studio</span>
         </button>
         <button className={"nav-item" + (computer ? " selected" : "")} onClick={onComputer}>
           <Icon name="desktop" size={16} />
@@ -149,7 +153,6 @@ export function SessionDock({
         <button className={"nav-item" + (evolution ? " selected" : "")} onClick={onEvolution}>
           <Icon name="flask" size={16} />
           <span>Evolution Lab</span>
-          <span className="nav-pill">RSI</span>
         </button>
         <button className={"nav-item" + (mission ? " selected" : "")} onClick={onMission}>
           <Icon name="wave" size={16} />
@@ -161,6 +164,22 @@ export function SessionDock({
           <span>Evaluations</span>
         </a>
       </div>
+
+      <nav className="dock-section" aria-label="Workspace">
+        <div className="mini-label">Workspace</div>
+        {workspaceViews.map(({ id, label, icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={"nav-item" + (activeView === id ? " selected" : "")}
+            aria-current={activeView === id ? "page" : undefined}
+            onClick={() => onWorkspace(id)}
+          >
+            <Icon name={icon} size={16} />
+            <span>{label}</span>
+          </button>
+        ))}
+      </nav>
 
       {bindings.some((b) => b.agent_id !== defaultAgent) && (
         <section className="dock-section installed-nav" aria-label="Installed agents">

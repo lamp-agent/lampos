@@ -13,8 +13,28 @@ import { Thread } from "../workbench/Thread";
 import { Fleet } from "../workbench/Fleet";
 import { CommandPalette, type PaletteAction } from "../workbench/CommandPalette";
 import { useTheme } from "../workbench/ThemeToggle";
+import { workspaceViews, type WorkspaceView } from "../workbench/workspaceViews";
+import { MemoryStudio } from "../memory/MemoryStudio";
+import { ConnectionsHub } from "../connections/ConnectionsHub";
+import { AutomationsHub } from "../automations/AutomationsHub";
+import { SettingsHub } from "../settings/SettingsHub";
 
-type TopView = "chat" | "voice" | "computer" | "hub" | "evolution" | "mission";
+const topViews = ["chat", "mission", "voice", "computer", "hub", "evolution", ...workspaceViews.map(({ id }) => id)] as const;
+type TopView = (typeof topViews)[number];
+
+function readView(): TopView {
+  const name = new URLSearchParams(window.location.search).get("view");
+  return topViews.find((view) => view === name) ?? "chat";
+}
+
+function writeView(view: TopView, replace = false) {
+  const url = new URL(window.location.href);
+  if (view === "chat") url.searchParams.delete("view");
+  else url.searchParams.set("view", view);
+  if (url.href === window.location.href) return;
+  if (replace) window.history.replaceState(null, "", url);
+  else window.history.pushState(null, "", url);
+}
 
 export function DotStage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -101,6 +121,7 @@ export function DotStage() {
   const activate = useCallback((session: Session) => {
     navigation.current?.abort();
     setView("chat");
+    writeView("chat");
     setOpening("");
     setSelected(session);
     setDock(false);
@@ -120,10 +141,29 @@ export function DotStage() {
       setOpening("");
       if (targetAgent) setHubTarget(targetAgent);
       setView(next);
+      writeView(next);
       setDock(false);
     },
     [leaveEditor],
   );
+  const showWorkspace = useCallback((next: WorkspaceView) => navigateView(next), [navigateView]);
+
+  useEffect(() => {
+    const restore = () => {
+      const next = readView();
+      if (next === view) return;
+      if (!leaveEditor()) {
+        writeView(view, true);
+        return;
+      }
+      navigation.current?.abort();
+      setOpening("");
+      setView(next);
+      setDock(false);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [view, leaveEditor]);
 
   const showHub = useCallback(() => {
     navigateView("hub", selected?.agent_id || defaultAgent);
@@ -182,6 +222,7 @@ export function DotStage() {
     navigation.current = c;
     setOpening(agentName(agent));
     setView("chat");
+    writeView("chat");
     setDock(false);
     try {
       const session = await openAgentSession(agent, "", c.signal);
@@ -194,6 +235,7 @@ export function DotStage() {
         setOpening("");
         setHubTarget(agent);
         setView("hub");
+        writeView("hub");
         setCatalogError(errorMessage(e));
       }
     }
@@ -217,6 +259,7 @@ export function DotStage() {
       navigation.current?.abort();
       ++catalogRequest.current;
       setView("chat");
+      writeView("chat", true);
       setAgents([]);
       setBindings([]);
       setCatalogError("");
@@ -229,6 +272,7 @@ export function DotStage() {
       setPalette(false);
       setLoading(false);
     };
+    setView(readView());
     window.addEventListener("lamp:signed-out", end);
     void load();
     return () => {
@@ -346,6 +390,14 @@ export function DotStage() {
           window.location.href = "/eval";
         },
       },
+      ...workspaceViews.map((item) => ({
+        id: item.id,
+        label: "title" in item ? item.title : item.label,
+        hint: item.hint,
+        section: "Workspace",
+        icon: item.icon,
+        run: () => showWorkspace(item.id),
+      })),
       {
         id: "theme",
         label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
@@ -366,7 +418,7 @@ export function DotStage() {
       });
     }
     return base;
-  }, [me, navigateView, openKnown, showEvolution, showHub, tasks, theme, toggleTheme]);
+  }, [me, navigateView, openKnown, showEvolution, showHub, showWorkspace, tasks, theme, toggleTheme]);
 
   if (loading)
     return (
@@ -413,12 +465,14 @@ export function DotStage() {
         computer={view === "computer"}
         hub={isHub}
         evolution={view === "evolution"}
+        activeView={view}
         pendingCount={pendingReviews.length}
         onMission={() => navigateView("mission")}
         onVoice={() => navigateView("voice")}
         onComputer={() => navigateView("computer")}
         onHub={showHub}
         onEvolution={showEvolution}
+        onWorkspace={showWorkspace}
         bindings={bindings}
         definitions={agents}
         onAgent={switchAgent}
@@ -466,6 +520,14 @@ export function DotStage() {
             onDock={() => setDock(true)}
             onOpenChat={() => void openKnown(me.primary_session)}
           />
+        ) : view === "memory" ? (
+          <MemoryStudio bindings={bindings} definitions={agents} onDock={() => setDock(true)} />
+        ) : view === "connections" ? (
+          <ConnectionsHub userId={me.user.id} definitions={agents} onDock={() => setDock(true)} />
+        ) : view === "automations" ? (
+          <AutomationsHub me={me} bindings={bindings} onDock={() => setDock(true)} />
+        ) : view === "settings" ? (
+          <SettingsHub me={me} bindings={bindings} definitions={agents} onDock={() => setDock(true)} />
         ) : isHub ? (
           <AgentHub
             key={hubTarget + "/" + view}

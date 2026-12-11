@@ -33,6 +33,7 @@ async function main() {
     try{
       const req=route.request(),u=new URL(req.url()),p=u.pathname.slice(7),m=req.method(),j=v=>route.fulfill({json:v});
       if(p==="/auth/passwordless")return j({access_token:"timeline-test",refresh_token:"refresh"});
+      if(p==="/auth/oidc/providers")return j({providers:[]});
       assert.equal(req.headers().authorization,"Bearer timeline-test");
       if(p==="/me")return j({user:{id:"reader",tenant_id:"org"},dot:{id:"dot"},primary_session:root});
       if(p==="/agents")return j([{agent_id:"dot-default",latest_version:1,archetype:"COMPANION"}]);
