@@ -143,10 +143,12 @@ passwordless_bootstrap:
 #     client_id: your-connector-client-id
 #     client_secret_env: LAMP_GITHUB_CONNECTOR_SECRET
 #     redirect_url: https://agents.example.com/v1/connectors/github/callback
-#     scopes: [read:user]
-# Grant connector scopes by provider under the Agent version's tool_policy.
-# Trusted Runtime connector adapters can request only an authorized scope.
-#   connector_scopes: {github: [read:user]}
+#     scopes: [public_repo]
+#     base_url: https://api.github.com
+# Grant tool names and OAuth scopes under the Agent version's tool_policy.
+# Include these names in any explicitly configured deployment tool_names.
+#   allowed_tools: [github_list_issues, github_create_issue]
+#   connector_scopes: {github: [public_repo]}
 # Configure channels on Gateway and provision their tenant_apps on Runtime.
 # Set the tenant app webhook_url to the Gateway's HTTPS
 # /v1/channels/replies/{app_id} endpoint, reachable by the scheduler. Use the
@@ -172,7 +174,7 @@ passwordless_bootstrap:
 # Slack uses its signing secret, bot token and workspace ID. Discord uses its
 # Ed25519 public key and application ID and needs LAMP_ENVELOPE_KEYS on
 # Gateway to store short-lived follow-up credentials. Feishu/Lark uses a
-# verification token and accepts a configured event encryption key. Supply
+# verification token and requires encrypt_key_env for approval buttons. Supply
 # a bot token or its provider application ID and application secret.
 # Browser workflows are opt-in. On a guestd-backed cluster, append the
 # following names to the selected primary or worker tool_names and set

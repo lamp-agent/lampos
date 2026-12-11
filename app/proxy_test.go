@@ -176,7 +176,13 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		callbackPath = "/v1/auth/oidc/example/callback"
 		providerURL  = "https://login.example.test/authorize?state=example"
 		coreBody     = `{"expected_version":0,"content":"# Identity\nExample"}`
+		installPath  = "/mcp/catalog/github/install"
+		installBody  = `{"endpoint":"https://mcp.example.test/github","agent_ids":["dot-default"]}`
 	)
+	requestBodies := map[string]string{
+		"PUT /memory/core":    coreBody,
+		"POST " + installPath: installBody,
+	}
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -190,10 +196,10 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		if r.Header.Get("Authorization") != auth {
 			t.Errorf("upstream credentials on %s", r.URL.Path)
 		}
-		if r.Method == http.MethodPut && r.URL.Path == "/v1/agent-api/memory/core" {
-			body, err := io.ReadAll(r.Body)
-			if err != nil || string(body) != coreBody || r.Header.Get("Content-Type") != "application/json" {
-				t.Error("memory edit body changed at the BFF")
+		if body, ok := requestBodies[r.Method+" "+strings.TrimPrefix(r.URL.Path, "/v1/agent-api")]; ok {
+			got, err := io.ReadAll(r.Body)
+			if err != nil || string(got) != body || r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("request body changed at the BFF for %s", r.URL.Path)
 			}
 		}
 		if r.Method == http.MethodPut && r.URL.Path == "/v1/agent-api/triggers/trigger-1" && r.Header.Get("If-Match") != `"7"` {
@@ -244,6 +250,8 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"GET", "/connectors", root, false},
 		{"POST", "/connectors/github/authorize", root, false},
 		{"DELETE", "/connectors/connection-1", root, false},
+		{"GET", "/mcp/catalog", agent, false},
+		{"POST", installPath, agent, false},
 		{"GET", "/channels", agent, false},
 		{"GET", "/orgs", root, false},
 		{"POST", "/orgs", root, false},
@@ -268,10 +276,7 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 					t.Fatalf("anonymous request got %d", w.Code)
 				}
 			}
-			body := ""
-			if row.method == http.MethodPut && path == "/memory/core" {
-				body = coreBody
-			}
+			body := requestBodies[row.method+" "+path]
 			req := httptest.NewRequest(row.method, bffPath, strings.NewReader(body))
 			req.Header.Set("X-Expected-URI", row.prefix+row.path)
 			req.Header.Set("X-Expected-Method", row.method)

@@ -113,7 +113,7 @@ Every service boundary is enforced in CI by [`internal/archtest`](internal/archt
 ## Six SOTA Engineering Pillars
 
 ### 1. Stateless Horizontal Scale-Out & Hard Sandboxing
-- **PostgreSQL 17 + `pgvector` HNSW**: Single authoritative store with `halfvec(1536)` cosine HNSW index (`1.917 ms` on 6k vectors), stream archival watermarks, and zero-downtime migration linting (`0001`–`0029`).
+- **PostgreSQL 17 + `pgvector` HNSW**: Single authoritative store with `halfvec(1536)` cosine HNSW index (`1.917 ms` on 6k vectors), stream archival watermarks, and zero-downtime migration linting (`0001`–`0030`).
 - **Fully Externalized Runtime State**: MCP Streamable HTTP sessions, Drill contexts, Edge peer routing, and Valkey Cluster (`ForEachMaster`) GDPR cache erasure run cleanly across replicated pods.
 - **Hardware-Isolated Sandboxes**: Default-deny networking with `egress_mode: filtered` across **Firecracker 1.18+ microVMs (`vsock` + `SO_PEERCRED` host guard)**, **gVisor `runsc`**, and Docker.
 - **Controlled Local Workstation Pairing (`lamp-edge`)**: Outbound Ed25519 Yamux tunnel with opt-in `--allow-write` (pre-mutation shadow checkpoints), `--allow-exec` (no-shell argv-digest Passport + HITL approval), and `--allow-preview-ports`.

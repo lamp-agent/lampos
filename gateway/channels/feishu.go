@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/lamp-agent/lampos/api"
 )
 
 type feishuAdapter struct {
+	channelID                                                                 string
 	baseURL, verificationToken, encryptKey, botID, appID, appSecret, botToken string
 	tokenLock                                                                 chan struct{}
 	cachedToken                                                               string
@@ -28,7 +31,7 @@ func newFeishu(c Config, getenv func(string) string) (Adapter, error) {
 		return nil, err
 	}
 	adapter := &feishuAdapter{
-		baseURL: c.BaseURL, verificationToken: verificationToken, botID: c.BotID, appID: c.ProviderAppID,
+		channelID: c.ID, baseURL: c.BaseURL, verificationToken: verificationToken, botID: c.BotID, appID: c.ProviderAppID,
 		tokenLock: make(chan struct{}, 1),
 	}
 	if adapter.baseURL == "" {
@@ -68,6 +71,17 @@ type feishuEvent struct {
 		AppID     string `json:"app_id"`
 	} `json:"header"`
 	Event struct {
+		Operator feishuID `json:"operator"`
+		Action   struct {
+			Tag   string `json:"tag"`
+			Value struct {
+				Approval string `json:"approval"`
+			} `json:"value"`
+		} `json:"action"`
+		Context struct {
+			MessageID string `json:"open_message_id"`
+			Room      string `json:"open_chat_id"`
+		} `json:"context"`
 		Sender struct {
 			Type string   `json:"sender_type"`
 			ID   feishuID `json:"sender_id"`
@@ -136,6 +150,21 @@ func (a *feishuAdapter) Decode(headers http.Header, body []byte, now time.Time) 
 	}
 	if a.appID != "" && event.Header.AppID != "" && event.Header.AppID != a.appID {
 		return Ingress{}, ErrUnauthorized
+	}
+	if event.Header.EventType == "card.action.trigger" {
+		if !verified || a.appID != "" && event.Header.AppID != a.appID {
+			return Ingress{}, ErrUnauthorized
+		}
+		e := event.Event
+		if e.Action.Tag != "button" || !api.ValidExternalID(e.Context.Room) || !api.ValidExternalID(e.Context.MessageID) ||
+			!api.ValidExternalID(e.Operator.OpenID) || e.Operator.OpenID == a.botID {
+			return Ingress{}, ErrInvalid
+		}
+		action := &ApprovalAction{ChannelID: a.channelID, ActorID: e.Operator.OpenID, Room: e.Context.Room, MessageID: e.Context.MessageID}
+		if err := action.readButton(a.encryptKey, e.Action.Value.Approval); err != nil {
+			return Ingress{}, err
+		}
+		return Ingress{Approval: action, Response: map[string]any{"toast": map[string]string{"type": "success", "content": "Decision recorded"}}}, nil
 	}
 	message, actor := event.Event.Message, event.Event.Sender
 	if event.Header.EventType != "im.message.receive_v1" || actor.Type != "user" || actor.ID.OpenID == a.botID || message.Type != "text" {
@@ -211,21 +240,47 @@ func decryptFeishuEvent(key, encoded string) ([]byte, error) {
 }
 
 func (a *feishuAdapter) Reply(ctx context.Context, client *http.Client, target Target, eventID, text string) error {
-	if target.Room == "" || eventID == "" || strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" {
+		return ErrInvalid
+	}
+	return a.postMessage(ctx, client, target, eventID, "text", feishuText{Text: text})
+}
+
+func (a *feishuAdapter) SendApproval(ctx context.Context, client *http.Client, target Target, eventID string, p ApprovalPrompt) error {
+	buttons, err := p.buttons(a.channelID, a.encryptKey)
+	if err != nil {
+		return err
+	}
+	actions := make([]map[string]any, 0, len(buttons))
+	for _, b := range buttons {
+		actions = append(actions, map[string]any{
+			"tag": "button", "text": map[string]string{"tag": "plain_text", "content": b.label},
+			"value": map[string]string{"approval": b.value},
+		})
+	}
+	card := map[string]any{"elements": []map[string]any{
+		{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": p.Text}},
+		{"tag": "action", "actions": actions},
+	}}
+	return a.postMessage(ctx, client, target, eventID, "interactive", card)
+}
+
+func (a *feishuAdapter) postMessage(ctx context.Context, client *http.Client, target Target, eventID, msgType string, message any) error {
+	if target.Room == "" || eventID == "" {
 		return ErrInvalid
 	}
 	token, err := a.accessToken(ctx, client)
 	if err != nil {
 		return err
 	}
-	content, err := json.Marshal(feishuText{Text: text})
+	content, err := json.Marshal(message)
 	if err != nil {
 		return ErrInvalid
 	}
 	// Use a stable Feishu request ID for retries of this outbox event.
 	digest := sha256.Sum256([]byte(eventID))
 	payload := map[string]string{
-		"receive_id": target.Room, "msg_type": "text", "content": string(content), "uuid": hex.EncodeToString(digest[:16]),
+		"receive_id": target.Room, "msg_type": msgType, "content": string(content), "uuid": hex.EncodeToString(digest[:16]),
 	}
 	var response struct {
 		Code *int `json:"code"`

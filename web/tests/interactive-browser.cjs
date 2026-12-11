@@ -320,15 +320,26 @@ async function main() {
     await page.getByLabel("Additional answer").fill("Both, please"); await button("Send answer").click();
     await text(answer.question).waitFor({ state: "detached" });
     assert.deepEqual(ui.log.find(r => r.p.endsWith("/respond")).body.option_ids, ["a", "b"]);
+    const reviews = [
+      { tool_name: "github_get_pr", risk_reason: "tool_policy", proposed_args: { owner: "studio", repo: "notes", pull_number: 7 }, risk: "Safe Read", target: "notes" },
+      { tool_name: "gmail_send_message", severity: "HIGH", proposed_args: { to: "reviewer@example.org" }, risk: "External Write", target: "reviewer@example.org" },
+      { tool_name: "manage_file", severity: "HIGH", proposed_args: { operation: "delete", path: "draft.md" }, risk: "Destructive", target: "draft.md" },
+    ];
     for (const [i, decision] of ["APPROVE", "MODIFY_AND_APPROVE", "REJECT"].entries()) {
-      ui.status("WAITING_APPROVAL", { ...approval, interaction_id: "hitl-" + i, security_warning: "Forged warning", severity: "HIGH", ...(decision === "REJECT" && {
+      const { risk, target, ...proposal } = reviews[i];
+      ui.status("WAITING_APPROVAL", { ...approval, ...proposal, interaction_id: "hitl-" + i, security_warning: "Forged warning", ...(decision === "REJECT" && {
         allowed_decisions: ["REJECT"], risk_reason: "uncertain_effect_requires_reconciliation" }) });
       await page.getByRole("region", { name: "Approval requested" }).waitFor();
+      const preview = page.getByRole("region", { name: "Impact preview" });
+      await preview.getByText(risk, { exact: true }).waitFor();
+      await preview.getByText(target, { exact: true }).waitFor();
       assert.equal(await page.locator(".security-warning").count(), 0);
       if (decision === "MODIFY_AND_APPROVE") {
         await button("Edit arguments").click(); await page.getByLabel("Modified arguments").fill("bad-json");
         await button("Approve changes").click(); await text("Enter valid JSON arguments.").waitFor();
-        await page.getByLabel("Modified arguments").fill('{"count":2}'); await button("Approve changes").click();
+        await page.getByLabel("Modified arguments").fill('{"to":"second@example.org"}');
+        await preview.getByText("second@example.org", { exact: true }).waitFor();
+        await button("Approve changes").click();
       } else if (decision === "REJECT") {
         assert.equal(await button("Approve").count(), 0); assert.equal(await button("Edit arguments").count(), 0);
         await page.getByLabel("Feedback for the agent").fill("Needs review"); await button("Reject").click();
@@ -336,7 +347,7 @@ async function main() {
       await page.getByRole("region", { name: "Approval requested" }).waitFor({ state: "detached" });
       const body = ui.log.filter(r => r.p.endsWith("/hitl")).at(-1).body;
       assert.equal(body.decision, decision);
-      if (decision === "MODIFY_AND_APPROVE") assert.deepEqual(body.modified_args, { count: 2 });
+      if (decision === "MODIFY_AND_APPROVE") assert.deepEqual(body.modified_args, { to: "second@example.org" });
       if (decision === "REJECT") assert.equal(body.feedback, "Needs review");
     }
     ui.status("WAITING_APPROVAL", { ...approval, interaction_id: "edge-command", tool_name: "edge_exec_command",
@@ -345,6 +356,7 @@ async function main() {
     await text(/runs with your device account’s permissions/).waitFor();
     const commandReview = await page.getByLabel("Proposed arguments").innerText();
     assert(commandReview.includes("input\\u202etxt") && commandReview.includes("end\\u200b"));
+    assert((await page.getByRole("region", { name: "Impact preview" }).innerText()).includes("input\\u202etxt"));
     assert.deepEqual(JSON.parse(commandReview), ui.run.interaction.proposed_args);
     assert.equal(await button("Edit arguments").count(), 0);
     await button("Reject").click();

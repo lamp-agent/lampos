@@ -57,8 +57,19 @@ interface ChannelCatalog {
   catalog: { provider: string; configured: boolean }[];
 }
 
+interface MCPServer {
+  id: string;
+  name: string;
+  category: string;
+  transport: string;
+  description: string;
+  required_env: string[];
+  installed: boolean;
+}
+
 const loadConnectors = (signal: AbortSignal) => api<ConnectorCatalog>("/connectors", { signal });
 const loadChannels = (signal: AbortSignal) => api<ChannelCatalog>("/channels", { signal });
+const loadMCPServers = (signal: AbortSignal) => api<{ servers: MCPServer[] }>("/mcp/catalog", { signal });
 
 function useCatalog<T>(load: (signal: AbortSignal) => Promise<T>, message = errorMessage) {
   const [data, setData] = useState<T>();
@@ -313,6 +324,79 @@ function MessagingChannels() {
 
 const pluginCatalogError = (err: unknown) => pluginError(err, false);
 
+function MCPHub() {
+  const { data, loading, error, reload } = useCatalog(loadMCPServers);
+  const [category, setCategory] = useState("");
+  const [installing, setInstalling] = useState("");
+  const [issue, setIssue] = useState("");
+  const work = useRef<AbortController | null>(null);
+  useEffect(() => () => work.current?.abort(), []);
+  const servers = data?.servers ?? [];
+  const categories = [...new Set(servers.map(server => server.category))].sort();
+
+  async function install(server: MCPServer) {
+    if (work.current || server.installed) return;
+    const controller = new AbortController();
+    work.current = controller;
+    setInstalling(server.id);
+    setIssue("");
+    try {
+      await api(`/mcp/catalog/${encodeURIComponent(server.id)}/install`, {
+        ...jsonBody({}), signal: controller.signal,
+      });
+      if (!controller.signal.aborted) await reload();
+    } catch (err) {
+      if (!controller.signal.aborted) setIssue(errorMessage(err));
+    } finally {
+      if (!controller.signal.aborted) {
+        work.current = null;
+        setInstalling("");
+      }
+    }
+  }
+
+  return <>
+    <div className="connection-toolbar">
+      <h2>Outbound MCP Hub</h2>
+      <div className="connection-actions">
+        <div className="studio-field">
+          <label htmlFor="mcp-server-category">Category</label>
+          <select id="mcp-server-category" value={category} onChange={event => setCategory(event.target.value)}>
+            <option value="">All categories</option>
+            {categories.map(value => <option key={value} value={value}>{statusLabel(value)}</option>)}
+          </select>
+        </div>
+        <Refresh noun="MCP servers" run={reload} disabled={loading || Boolean(installing)} />
+      </div>
+    </div>
+    <CatalogFeedback loading={loading && !data} error={error} noun="MCP servers" />
+    {issue && <p className="connection-feedback connection-error" role="alert">{issue}</p>}
+    {data && <div className="connection-grid" aria-label="MCP servers">
+      {servers.filter(server => !category || server.category === category).map(server =>
+        <article key={server.id} className="studio-panel connection-card">
+          <header className="connection-card-head">
+            <span className="connection-icon"><Icon name="plug" size={21} /></span>
+            {server.installed && <span className="studio-badge" data-tone="success"><Icon name="check" size={13} /> Installed</span>}
+          </header>
+          <div className="connection-card-title"><h3>{server.name}</h3><p>{server.description}</p></div>
+          <dl className="connection-details">
+            <div><dt>Category</dt><dd>{statusLabel(server.category)}</dd></div>
+            <div><dt>Transport</dt><dd>{server.transport}</dd></div>
+            {!!server.required_env?.length && <div><dt>Required env</dt><dd>
+              <ul className="connection-scopes">{server.required_env.map(name => <li key={name}><code>{name}</code></li>)}</ul>
+            </dd></div>}
+          </dl>
+          {!server.installed && <footer className="connection-card-foot">
+            <button type="button" className="studio-button" disabled={loading || Boolean(installing)}
+              aria-label={`Install ${server.name}`} onClick={() => void install(server)}>
+              <Icon name="plus" size={16} /> {installing === server.id ? "Installing…" : "Install"}
+            </button>
+          </footer>}
+        </article>)}
+    </div>}
+  </>;
+}
+
 function PluginInventory({ agent }: { agent: string }) {
   const load = useCallback((signal: AbortSignal) => inventory(agent ? { kind: "agent", id: agent } : { kind: "global" }, signal), [agent]);
   const { data, loading, error, reload } = useCatalog(load, pluginCatalogError);
@@ -445,6 +529,7 @@ function Plugins({ definitions, userId }: { definitions: AgentDefinition[]; user
   const owned = definitions.filter(agent => agent.owner_user_id === userId && agent.visibility !== "SYSTEM");
   const agent = selected === "" ? "" : owned.find(entry => entry.agent_id === selected)?.agent_id ?? owned[0]?.agent_id ?? "";
   return <>
+    <MCPHub />
     {owned.length > 0 && <label className="studio-field connection-agent-select">
       <span>Plugin scope</span>
       <select value={agent} onChange={event => setSelected(event.target.value)}>

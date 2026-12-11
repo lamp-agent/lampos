@@ -21,6 +21,7 @@ type ConnectorOAuthConfig struct {
 	RedirectURL     string   `yaml:"redirect_url"`
 	AuthorizeURL    string   `yaml:"authorize_url"`
 	TokenURL        string   `yaml:"token_url"`
+	BaseURL         string   `yaml:"base_url"`
 	Scopes          []string `yaml:"scopes"`
 }
 
@@ -64,6 +65,12 @@ func connectorProviders(config []ConnectorOAuthConfig, roles Roles, getenv func(
 		}
 		if row.TokenURL == "" {
 			row.TokenURL = token
+		}
+		if row.BaseURL == "" {
+			row.BaseURL = connectorBaseURLs[row.Provider]
+		}
+		if row.BaseURL != "" && connectorURL(row.BaseURL) == nil {
+			return nil, errors.New("invalid connector API base URL")
 		}
 		a, t, cb := connectorURL(row.AuthorizeURL), connectorURL(row.TokenURL), connectorURL(row.RedirectURL)
 		if a == nil || t == nil || cb == nil || cb.EscapedPath() != connectorPath+"/"+row.Provider+"/callback" ||

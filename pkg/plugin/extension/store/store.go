@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/pkg/plugin/extension"
 )
 
@@ -32,6 +33,22 @@ type Store interface {
 	Install(context.Context, extension.Scope, extension.Manifest) error
 	Remove(context.Context, extension.Scope, string) error
 	List(context.Context, extension.Scope) ([]extension.Manifest, error)
+	// FindAgentPackages returns matching package IDs across authorized Agent scopes.
+	FindAgentPackages(ctx context.Context, tenant string, agents, packages []string) ([]string, error)
+	MCPHub
+}
+
+// MCP registrations belong to the personal owner. Agent-scoped extension
+// manifests alone cannot express this scope, especially for shared agents.
+type MCPRegistration struct {
+	ServerID string
+	Endpoint string
+	AgentIDs []string
+}
+
+type MCPHub interface {
+	RegisterMCP(context.Context, api.Scope, MCPRegistration) error
+	ListMCP(context.Context, api.Scope) ([]MCPRegistration, error)
 }
 
 type contribution struct{ slot, name, variant string }
@@ -105,6 +122,7 @@ func decode(id string, b []byte) (extension.Manifest, error) {
 }
 
 type memory struct {
+	MemoryMCPHub
 	mu       sync.RWMutex
 	packages map[extension.Scope]map[string][]byte
 }

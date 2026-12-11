@@ -23,8 +23,9 @@ import (
 
 // Each computer operation is a separate grant and runs on the owner's desktop.
 type operationalTools struct {
-	web   *webTools
-	hands *handsAdapter
+	web        *webTools
+	hands      *handsAdapter
+	connectors *connectorTools
 }
 
 func (clockTools) SideEffect(ctx context.Context, owner api.Scope, name string) (api.SideEffectClass, error) {
@@ -42,6 +43,9 @@ func (o operationalTools) SideEffect(ctx context.Context, owner api.Scope, name 
 	}
 	if name == "current_time" || o.web.enabled(name) {
 		return api.ReadOnly, nil
+	}
+	if tool, ok := o.connectors.lookup(name); ok {
+		return tool.effect, nil
 	}
 	if _, ok := computerTools[name]; !ok || o.hands == nil {
 		return api.ExternalMutation, api.ErrForbidden
@@ -106,6 +110,9 @@ func (o operationalTools) List(ctx context.Context, owner api.Scope) ([]provider
 		return nil, err
 	}
 	defs = append(defs, o.web.definitions()...)
+	for _, tool := range o.connectors.enabled() {
+		defs = append(defs, tool.definition)
+	}
 	if o.hands == nil {
 		return defs, nil
 	}
@@ -289,6 +296,9 @@ func (o operationalTools) Invoke(ctx context.Context, owner api.Scope, call prov
 	if o.web.enabled(call.Name) {
 		return o.web.invoke(ctx, owner, call)
 	}
+	if tool, ok := o.connectors.lookup(call.Name); ok {
+		return o.connectors.invoke(ctx, owner, tool, call.Arguments)
+	}
 	if call.Name == "current_time" {
 		return (clockTools{}).Invoke(ctx, owner, call)
 	}
@@ -406,6 +416,9 @@ func (o operationalTools) Catalog(ctx context.Context, owner api.Scope) ([]tools
 	var out []tools.Descriptor
 	for _, def := range o.web.definitions() {
 		out = append(out, tools.Descriptor{Name: def.Name, Summary: def.Description, AlwaysLoaded: true})
+	}
+	for _, tool := range o.connectors.enabled() {
+		out = append(out, tools.Descriptor{Name: tool.definition.Name, Summary: tool.definition.Description, SideEffectClass: tool.effect})
 	}
 	return out, ctx.Err()
 }

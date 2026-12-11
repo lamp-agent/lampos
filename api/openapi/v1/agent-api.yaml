@@ -102,6 +102,47 @@ paths:
           description: The next pending plane or the final signed receipt.
           content: {application/json: {schema: {$ref: '#/components/schemas/ErasureStatus'}}}
         default: {$ref: '#/components/responses/Error'}
+  '/mcp/catalog':
+    get:
+      operationId: listOutboundMCPServers
+      summary: List curated outbound MCP servers and the owner's installations
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Catalog entries with public connection hints and per-owner installation status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [servers]
+                properties:
+                  servers: {type: array, items: {$ref: '#/components/schemas/MCPHubServer'}}
+        default: {$ref: '#/components/responses/Error'}
+  '/mcp/catalog/{server_id}/install':
+    parameters:
+      - {name: server_id, in: path, required: true, schema: {type: string}, description: Server ID from the outbound MCP catalog.}
+    post:
+      operationId: installOutboundMCPServer
+      summary: Register a catalog server for the authenticated owner
+      security: [{bearer: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                endpoint: {type: string, format: uri}
+                agent_ids: {type: array, maxItems: 32, uniqueItems: true, items: {$ref: './gateway.yaml#/components/schemas/AgentSlug'}}
+      responses:
+        '200':
+          description: Installed catalog entry. Repeating the same request is idempotent.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MCPHubServer'}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   '/plugins':
     get:
       operationId: listPlugins
@@ -1553,6 +1594,19 @@ components:
         erasure_receipt:
           type: string
           description: Scheduler-signed completion JWS, present only in COMPLETED. Verify against the archived scheduler public key and match the job UUID.
+    MCPHubServer:
+      type: object
+      required: [id, name, category, transport, description, required_env, scopes, endpoint_hint, installed]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        category: {type: string}
+        transport: {enum: [stdio, streamable_http]}
+        description: {type: string}
+        required_env: {type: array, items: {type: string}, description: Environment variable names for server setup.}
+        scopes: {type: array, items: {type: string}}
+        endpoint_hint: {type: string, description: Public endpoint or configuration hint from the catalog.}
+        installed: {type: boolean, description: The server is registered for this owner.}
     PluginInventory:
       type: object
       required: [plugins, extensions]

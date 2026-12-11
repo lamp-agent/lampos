@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+
+	"github.com/lamp-agent/lampos/api"
 )
 
 var (
@@ -21,10 +23,11 @@ var (
 )
 
 type telegram struct {
-	baseURL  string
-	secret   string
-	botToken string
-	botName  string
+	channelID string
+	baseURL   string
+	secret    string
+	botToken  string
+	botName   string
 }
 
 func newTelegram(c Config, getenv func(string) string) (Adapter, error) {
@@ -44,7 +47,7 @@ func newTelegram(c Config, getenv func(string) string) (Adapter, error) {
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	return &telegram{baseURL: base, secret: secret, botToken: token, botName: "@" + name}, nil
+	return &telegram{channelID: c.ID, baseURL: base, secret: secret, botToken: token, botName: "@" + name}, nil
 }
 
 type telegramEntity struct {
@@ -54,25 +57,35 @@ type telegramEntity struct {
 }
 
 type telegramUpdate struct {
-	Message *struct {
-		ID          int64            `json:"message_id"`
-		Thread      int64            `json:"message_thread_id"`
-		Text        string           `json:"text"`
-		Caption     string           `json:"caption"`
-		Entities    []telegramEntity `json:"entities"`
-		CaptionTags []telegramEntity `json:"caption_entities"`
-		SenderChat  json.RawMessage  `json:"sender_chat"`
-		From        *struct {
-			ID        int64  `json:"id"`
-			Bot       bool   `json:"is_bot"`
-			FirstName string `json:"first_name"`
-			LastName  string `json:"last_name"`
-		} `json:"from"`
-		Chat struct {
-			ID   int64  `json:"id"`
-			Type string `json:"type"`
-		} `json:"chat"`
-	} `json:"message"`
+	Message  *telegramMessage `json:"message"`
+	Callback *struct {
+		ID      string           `json:"id"`
+		Data    string           `json:"data"`
+		Message *telegramMessage `json:"message"`
+		From    telegramUser     `json:"from"`
+	} `json:"callback_query"`
+}
+
+type telegramUser struct {
+	ID        int64  `json:"id"`
+	Bot       bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
+type telegramMessage struct {
+	ID          int64            `json:"message_id"`
+	Thread      int64            `json:"message_thread_id"`
+	Text        string           `json:"text"`
+	Caption     string           `json:"caption"`
+	Entities    []telegramEntity `json:"entities"`
+	CaptionTags []telegramEntity `json:"caption_entities"`
+	SenderChat  json.RawMessage  `json:"sender_chat"`
+	From        *telegramUser    `json:"from"`
+	Chat        struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	} `json:"chat"`
 }
 
 func (a *telegram) Decode(headers http.Header, body []byte, _ time.Time) (Ingress, error) {
@@ -83,6 +96,23 @@ func (a *telegram) Decode(headers http.Header, body []byte, _ time.Time) (Ingres
 	var update telegramUpdate
 	if err := json.Unmarshal(body, &update); err != nil {
 		return Ingress{}, ErrInvalid
+	}
+	if q := update.Callback; q != nil {
+		m := q.Message
+		if update.Message != nil || !api.ValidExternalID(q.ID) || q.From.ID <= 0 || q.From.Bot ||
+			m == nil || m.ID <= 0 || m.Chat.ID == 0 || m.Thread < 0 ||
+			m.Chat.Type != "private" && m.Chat.Type != "group" && m.Chat.Type != "supergroup" {
+			return Ingress{}, ErrInvalid
+		}
+		action := &ApprovalAction{ChannelID: a.channelID, ActorID: strconv.FormatInt(q.From.ID, 10),
+			MessageID: strconv.FormatInt(m.ID, 10), Room: strconv.FormatInt(m.Chat.ID, 10)}
+		if m.Thread > 0 {
+			action.Thread = strconv.FormatInt(m.Thread, 10)
+		}
+		if err := action.readButton(a.secret, q.Data); err != nil {
+			return Ingress{}, err
+		}
+		return Ingress{Approval: action, Response: map[string]string{"method": "answerCallbackQuery", "callback_query_id": q.ID}}, nil
 	}
 	m := update.Message
 	if m == nil || m.From == nil || m.From.Bot || (len(m.SenderChat) != 0 && string(m.SenderChat) != "null") {
@@ -138,25 +168,55 @@ func (a *telegram) mentioned(text string, entities []telegramEntity) bool {
 }
 
 type telegramReply struct {
-	Chat   int64  `json:"chat_id"`
-	Thread int64  `json:"message_thread_id,omitempty"`
-	Text   string `json:"text"`
+	Chat   int64           `json:"chat_id"`
+	Thread int64           `json:"message_thread_id,omitempty"`
+	Text   string          `json:"text"`
+	Markup *telegramMarkup `json:"reply_markup,omitempty"`
 }
 
-func (a *telegram) Reply(ctx context.Context, client *http.Client, target Target, _ string, text string) error {
+type telegramMarkup struct {
+	Keyboard [][]map[string]string `json:"inline_keyboard"`
+}
+
+func telegramMessageFor(target Target, text string) (telegramReply, error) {
 	chat, err := strconv.ParseInt(target.Room, 10, 64)
 	if err != nil || chat == 0 {
-		return ErrInvalid
+		return telegramReply{}, ErrInvalid
 	}
 	var thread int64
 	if target.Thread != "" {
 		thread, err = strconv.ParseInt(target.Thread, 10, 64)
 		if err != nil || thread <= 0 {
-			return ErrInvalid
+			return telegramReply{}, ErrInvalid
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return ErrInvalid
+		return telegramReply{}, ErrInvalid
+	}
+	return telegramReply{Chat: chat, Thread: thread, Text: text}, nil
+}
+
+func (a *telegram) SendApproval(ctx context.Context, client *http.Client, target Target, _ string, p ApprovalPrompt) error {
+	message, err := telegramMessageFor(target, p.Text)
+	if err != nil {
+		return err
+	}
+	buttons, err := p.buttons(a.channelID, a.secret)
+	if err != nil {
+		return err
+	}
+	row := make([]map[string]string, 0, len(buttons))
+	for _, b := range buttons {
+		row = append(row, map[string]string{"text": b.label, "callback_data": b.value})
+	}
+	message.Markup = &telegramMarkup{Keyboard: [][]map[string]string{row}}
+	return sendTelegramReply(ctx, client, a.baseURL+"/bot"+a.botToken+"/sendMessage", message)
+}
+
+func (a *telegram) Reply(ctx context.Context, client *http.Client, target Target, _ string, text string) error {
+	message, err := telegramMessageFor(target, text)
+	if err != nil {
+		return err
 	}
 	endpoint := a.baseURL + "/bot" + a.botToken + "/sendMessage"
 	start, units, part := 0, 0, 0
@@ -164,7 +224,8 @@ func (a *telegram) Reply(ctx context.Context, client *http.Client, target Target
 		width := utf16.RuneLen(r)
 		if units+width > 4096 {
 			if err := sendReplyPart(ctx, part, func() error {
-				return sendTelegramReply(ctx, client, endpoint, telegramReply{chat, thread, text[start:at]})
+				message.Text = text[start:at]
+				return sendTelegramReply(ctx, client, endpoint, message)
 			}); err != nil {
 				return err
 			}
@@ -175,10 +236,11 @@ func (a *telegram) Reply(ctx context.Context, client *http.Client, target Target
 	}
 	if part > 0 {
 		return sendReplyPart(ctx, part, func() error {
-			return sendTelegramReply(ctx, client, endpoint, telegramReply{chat, thread, text[start:]})
+			message.Text = text[start:]
+			return sendTelegramReply(ctx, client, endpoint, message)
 		})
 	}
-	return sendTelegramReply(ctx, client, endpoint, telegramReply{chat, thread, text[start:]})
+	return sendTelegramReply(ctx, client, endpoint, message)
 }
 
 func sendTelegramReply(ctx context.Context, client *http.Client, endpoint string, message telegramReply) error {

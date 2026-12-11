@@ -106,8 +106,9 @@ func PassportFromContext(ctx context.Context) (string, string, error) {
 }
 
 // BoundPersonalRun rechecks the live lease and returns the root actor for an
-// in-process personal adapter. Delegated and application actors are ineligible.
-func BoundPersonalRun(ctx context.Context) (api.Scope, Actor, error) {
+// in-process personal adapter. Each required action must be granted by the
+// bound passport. Delegated and application actors are ineligible.
+func BoundPersonalRun(ctx context.Context, requiredActions ...string) (api.Scope, Actor, error) {
 	p, ok := ctx.Value(contextKey{}).(*leasedPassport)
 	if !ok {
 		return api.Scope{}, Actor{}, errUnbound
@@ -119,6 +120,11 @@ func BoundPersonalRun(ctx context.Context) (api.Scope, Actor, error) {
 	if c.AppID != "" || c.Act == nil || c.Act.ParentSessionID != "" || c.Act.SpawnDepth != 0 ||
 		c.TrafficClass != "" && c.TrafficClass != traffic.Live {
 		return api.Scope{}, Actor{}, api.ErrForbidden
+	}
+	for _, action := range requiredActions {
+		if !c.Allows(action) {
+			return api.Scope{}, Actor{}, api.ErrForbidden
+		}
 	}
 	return c.Owner(), *c.Act, nil
 }

@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ var (
 )
 
 type slack struct {
+	channelID   string
 	baseURL     string
 	secret      string
 	botToken    string
@@ -43,7 +46,7 @@ func newSlack(c Config, getenv func(string) string) (Adapter, error) {
 	if base == "" {
 		base = "https://slack.com/api"
 	}
-	return &slack{baseURL: base, secret: secret, botToken: token, botID: c.BotID, workspaceID: c.WorkspaceID}, nil
+	return &slack{channelID: c.ID, baseURL: base, secret: secret, botToken: token, botID: c.BotID, workspaceID: c.WorkspaceID}, nil
 }
 
 type slackEnvelope struct {
@@ -70,9 +73,20 @@ func (a *slack) Decode(headers http.Header, body []byte, now time.Time) (Ingress
 	if !a.validSignature(headers, body, now) {
 		return Ingress{}, ErrUnauthorized
 	}
+	mediaType, _, _ := mime.ParseMediaType(headers.Get("Content-Type"))
+	if mediaType == "application/x-www-form-urlencoded" {
+		form, err := url.ParseQuery(string(body))
+		if err != nil || len(form["payload"]) != 1 {
+			return Ingress{}, ErrInvalid
+		}
+		return a.decodeAction([]byte(form.Get("payload")))
+	}
 	var envelope slackEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return Ingress{}, ErrInvalid
+	}
+	if envelope.Type == "block_actions" {
+		return a.decodeAction(body)
 	}
 	if a.workspaceID != "" && envelope.TeamID != a.workspaceID && (envelope.Type != "url_verification" || envelope.TeamID != "") {
 		return Ingress{}, ErrUnauthorized
@@ -106,6 +120,56 @@ func (a *slack) Decode(headers http.Header, body []byte, now time.Time) (Ingress
 	}}, nil
 }
 
+func (a *slack) decodeAction(payload []byte) (Ingress, error) {
+	type identity struct {
+		ID string `json:"id"`
+	}
+	var callback struct {
+		Type                string `json:"type"`
+		Team, Channel, User identity
+		Container           struct {
+			Channel string `json:"channel_id"`
+			TS      string `json:"message_ts"`
+		} `json:"container"`
+		Message struct {
+			TS     string `json:"ts"`
+			Thread string `json:"thread_ts"`
+		} `json:"message"`
+		Actions []struct {
+			Type  string `json:"type"`
+			ID    string `json:"action_id"`
+			Value string `json:"value"`
+		} `json:"actions"`
+	}
+	if json.Unmarshal(payload, &callback) != nil || callback.Type != "block_actions" {
+		return Ingress{}, ErrInvalid
+	}
+	if a.workspaceID != "" && callback.Team.ID != a.workspaceID {
+		return Ingress{}, ErrUnauthorized
+	}
+	if len(callback.Actions) != 1 || callback.Actions[0].Type != "button" ||
+		!slackID.MatchString(callback.Channel.ID) || !slackID.MatchString(callback.User.ID) || callback.User.ID == a.botID ||
+		callback.Container.Channel != "" && callback.Container.Channel != callback.Channel.ID ||
+		callback.Message.TS != "" && callback.Container.TS != "" && callback.Message.TS != callback.Container.TS {
+		return Ingress{}, ErrInvalid
+	}
+	action := &ApprovalAction{ChannelID: a.channelID, ActorID: callback.User.ID, Room: callback.Channel.ID,
+		Thread: callback.Message.Thread, MessageID: callback.Container.TS}
+	if action.MessageID == "" {
+		action.MessageID = callback.Message.TS
+	}
+	if !slackMessageTS.MatchString(action.MessageID) || action.Thread != "" && !slackMessageTS.MatchString(action.Thread) {
+		return Ingress{}, ErrInvalid
+	}
+	if err := action.readButton(a.secret, callback.Actions[0].Value); err != nil {
+		return Ingress{}, err
+	}
+	if callback.Actions[0].ID != strings.ToLower(action.Decision) {
+		return Ingress{}, ErrInvalid
+	}
+	return Ingress{Approval: action}, nil
+}
+
 func (a *slack) validSignature(headers http.Header, body []byte, now time.Time) bool {
 	if len(headers.Values("X-Slack-Request-Timestamp")) != 1 || len(headers.Values("X-Slack-Signature")) != 1 {
 		return false
@@ -126,18 +190,42 @@ func (a *slack) validSignature(headers http.Header, body []byte, now time.Time) 
 }
 
 func (a *slack) Reply(ctx context.Context, client *http.Client, target Target, _ string, text string) error {
+	return a.postMessage(ctx, client, target, text, nil)
+}
+
+func (a *slack) SendApproval(ctx context.Context, client *http.Client, target Target, _ string, p ApprovalPrompt) error {
+	buttons, err := p.buttons(a.channelID, a.secret)
+	if err != nil {
+		return err
+	}
+	elements := make([]map[string]any, 0, len(buttons))
+	for _, b := range buttons {
+		elements = append(elements, map[string]any{
+			"type": "button", "action_id": strings.ToLower(b.label), "value": b.value,
+			"text": map[string]string{"type": "plain_text", "text": b.label},
+		})
+	}
+	blocks := []map[string]any{
+		{"type": "section", "text": map[string]string{"type": "plain_text", "text": p.Text}},
+		{"type": "actions", "elements": elements},
+	}
+	return a.postMessage(ctx, client, target, p.Text, blocks)
+}
+
+func (a *slack) postMessage(ctx context.Context, client *http.Client, target Target, text string, blocks []map[string]any) error {
 	if !slackID.MatchString(target.Room) || target.Thread != "" && !slackMessageTS.MatchString(target.Thread) || strings.TrimSpace(text) == "" {
 		return ErrInvalid
 	}
 	message := struct {
-		Channel     string `json:"channel"`
-		ThreadTS    string `json:"thread_ts,omitempty"`
-		Text        string `json:"text"`
-		Parse       string `json:"parse"`
-		Markdown    bool   `json:"mrkdwn"`
-		UnfurlLinks bool   `json:"unfurl_links"`
-		UnfurlMedia bool   `json:"unfurl_media"`
-	}{Channel: target.Room, ThreadTS: target.Thread, Text: slackText.Replace(text), Parse: "none"}
+		Channel     string           `json:"channel"`
+		ThreadTS    string           `json:"thread_ts,omitempty"`
+		Text        string           `json:"text"`
+		Parse       string           `json:"parse"`
+		Markdown    bool             `json:"mrkdwn"`
+		UnfurlLinks bool             `json:"unfurl_links"`
+		UnfurlMedia bool             `json:"unfurl_media"`
+		Blocks      []map[string]any `json:"blocks,omitempty"`
+	}{Channel: target.Room, ThreadTS: target.Thread, Text: slackText.Replace(text), Parse: "none", Blocks: blocks}
 	var result struct {
 		OK bool `json:"ok"`
 	}

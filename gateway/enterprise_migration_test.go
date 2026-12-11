@@ -46,7 +46,7 @@ func TestEnterpriseMigrationRoundTripAndErasure(t *testing.T) {
 			t.Fatalf("schema version %d, want %d", got, want)
 		}
 		err := lifecycle.CheckSchema(ctx, db, "postgres")
-		if want == 29 && err != nil || want == 28 && !errors.Is(err, lifecycle.ErrSchemaMismatch) {
+		if want == lifecycle.PostgreSQLVersion && err != nil || want != lifecycle.PostgreSQLVersion && !errors.Is(err, lifecycle.ErrSchemaMismatch) {
 			t.Fatalf("startup schema check for v%d: %v", want, err)
 		}
 	}

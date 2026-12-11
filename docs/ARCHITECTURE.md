@@ -45,7 +45,7 @@ At stream admission the gateway bounds the connection by the remaining verified 
 | Evolution campaigns | PostgreSQL stores idempotent triggers, leased stages, immutable candidate blueprints, evidence receipts and cohort outcomes. Skills use create-only CAS writes. The watchdog fences revoked revisions and switches routing in one transaction. |
 | Interactive surfaces | Plan changes, swarm results and canvas revisions use the same run and session fences. Human canvas saves use revision preconditions. Private previews and generated media use scoped, limited-lived access. Persisted UI projections hold durable references. |
 
-PostgreSQL migrations run in numerical order from 0001 through [0029](../deploy/postgres/migrations/0029_enterprise_iam_oauth_and_channels.up.sql). Compose mounts the up files for a fresh volume. Apply ordered migrations explicitly to a database you manage. Replicated run execution, scheduler admissions and transactional business events use PostgreSQL. [PostgreSQL migrations](../deploy/postgres/migrations) · [Deployment configuration](../deploy/configs)
+PostgreSQL migrations run in numerical order from 0001 through [0030](../deploy/postgres/migrations/0030_owner_mcp_servers.up.sql). Compose mounts the up files for a fresh volume. Apply ordered migrations explicitly to a database you manage. Replicated run execution, scheduler admissions and transactional business events use PostgreSQL. [PostgreSQL migrations](../deploy/postgres/migrations) · [Deployment configuration](../deploy/configs)
 
 ## Production boundaries
 

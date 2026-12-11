@@ -11,6 +11,10 @@ paths:
     $ref: './agent-api.yaml#/paths/~1specialists'
   '/plugins':
     $ref: './agent-api.yaml#/paths/~1plugins'
+  '/mcp/catalog':
+    $ref: './agent-api.yaml#/paths/~1mcp~1catalog'
+  '/mcp/catalog/{server_id}/install':
+    $ref: './agent-api.yaml#/paths/~1mcp~1catalog~1%7Bserver_id%7D~1install'
   '/plugins/install':
     $ref: './agent-api.yaml#/paths/~1plugins~1install'
   '/plugins/{package_id}':

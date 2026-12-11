@@ -183,13 +183,22 @@ func (s *service) ingestChannel(w http.ResponseWriter, r *http.Request, provider
 		callProblem(w, http.StatusBadRequest, "invalid_channel_message")
 		return
 	}
-	if m := incoming.Message; m != nil {
-		if provider == "discord" || provider == "slack" {
-			// Both providers require acknowledgement within three seconds.
-			ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
-			defer cancel()
-			r = r.WithContext(ctx)
+	if provider == "discord" || provider == "slack" {
+		// Both providers require acknowledgement within three seconds.
+		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
+	if action := incoming.Approval; action != nil {
+		owner := binding.owner(action.Room)
+		if !s.admit(w, r, owner) {
+			return
 		}
+		if err := s.decideChannelApproval(r.Context(), binding, owner, *action); err != nil {
+			workbenchError(w, err)
+			return
+		}
+	} else if m := incoming.Message; m != nil {
 		if !s.submitChannelMessage(w, r, binding, *m) {
 			return
 		}
@@ -204,6 +213,63 @@ func (s *service) ingestChannel(w http.ResponseWriter, r *http.Request, provider
 	default:
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+func (s *service) decideChannelApproval(ctx context.Context, b channelBinding, owner api.Scope, a channels.ApprovalAction) error {
+	if a.ChannelID != b.config.ID || !validCallID(a.RunID) || !validCallID(a.InteractionID) ||
+		!api.ValidExternalID(a.ActorID) || !api.ValidExternalID(a.Room) || !api.ValidExternalID(a.MessageID) ||
+		a.Thread != "" && !api.ValidExternalID(a.Thread) || a.Decision != store.Approve && a.Decision != store.Reject {
+		return api.ErrInvalid
+	}
+	if err := defcon.CheckWrite(); err != nil {
+		return err
+	}
+	policy, err := s.lookupApp(ctx, appLookup{ID: b.config.AppID})
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(policy.Allowed, b.config.AgentID) {
+		return api.ErrForbidden
+	}
+	principal := appPrincipal{Policy: policy, Owner: owner, AgentID: b.config.AgentID, Actor: a.ActorID, ActorType: "HUMAN"}
+	ctx = context.WithValue(ctx, appContextKey{}, principal)
+	// GetRun applies the owner predicate inside Runtime, including in split deployments.
+	result, err := s.workbench(ctx, workbenchRequest{Action: "run", Owner: owner, ID: a.RunID})
+	if err != nil {
+		return err
+	}
+	run := result.Run
+	if run == nil || run.ID != a.RunID {
+		return store.ErrNotFound
+	}
+	result, err = s.workbench(ctx, workbenchRequest{Action: "interactive.room", Owner: owner, ID: run.SessionID})
+	if err != nil {
+		return err
+	}
+	room := result.Session
+	if room == nil || room.AppID != b.config.AppID || room.AgentID != b.config.AgentID || room.Status != "ACTIVE" ||
+		run.SessionID != store.ExternalSessionID(room.AppID, room.AgentID, room.ExternalSessionKey) {
+		return api.ErrForbidden
+	}
+	// Slack may place a top-level request's reply in a newly created thread.
+	// Authorize the recorded delivery target for this run's triggering message.
+	target, found, err := s.channels.state.target(ctx, owner, room.ExternalSessionKey, run.TriggerExternalMessageID, s.channels.now(), false)
+	if err != nil {
+		return err
+	}
+	if !found || target.Room != a.Room || target.Thread != a.Thread {
+		return api.ErrForbidden
+	}
+	i := run.Interaction
+	if run.Status != store.RunWaitingApproval || i == nil || i.Kind != store.InteractionHITL ||
+		i.InteractionID != a.InteractionID || !slices.Contains(i.AllowedDecisions, a.Decision) {
+		return api.ErrConflict
+	}
+	// DecideInteraction rechecks the initiating actor, interaction and call under
+	// the durable run fence. Two callbacks cannot decide two successive prompts.
+	_, err = s.workbench(ctx, workbenchRequest{Action: "interactive.hitl", Owner: owner, ID: a.RunID,
+		Decision: store.InteractionDecision{InteractionID: a.InteractionID, CallID: i.CallID, Decision: a.Decision}})
+	return err
 }
 
 func (s *service) submitChannelMessage(w http.ResponseWriter, r *http.Request, b channelBinding, m channels.Message) bool {
@@ -313,7 +379,8 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(event.ExternalSessionKey, ".")
-	if len(parts) != 4 || parts[0] != "im" || event.Type != "run.completed" || event.TriggerExternalMessageID == "" {
+	approval := event.Type == "interaction.hitl_required"
+	if len(parts) != 4 || parts[0] != "im" || (!approval && event.Type != "run.completed") || event.TriggerExternalMessageID == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -327,13 +394,14 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		Text string `json:"text"`
+		Text          string `json:"text"`
+		InteractionID string `json:"interaction_id"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		callProblem(w, http.StatusBadRequest, "invalid_channel_reply")
 		return
 	}
-	if strings.TrimSpace(payload.Text) == "" {
+	if !approval && strings.TrimSpace(payload.Text) == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -369,9 +437,47 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	var sender channels.ApprovalSender
+	var prompt channels.ApprovalPrompt
+	if approval {
+		sender, ok = channels.ApprovalDelivery(b.adapter)
+		if !ok {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !validCallID(event.RunID) || !validCallID(payload.InteractionID) {
+			callProblem(w, http.StatusBadRequest, "invalid_channel_reply")
+			return
+		}
+		result, err := s.workbench(ctx, workbenchRequest{Action: "run", Owner: owner, ID: event.RunID})
+		if err != nil {
+			workbenchError(w, err)
+			return
+		}
+		run := result.Run
+		if run == nil || run.SessionID != event.SessionID || run.TriggerExternalMessageID != event.TriggerExternalMessageID ||
+			run.Status != store.RunWaitingApproval || run.Interaction == nil || run.Interaction.Kind != store.InteractionHITL ||
+			run.Interaction.InteractionID != payload.InteractionID {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		i := run.Interaction
+		prompt = channels.ApprovalPrompt{RunID: run.ID, InteractionID: i.InteractionID, Text: "Approval requested for " + i.ToolName,
+			AllowApprove: slices.Contains(i.AllowedDecisions, store.Approve), AllowReject: slices.Contains(i.AllowedDecisions, store.Reject)}
+		if _, warning := api.InteractionWarning(i.Kind, i.InteractionID, i.CallID, i.RiskReason); warning != "" {
+			prompt.Text += "\n" + warning
+		}
+		if !prompt.AllowApprove && !prompt.AllowReject {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	if err := c.state.deliver(ctx, owner, event.ID, c.now, func() error {
 		if err := defcon.CheckWrite(); err != nil {
 			return err
+		}
+		if approval {
+			return sender.SendApproval(ctx, c.client, target, event.ID, prompt)
 		}
 		parts := channels.WithReplyParts(ctx, func(part int, send func() error) error {
 			if err := defcon.CheckWrite(); err != nil {

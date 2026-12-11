@@ -41,7 +41,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 
 ## Direct production edges
 
-152 production packages and 720 distinct internal edges. A dash denotes an empty dependency set.
+152 production packages and 721 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `pkg/pgpool` | yes | — |
 | `pkg/plugin` | yes | `api`, `api/redaction`, `pkg/telemetry` |
 | `pkg/plugin/extension` | yes | `api` |
-| `pkg/plugin/extension/store` | yes | `pkg/plugin`, `pkg/plugin/extension` |
+| `pkg/plugin/extension/store` | yes | `api`, `pkg/plugin`, `pkg/plugin/extension` |
 | `pkg/resilience` | yes | `api`, `api/traffic`, `pkg/resilience/chaos`, `pkg/resilience/defcon` |
 | `pkg/resilience/chaos` | yes | `api`, `api/traffic`, `pkg/fault`, `pkg/identity` |
 | `pkg/resilience/defcon` | yes | `api`, `api/traffic`, `pkg/fault` |

@@ -31,6 +31,57 @@ function reviewArguments(prompt: Interaction) {
     ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")) : text;
 }
 
+const impactFields = {
+  operation: "Operation", action: "Action", method: "Method",
+  to: "Recipient", cc: "Cc", bcc: "Bcc", subject: "Subject", thread_id: "Thread",
+  owner: "Owner", repo: "Repository", pull_number: "Pull request", issue_number: "Issue",
+  url: "URL", command: "Command", argv: "Command arguments", cwd: "Working directory", path: "Path",
+  title: "Title", team_id: "Team", team_key: "Team key", summary: "Event", start: "Start", end: "End",
+  attendees: "Attendees", message_id: "Message", page_id: "Page", block_id: "Block",
+} as const;
+
+function semanticRisk(prompt: Interaction, args: Record<string, unknown>) {
+  const verbs = [prompt.tool_name, args.operation, args.action, args.method]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/_/g, " ");
+  const reason = (prompt.risk_reason ?? "").toLowerCase().replace(/_/g, " ");
+  if (/\b(delete|destroy|purge|drop|wipe|erase|remove|reset|destructive)\b/.test(verbs + " " + reason)) return "Destructive";
+  if (prompt.severity === "HIGH" || isSecurityReview(prompt) || /\b(mutation|write|egress|uncertain)\b/.test(reason) ||
+    /\b(send|create|append|comment|post|put|patch|exec|execute|run|write|publish|update|edit|install|transfer)\b/.test(verbs)) return "External Write";
+  if (/\b(list|get|read|search|find|lookup|fetch|head)\b/.test(verbs) || reason === "read only") return "Safe Read";
+  return "External Write";
+}
+
+function impactValue(value: unknown): string | undefined {
+  let text: string;
+  if (typeof value === "string" || typeof value === "number") text = String(value);
+  else if (Array.isArray(value) && value.length && value.every(entry => typeof entry === "string")) text = JSON.stringify(value);
+  else return;
+  // Keep invisible characters visible in the summary just as in command review.
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ch =>
+    ch.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+}
+
+function ImpactPreview({ prompt, edited }: { prompt: Interaction; edited?: string }) {
+  let proposal = prompt.proposed_args;
+  if (edited !== undefined) {
+    try { proposal = JSON.parse(edited); } catch { return null; }
+  }
+  const fields = proposal && typeof proposal === "object" && !Array.isArray(proposal) ? proposal as Record<string, unknown> : {};
+  const targets = Object.entries(impactFields).flatMap(([key, label]) => {
+    const value = impactValue(fields[key]);
+    return value ? [{ key, label, value }] : [];
+  });
+  const risk = semanticRisk(prompt, fields);
+  return <section className="impact-preview" aria-label="Impact preview">
+    <header><h4>Impact preview</h4>
+      <span className="studio-badge" data-tone={risk === "Safe Read" ? "success" : risk === "Destructive" ? "danger" : "warning"}>{risk}</span>
+    </header>
+    {targets.length > 0 && <dl>{targets.map(({ key, label, value }) =>
+      <div key={key}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+  </section>;
+}
+
 export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction; run: string; onChange: () => void }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [freeform, setFreeform] = useState("");
@@ -85,6 +136,7 @@ export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction
         {highRisk ? <SecurityWarning prompt={prompt}/> : <p className="action-reason">{prompt.risk_reason === "uncertain_effect_requires_reconciliation"
           ? "This action may already have taken effect. Check the external record, then reject the retry and tell the agent what happened."
           : prompt.risk_reason === "uncertain_side_effect_recovery" ? "The previous dispatch may have taken effect. Check its outcome before approving a retry." : prompt.risk_reason?.replaceAll("_", " ")}</p>}
+        <ImpactPreview prompt={prompt} edited={edit ? args : undefined} />
         {edit ? <label>Modified arguments<textarea className="json-args" spellCheck={false} value={args} onChange={e => setArgs(e.target.value)}/></label>
           : <pre aria-label="Proposed arguments">{reviewArguments(prompt)}</pre>}
         {decisions.includes("REJECT") && <label>Feedback for the agent<textarea placeholder="Explain a rejection (optional)" value={feedback} onChange={e => setFeedback(e.target.value)}/></label>}

@@ -21,6 +21,10 @@ async function fixture(page) {
   ].map(([kind, id]) => ({ kind, id, version: "1.0.0", config_schema: { type: "object", title: "schema-" + id },
     health: id === "cards.order" ? "unhealthy" : "healthy", timeout_ms: 100, failure_policy: "fail_closed" }));
   plugins.push({ ...plugins[0], version: "1.1.0" }); // Two replicas during a rolling deployment.
+  const servers = [
+    { id: "github", name: "GitHub", category: "development", transport: "http", description: "Work with repositories.", required_env: ["GITHUB_TOKEN"], installed: false },
+    { id: "slack", name: "Slack", category: "communication", transport: "http", description: "Search messages.", required_env: [], installed: false },
+  ];
   const state = { extensions: [], revoke: false, invalid: false, writes: 0 };
   await page.route("**/bff/v1/**", async route => {
     const req = route.request(), u = new URL(req.url()), path = u.pathname.slice("/bff/v1".length);
@@ -28,6 +32,19 @@ async function fixture(page) {
     if (path === "/auth/passwordless") return reply({ access_token: "test", refresh_token: "test-refresh" });
     if (path === "/me") return reply({ user: { id: "owner", tenant_id: "org" }, dot: { id: "dot" }, primary_session: session });
     if (path === "/agents") return reply([dot, owned]);
+    if (path === "/connectors") return reply({ configured_providers: [], connections: [] });
+    if (path === "/mcp/catalog") {
+      assert.equal(req.headers().authorization, "Bearer test");
+      return reply({ servers });
+    }
+    if (path === "/mcp/catalog/github/install") {
+      assert.equal(req.headers().authorization, "Bearer test");
+      assert.equal(req.method(), "POST");
+      assert.deepEqual(req.postDataJSON(), {});
+      assert(!servers[0].installed);
+      servers[0].installed = true;
+      return reply(servers[0]);
+    }
     if (path.startsWith("/agents/")) {
       const definition = path.endsWith(agent) ? owned : dot;
       return reply({ definition, version: { agent_id: definition.agent_id, version: 1, harness_defaults: { max_recent_turns: 10 },
@@ -92,6 +109,20 @@ async function main() {
     await page.goto(origin.href);
     await page.getByLabel("Workspace handle").fill("plugins-" + randomUUID());
     await button("Enter workspace").click();
+    if (!live) {
+      await button("Connections").click();
+      await page.getByRole("tab", { name: "Plugins & MCP" }).click();
+      await button("Install GitHub").waitFor();
+      await page.getByLabel("Category", { exact: true }).selectOption("development");
+      assert.equal(await button("Install Slack").count(), 0);
+      const github = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "GitHub", exact: true }) });
+      await github.getByText("GITHUB_TOKEN").waitFor();
+      await button("Install GitHub").click();
+      await github.getByText("Installed", { exact: true }).waitFor();
+      assert.equal(await button("Install GitHub").count(), 0);
+      await page.getByLabel("Category", { exact: true }).selectOption("");
+      await button("Install Slack").waitFor();
+    }
     await button("Agent Hub").click();
     await button("Plugins").click();
     await panel.getByLabel("Extension slot").waitFor();

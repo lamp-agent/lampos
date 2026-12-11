@@ -105,6 +105,9 @@ services:
       - <<: *pg-migration
         source: ./deploy/postgres/migrations/0029_enterprise_iam_oauth_and_channels.up.sql
         target: /docker-entrypoint-initdb.d/0029_enterprise_iam_oauth_and_channels.sql
+      - <<: *pg-migration
+        source: ./deploy/postgres/migrations/0030_owner_mcp_servers.up.sql
+        target: /docker-entrypoint-initdb.d/0030_owner_mcp_servers.sql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "lamp", "-d", "lamp"]
       interval: 5s

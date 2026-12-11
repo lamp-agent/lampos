@@ -212,6 +212,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 	})
 	for _, route := range []string{
 		"GET /bff/v1/plugins", "POST /bff/v1/plugins/install", "DELETE /bff/v1/plugins/{id}",
+		"GET /bff/v1/mcp/catalog", "POST /bff/v1/mcp/catalog/{server_id}/install",
 		"GET /bff/v1/agents/{aid}/interop", "PUT /bff/v1/agents/{aid}/interop", "GET /bff/v1/agents/{aid}/interop/card",
 		"GET /bff/v1/agents/{aid}/evolution/campaigns", "POST /bff/v1/agents/{aid}/evolution/trigger",
 		"GET /bff/v1/agents/{aid}/evolution/browser-workflows",
@@ -446,7 +447,7 @@ func upstreamPath(p string) string {
 			if p == "/auth/token" {
 				return "/v1/agent-api" + p
 			}
-		case "specialists", "agents", "runs", "edge", "mission-control", "canvases", "plugins", "memory", "triggers", "channels":
+		case "specialists", "agents", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "triggers", "channels":
 			return "/v1/agent-api" + p
 		case "me":
 			if len(parts) > 1 && parts[1] == "agents" {

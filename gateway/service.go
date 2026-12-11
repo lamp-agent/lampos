@@ -56,6 +56,7 @@ type service struct {
 	appInventory          func(context.Context) []plugin.Descriptor
 	plugins               *plugin.Registry
 	extensions            extstore.Store
+	standaloneMCP         extstore.MemoryMCPHub
 	pulseHost             *scheduler.Host
 	interopLedger         quota.Ledger
 	interopPolicy         interopPolicyStore
@@ -587,13 +588,16 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 	if err != nil {
 		return nil, err
 	}
+	connectors := newConnectorTools(s.connectorVault)
 	if cfg.Profiles.Primary.Tools == nil {
 		primary.ToolNames = append(primary.ToolNames, web.names()...)
+		primary.ToolNames = append(primary.ToolNames, connectors.names()...)
 	}
 	if cfg.Profiles.Worker.Tools == nil {
 		worker.ToolNames = append(worker.ToolNames, web.names()...)
+		worker.ToolNames = append(worker.ToolNames, connectors.names()...)
 	}
-	operational, err := configuredMCP(cfg, operationalTools{hands: s.hands, web: web})
+	operational, err := configuredMCP(cfg, operationalTools{hands: s.hands, web: web, connectors: connectors})
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,7 @@ type pluginRequest struct {
 	Owner                                                                    api.Scope
 	Action, AgentID, AppID, SessionID, Actor, ActorType, PackageID, CardType string
 	Document                                                                 []byte
+	MCPInstall                                                               mcpInstallOptions
 }
 type packageSummary struct {
 	ID        string   `json:"id"`
@@ -72,6 +73,7 @@ type pluginReply struct {
 	Plugins    []plugin.Descriptor  `json:"plugins"`
 	Extensions []packageSummary     `json:"extensions"`
 	Enrichers  []extension.Enricher `json:"enrichers,omitempty"`
+	MCPServers []string             `json:"mcp_servers,omitempty"`
 }
 
 func (s *service) mountPlugins(mux *http.ServeMux) {
@@ -333,6 +335,9 @@ func (s *service) pluginScope(ctx context.Context, q pluginRequest) (extension.S
 }
 
 func (s *service) localPlugins(ctx context.Context, q pluginRequest) (pluginReply, error) {
+	if q.Action == "mcp.list" || q.Action == "mcp.install" {
+		return s.localMCPHub(ctx, q)
+	}
 	out := pluginReply{Plugins: []plugin.Descriptor{}, Extensions: []packageSummary{}}
 	if !s.roles.Harness || s.extensions == nil || s.agents == nil {
 		return out, errWorkbenchUnavailable

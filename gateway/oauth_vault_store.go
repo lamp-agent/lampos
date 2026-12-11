@@ -172,7 +172,7 @@ func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, lab
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO user_oauth_connections
 		(id,user_id,provider,account_label,scopes,encrypted_access_token,encrypted_refresh_token,key_version,expires_at)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,NULLIF($7::bytea,''::bytea),$8,$9)
 		ON CONFLICT (id) DO UPDATE SET scopes=EXCLUDED.scopes, status='ACTIVE',
 		encrypted_access_token=EXCLUDED.encrypted_access_token, encrypted_refresh_token=EXCLUDED.encrypted_refresh_token,
 		key_version=EXCLUDED.key_version, expires_at=EXCLUDED.expires_at, updated_at=clock_timestamp()

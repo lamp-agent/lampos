@@ -8,10 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ import (
 	wire "github.com/lamp-agent/lampos/api/outbox"
 	"github.com/lamp-agent/lampos/api/ownerkeys"
 	"github.com/lamp-agent/lampos/gateway/channels"
+	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/compliance"
 	"github.com/lamp-agent/lampos/pkg/crypto/envelope"
 	"github.com/lamp-agent/lampos/pkg/identity"
@@ -254,4 +258,219 @@ func TestChannelRedisCredentialErasure(t *testing.T) {
 	if got, present, err := state.target(ctx, foreign, room, message, now, true); err != nil || !present || got != target {
 		t.Fatal("erasure affected a separate owner")
 	}
+}
+
+func TestChannelApprovalAcrossRuntime(t *testing.T) {
+	for _, provider := range []string{"telegram", "slack", "feishu"} {
+		t.Run(provider, func(t *testing.T) { checkChannelApproval(t, provider) })
+	}
+}
+
+func checkChannelApproval(t *testing.T, providerName string) {
+	ctx := t.Context()
+	const app, secret, bot = "test-app", "fixture_callback_secret", "123:fixture_token"
+	room, thread, foreignRoom, otherThread := "-321", "34", "-999", "56"
+	switch providerName {
+	case "slack":
+		room, thread, foreignRoom, otherThread = "C34", "34.0", "C999", "56.0"
+	case "feishu":
+		room, thread, foreignRoom, otherThread = "oc_room", "", "oc_foreign", ""
+	}
+	const actor = "101"
+	const otherActor = "102"
+	providerMessages := make(chan []byte, 2)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		providerMessages <- raw
+		_, _ = io.WriteString(w, `{"ok":true,"code":0}`)
+	}))
+	defer provider.Close()
+	t.Setenv("TEST_CHANNEL_SECRET", secret)
+	t.Setenv("TEST_BOT_TOKEN", bot)
+	signing := newUUID()
+	t.Setenv("TEST_CHANNEL_REPLY_SECRET", signing)
+	cfg := channels.Config{ID: "test-bot", Provider: providerName, AppID: app, AgentID: api.DefaultAgentID,
+		BaseURL: provider.URL, BotName: "test_bot", SecretEnv: "TEST_CHANNEL_SECRET", BotTokenEnv: "TEST_BOT_TOKEN",
+		ReplySigningSecretEnv: "TEST_CHANNEL_REPLY_SECRET"}
+
+	if providerName == "feishu" {
+		cfg.EncryptKeyEnv = "TEST_FEISHU_KEY"
+		t.Setenv(cfg.EncryptKeyEnv, "fixture_encrypt_key")
+	}
+	repo := store.NewMemory()
+	rt := &service{roles: Roles{Harness: true}, repo: repo, runs: repo,
+		config: Config{internalOnly: true}, internalToken: newUUID(),
+		tenantApps: &tenantAppRegistry{apps: map[string]tenantApp{app: {appPolicy: appPolicy{ID: app, Allowed: []string{api.DefaultAgentID}}, settings: TenantAppConfig{Status: "ACTIVE"}}}}}
+	ready := func() bool { return true }
+	backend := httptest.NewServer(rt.handler(ready))
+	defer backend.Close()
+	brain, err := newBrainClient(backend.URL, rt.internalToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := &service{roles: Roles{Gateway: true}, config: Config{Channels: []channels.Config{cfg}}, brain: brain}
+	if err := gw.initChannels(os.Getenv); err != nil {
+		t.Fatal(err)
+	}
+	handler := gw.handler(ready)
+	b := gw.channels.bindings[cfg.ID]
+	owner := b.owner(room)
+	key := "im." + cfg.ID + "." + owner.UserID + "." + channelDigest(thread)
+	msgID := "im-" + channelDigest("first-message")
+	msg := store.ExternalMessage{AppID: app, AgentID: cfg.AgentID, Owner: owner, ExternalSessionKey: key,
+		ExternalMessageID: msgID, UpsertSession: true, Text: "review this write", Topology: "GROUP",
+		Participant: api.Participant{ActorID: actor, ActorType: "HUMAN", DisplayName: "Pat"}}
+	receipt, err := repo.Ingress(ctx, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.DeliveryMode, msg.ExternalMessageID, msg.Participant.ActorID = store.IngestOnly, "second-message", otherActor
+	if _, err := repo.Ingress(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.channels.state.recordTarget(ctx, owner, key, msgID, channels.Target{Room: room, Thread: thread}, time.Now(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var event wire.Event
+	repo.SetWebhookCapture(func(e wire.Event) { event = e })
+	park := func(call string) {
+		t.Helper()
+		claimed, err := repo.ClaimRun(ctx, "test-worker", time.Minute)
+		if err != nil || claimed == nil || claimed.ID != receipt.RunID {
+			t.Fatalf("claim: %+v %v", claimed, err)
+		}
+		i := store.Interaction{Kind: store.InteractionHITL, InteractionID: newUUID(), CallID: call, ToolName: "gmail_send_message",
+			ProposedArgs: json.RawMessage(`{"body":"private-message"}`), AllowedDecisions: []string{store.Approve, store.Reject}}
+		checkpoint, _ := json.Marshal(map[string]any{"interaction": i})
+		if _, err := repo.CommitRunStep(ctx, *claimed, store.RunStep{Status: store.RunWaitingApproval, Checkpoint: checkpoint}); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type != "interaction.hitl_required" {
+			t.Fatal("missing approval outbox event")
+		}
+	}
+	post := func(path string, body []byte, headers http.Header, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)).WithContext(ctx)
+		r.Header = headers.Clone()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s HTTP %d, want %d: %s", path, w.Code, want, w.Body.String())
+		}
+	}
+	sendCard := func() (approve, reject string) {
+		t.Helper()
+		raw, _ := json.Marshal(event)
+		mac := hmac.New(sha256.New, []byte(signing))
+		mac.Write(raw)
+		headers := http.Header{}
+		headers.Set("X-Lamp-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		headers.Set("X-Lamp-Event-ID", event.ID)
+		for range 2 {
+			post("/v1/channels/replies/"+app, raw, headers, 204)
+		}
+		if len(providerMessages) != 1 {
+			t.Fatalf("expected one provider prompt, got %d", len(providerMessages))
+		}
+		body := <-providerMessages
+		if !bytes.Contains(body, []byte("gmail_send_message")) || bytes.Contains(body, []byte("private-message")) {
+			t.Fatal("invalid interactive prompt")
+		}
+		return channelApprovalButtons(t, providerName, body)
+	}
+	callback := func(roomID, actorID, threadID, label, data string, status int) {
+		t.Helper()
+		body, headers := channelCallbackRequest(providerName, secret, roomID, actorID, threadID, label, data)
+		post("/v1/channels/"+providerName+"/test-bot/"+channels.ValidPath(providerName), []byte(body), headers, status)
+	}
+	park("first-call")
+	approve, reject := sendCard()
+	callback(foreignRoom, actor, thread, "approve", approve, 404)
+	callback(room, otherActor, thread, "approve", approve, 403)
+	if otherThread != "" {
+		callback(room, actor, otherThread, "approve", approve, 403)
+	}
+	callback(room, actor, thread, "approve", approve, 200)
+	callback(room, actor, thread, "approve", approve, 409)
+	park("second-call")
+	callback(room, actor, thread, "reject", reject, 409)
+	_, reject = sendCard()
+	callback(room, actor, thread, "reject", reject, 200)
+	run, err := repo.GetRun(ctx, owner, receipt.RunID)
+	if err != nil || run.Status != store.RunQueued {
+		t.Fatalf("expected run to resume, status %v error %v", run.Status, err)
+	}
+	var saved struct {
+		Decision store.InteractionDecision `json:"interaction_decision"`
+	}
+	if err := json.Unmarshal(run.Checkpoint, &saved); err != nil || saved.Decision.CallID != "second-call" || saved.Decision.Decision != store.Reject {
+		t.Fatal("incorrect decision persisted")
+	}
+}
+
+func channelApprovalButtons(t *testing.T, provider string, raw []byte) (string, string) {
+	t.Helper()
+	switch provider {
+	case "telegram":
+		var msg struct {
+			Markup struct {
+				Rows [][]struct {
+					Value string `json:"callback_data"`
+				} `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		if json.Unmarshal(raw, &msg) == nil && len(msg.Markup.Rows) == 1 && len(msg.Markup.Rows[0]) == 2 {
+			return msg.Markup.Rows[0][0].Value, msg.Markup.Rows[0][1].Value
+		}
+	case "slack":
+		var msg struct {
+			Blocks []struct{ Elements []struct{ Value string } }
+		}
+		if json.Unmarshal(raw, &msg) == nil && len(msg.Blocks) == 2 && len(msg.Blocks[1].Elements) == 2 {
+			return msg.Blocks[1].Elements[0].Value, msg.Blocks[1].Elements[1].Value
+		}
+	case "feishu":
+		var msg struct{ Content string }
+		var card struct {
+			Elements []struct {
+				Actions []struct{ Value struct{ Approval string } }
+			}
+		}
+		if json.Unmarshal(raw, &msg) == nil && json.Unmarshal([]byte(msg.Content), &card) == nil && len(card.Elements) == 2 && len(card.Elements[1].Actions) == 2 {
+			return card.Elements[1].Actions[0].Value.Approval, card.Elements[1].Actions[1].Value.Approval
+		}
+	}
+	t.Fatal("missing approval buttons")
+	return "", ""
+}
+
+func channelCallbackRequest(provider, secret, room, actor, thread, label, value string) (string, http.Header) {
+	headers := http.Header{}
+	stamp := fmt.Sprint(time.Now().Unix())
+	var body string
+	switch provider {
+	case "telegram":
+		body = fmt.Sprintf(`{"callback_query":{"id":"5555","from":{"id":%s,"is_bot":false},"message":{"from":{"is_bot":true,"username":"test_bot","id":123},"message_id":3,"message_thread_id":%s,"chat":{"id":%s,"type":"supergroup"}},"data":%q}}`, actor, thread, room, value)
+		headers.Set("X-Telegram-Bot-Api-Secret-Token", secret)
+	case "slack":
+		event := fmt.Sprintf(`{"type":"block_actions","user":{"id":%q},"channel":{"id":%q},"message":{"thread_ts":%q,"ts":"55.0"},"actions":[{"type":"button","action_id":%q,"value":%q}]}`, actor, room, thread, label, value)
+		body = url.Values{"payload": {event}}.Encode()
+		mac := hmac.New(sha256.New, []byte(secret))
+		io.WriteString(mac, "v0:"+stamp+":"+body)
+		headers.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		headers.Set("X-Slack-Request-Timestamp", stamp)
+		headers.Set("Content-Type", "application/x-www-form-urlencoded")
+	case "feishu":
+		body = fmt.Sprintf(`{"header":{"event_type":"card.action.trigger"},"event":{"operator":{"open_id":%q},"context":{"open_chat_id":%q,"open_message_id":"om_55"},"action":{"tag":"button","value":{"approval":%q}}}}`, actor, room, value)
+		nonce := "fixture-nonce"
+		signature := sha256.Sum256([]byte(stamp + nonce + "fixture_encrypt_key" + body))
+		headers.Set("X-Lark-Signature", hex.EncodeToString(signature[:]))
+		headers.Set("X-Lark-Request-Timestamp", stamp)
+		headers.Set("X-Lark-Request-Nonce", nonce)
+	}
+	return body, headers
 }

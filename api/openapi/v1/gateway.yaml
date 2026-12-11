@@ -13,6 +13,10 @@ paths:
     $ref: './agent-api.yaml#/paths/~1apps~1%7Bapp_id%7D~1users~1%7Buser_id%7D~1erase'
   '/v1/agent-api/plugins':
     $ref: './agent-api.yaml#/paths/~1plugins'
+  '/v1/agent-api/mcp/catalog':
+    $ref: './agent-api.yaml#/paths/~1mcp~1catalog'
+  '/v1/agent-api/mcp/catalog/{server_id}/install':
+    $ref: './agent-api.yaml#/paths/~1mcp~1catalog~1%7Bserver_id%7D~1install'
   '/v1/agent-api/plugins/install':
     $ref: './agent-api.yaml#/paths/~1plugins~1install'
   '/v1/agent-api/plugins/{package_id}':
@@ -1255,11 +1259,15 @@ paths:
       - {name: X-Telegram-Bot-Api-Secret-Token, in: header, required: true, schema: {type: string}}
     post:
       operationId: acceptTelegramUpdate
-      summary: Receive an authenticated Telegram update
+      summary: Receive a Telegram message or inline keyboard decision
+      description: >
+        Authenticate the update with the channel's secret-token header.
+        A callback_query from the originating participant can approve or reject
+        the current interaction in the same chat and thread.
       security: []
       requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
       responses:
-        '200': {description: Update acknowledged.}
+        '200': {description: Update acknowledged. An accepted button returns a Telegram answerCallbackQuery response.}
         default: {$ref: '#/components/responses/RequestError'}
   '/v1/channels/slack/{channel_id}/events':
     parameters:
@@ -1268,11 +1276,24 @@ paths:
       - {name: X-Slack-Request-Timestamp, in: header, required: true, schema: {type: string}}
     post:
       operationId: acceptSlackEvent
-      summary: Receive a signed Slack event or URL verification challenge
+      summary: Receive a signed Slack event, URL verification challenge or Block Kit action
+      description: >
+        Verify Slack's HMAC-SHA256 signature over the timestamp and original body bytes within the replay window.
+        A block_actions payload binds the originating participant, channel and thread to the current approval.
       security: []
-      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, description: Slack event or URL verification challenge.}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: {type: string, description: JSON-encoded Slack block_actions interaction with an approve or reject action.}
       responses:
-        '200': {description: Event acknowledged or challenge returned.}
+        '200': {description: Event or action acknowledged, or challenge returned.}
         default: {$ref: '#/components/responses/RequestError'}
   '/v1/channels/discord/{channel_id}/interactions':
     parameters:
@@ -1295,11 +1316,15 @@ paths:
       - {name: X-Lark-Request-Nonce, in: header, schema: {type: string}}
     post:
       operationId: acceptFeishuEvent
-      summary: Receive a verified Feishu or Lark event or URL verification challenge
+      summary: Receive a Feishu or Lark event, URL verification challenge or interactive card decision
+      description: >
+        Interactive card callbacks require the X-Lark signature, timestamp and nonce headers.
+        Verify the SHA-256 signature against the original body and configured encryption key.
+        The originating participant can submit a decision on the current approval.
       security: []
       requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
       responses:
-        '200': {description: Event acknowledged or challenge returned.}
+        '200': {description: Event acknowledged, card action confirmed with a toast, or challenge returned.}
         default: {$ref: '#/components/responses/RequestError'}
   '/v1/channels/replies/{app_id}':
     parameters:
@@ -1308,9 +1333,18 @@ paths:
       - {name: X-Lamp-Event-ID, in: header, required: true, schema: {type: string}}
     post:
       operationId: deliverSignedChannelReply
-      summary: Deliver a signed lamp outbox event to its configured channel
+      summary: Deliver a signed LampOS outbox reply or approval prompt to its configured channel
+      description: >
+        Verify the HMAC-SHA256 signature over the original body and match X-Lamp-Event-ID to the event.
+        A run.completed event delivers the assistant reply. An interaction.hitl_required event
+        delivers the current tool approval to the originating chat or thread on Telegram, Slack
+        or Feishu. Only the originating participant can decide. Resolving the interaction makes its buttons stale.
       security: []
-      requestBody: {$ref: '#/components/requestBodies/ChannelEvent'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: './agent-api.yaml#/components/schemas/WebhookEvent'}
       responses:
         '204': {description: Delivery acknowledged.}
         default: {$ref: '#/components/responses/RequestError'}

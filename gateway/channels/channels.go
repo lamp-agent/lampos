@@ -54,6 +54,7 @@ type Message struct {
 
 type Ingress struct {
 	Message   *Message
+	Approval  *ApprovalAction
 	Response  any
 	PlainText string
 }

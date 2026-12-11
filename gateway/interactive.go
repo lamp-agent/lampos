@@ -21,6 +21,7 @@ func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 	s.mountPulse(mux)
 	s.mountMemoryStudio(mux)
 	s.mountChannelCatalog(mux)
+	s.mountMCPHub(mux)
 	s.mountEvolution(mux)
 	mux.HandleFunc("POST "+agentAPIPrefix+"/auth/token", s.exchangeApp)
 	s.mountAgentCatalog(mux, agentAPIPrefix)
