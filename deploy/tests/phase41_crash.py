@@ -355,7 +355,7 @@ def hands_scenario(work, dsn):
         first = call(run_path, token=users["owner"])
         check_dispatch(first, original_owner)
         # Receipt must already exist in a different process before A dies.
-        records = list((work / "jobs").glob("*/*.json"))
+        records = list((work / "jobs").glob("*/*/*.json"))
         check(len(records) == 1 and records[0].stem == job, "missing or duplicate job record")
         launch("runtime", "node-b", b)
         switch.target = b
