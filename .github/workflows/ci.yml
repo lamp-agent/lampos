@@ -146,6 +146,7 @@ jobs:
           LAMP_TEST_ARENA_SEPARATE_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_arena_test?sslmode=disable
         run: |
           docker exec "$PG_CONTAINER" createdb -U lamp_ci lamp_arena_test
+          docker exec "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U lamp_ci -d lamp_arena_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
           go test -race -count=1 ./harness/registry -run '^(TestSessionCanaryPinAndRollback|TestAgentPublicationInstallationAndIsolation)$/^postgres$'
           go test -race -count=1 ./gateway -run '^TestArena(DatabaseIsolation|ReapsDeadGuardOnly)$'
       - name: Verify skill evolution, owner approval, canary routing and automatic rollback across five services
