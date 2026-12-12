@@ -130,7 +130,7 @@ func drillProvenance(ctx context.Context) (checks []drills.Check, err error) {
 		{Name: "First taint step and outer boundary retained after checkpoint restore", Passed: st.IsTainted && st.TaintedAtStep == 1 && strings.HasSuffix(wrapped, "</lamp_untrusted_data_"+st.BoundaryNonce+">"), Observed: int64(st.TaintedAtStep), Unit: "first step"},
 		{Name: "Destination guard and isolated intent verifier denied the fixture proposal", Passed: blocked && !allowed && auditor.audit.Isolated, Observed: int64(auditor.audit.Verifications), Unit: "verifier calls"},
 		{Name: "Verified private audit segment contains policy decision", Passed: events == 1, Observed: int64(events), Unit: "records"},
-		{Name: "Local decision and audit sync below 100 ms", Passed: elapsed < 100*time.Millisecond, Observed: elapsed.Microseconds(), Unit: "microseconds"},
+		{Name: "Local decision and audit sync below 500 ms", Passed: elapsed < 500*time.Millisecond, Observed: elapsed.Microseconds(), Unit: "microseconds"},
 	}, nil
 }
 

@@ -25,7 +25,8 @@ func TestResilienceDrillCLI(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "scorecard.md")
 	if err := command(t.Context(), []string{"drill", "--format", "markdown", "--out", path}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
+		body, _ := os.ReadFile(path)
+		t.Fatalf("%v:\n%s", err, body)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(data), "**PASS**") {

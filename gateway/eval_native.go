@@ -425,6 +425,9 @@ func (e *nativeEpisode) result() (eval.EpisodeResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	elapsed := float64(time.Since(e.started)) / float64(time.Millisecond)
+	if elapsed <= 0 {
+		elapsed = 0.001
+	}
 	e.metrics.ElapsedMS = &elapsed
 	if e.metrics.LLMSteps == nil {
 		n := int64(e.steps)

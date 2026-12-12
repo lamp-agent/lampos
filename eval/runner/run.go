@@ -272,6 +272,9 @@ func runTrial(ctx context.Context, opts Options, runID string, c eval.Case, vari
 		}()
 	}
 	elapsed := float64(time.Since(start)) / float64(time.Millisecond)
+	if elapsed <= 0 {
+		elapsed = 0.001
+	}
 	if episode.Metrics.ElapsedMS == nil {
 		episode.Metrics.ElapsedMS = &elapsed
 	}

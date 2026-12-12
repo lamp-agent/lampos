@@ -197,7 +197,11 @@ jobs:
             -e MINIO_ROOT_USER="$LAMP_TEST_S3_ACCESS_KEY" -e MINIO_ROOT_PASSWORD="$LAMP_TEST_S3_SECRET_KEY" \
             lamp-phase5-minio:ci server /data
           trap 'docker rm -fv lamp-phase5-minio' EXIT
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 -s "$LAMP_TEST_S3_ENDPOINT/minio/health/ready"
+          for _ in $(seq 1 30); do
+            curl --noproxy '*' -fsS --max-time 2 "$LAMP_TEST_S3_ENDPOINT/minio/health/ready" && break
+            sleep 1
+          done
+          curl --noproxy '*' -fsS --max-time 5 "$LAMP_TEST_S3_ENDPOINT/minio/health/ready"
           docker exec lamp-phase5-minio mkdir -p "/data/$LAMP_TEST_S3_BUCKET"
           make resilience-e2e
           make production-e2e
