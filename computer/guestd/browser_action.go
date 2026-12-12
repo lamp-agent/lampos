@@ -236,6 +236,15 @@ func (s *Server) browserAction(ctx context.Context, page *websocket.Conn, q wire
 	var data json.RawMessage
 	var err error
 	if hybrid {
+		var unlock func()
+		unlock, err = s.tabs.lockCapture(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer unlock()
+		if _, err = observedBrowserCall(ctx, page, cdpCommand{ID: 3, Method: "Page.bringToFront", Params: json.RawMessage("{}")}, window); err != nil {
+			return nil, nil, err
+		}
 		data, element, err = hybridBrowserAction(ctx, page, q, &s.tabs, window)
 	} else {
 		out, err := observedBrowserCall(ctx, page, cmd, window)

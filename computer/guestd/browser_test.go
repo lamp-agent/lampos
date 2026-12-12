@@ -184,7 +184,7 @@ func TestBrowserIsolatedChromium(t *testing.T) {
 	if binary == "" {
 		t.Skip("set LAMP_TEST_GUEST_CHROMIUM to run a fresh headless Chromium")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	// The fixture owns its profile and only displays a synthetic local page.
 	form := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

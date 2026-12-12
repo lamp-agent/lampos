@@ -50,7 +50,7 @@ func tracePortal(w http.ResponseWriter, r *http.Request) {
 			}
 			out := map[string]any{}
 			switch q.Method {
-			case "Network.enable", "Network.disable", "Input.dispatchKeyEvent", "DOM.focus", "Input.insertText", "Target.getTargets":
+			case "Network.enable", "Network.disable", "Page.bringToFront", "Input.dispatchKeyEvent", "DOM.focus", "Input.insertText", "Target.getTargets":
 			case "Page.getLayoutMetrics":
 				out["cssVisualViewport"] = map[string]int{"clientWidth": 1000, "clientHeight": 800}
 			case "Accessibility.getFullAXTree":
