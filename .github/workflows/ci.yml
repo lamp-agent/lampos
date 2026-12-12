@@ -166,18 +166,12 @@ jobs:
           python3 deploy/tests/phase13_pulse.py
           python3 deploy/tests/phase15_edge.py
           python3 deploy/tests/phase16_mission.py
-      - name: Build Hands images for crash recovery tests
-        run: |
-          docker build -f computer/images/worker/Dockerfile -t lamp-phase41-worker:ci computer/images
-          docker build -f computer/images/desktop/Dockerfile -t lamp-phase41-desktop:ci .
       - name: Recover durable runs across drain, abrupt process loss and repeated crashes
         timeout-minutes: 8
         env:
           LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
           LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
           LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
-          LAMP_TEST_HANDS_WORKER_IMAGE: lamp-phase41-worker:ci
-          LAMP_TEST_HANDS_DESKTOP_IMAGE: lamp-phase41-desktop:ci
         run: |
           python3 deploy/tests/phase4_recovery.py
           python3 deploy/tests/phase41_crash.py
