@@ -296,13 +296,29 @@ func project(e neutralEvent, s *checkpoint) ([]UIEvent, bool, error) {
 }
 
 func (a *Server) hydrate(life *sse.Lifetime, o principal, pending map[string]pendingSlot) {
+	if len(pending) == 0 || !life.Active() {
+		return
+	}
 	ctx := life.Context()
-	for id, p := range pending {
-		if !life.Active() {
-			return
+	key := o.key()
+	var claimed []string
+	for id := range pending {
+		if _, busy := a.working.LoadOrStore(key+"/"+id, true); !busy {
+			claimed = append(claimed, id)
 		}
-		job := o.key() + "/" + id
-		if _, ok := a.working.LoadOrStore(job, true); ok {
+	}
+	if len(claimed) == 0 {
+		return
+	}
+	// A previous worker may have committed and released a slot since the
+	// caller read pending. Recheck the whole batch after reserving it, before
+	// issuing any RPC. A failed read leaves the slots available for retry.
+	_, latest, err := a.store.read(ctx, key, 0, 0)
+	for _, id := range claimed {
+		job := key + "/" + id
+		p, ok := latest.Pending[id]
+		if err != nil || !life.Active() || !ok || p != pending[id] {
+			a.working.Delete(job)
 			continue
 		}
 		v := o.viewer
@@ -312,11 +328,11 @@ func (a *Server) hydrate(life *sse.Lifetime, o principal, pending map[string]pen
 			if !life.Active() {
 				return
 			}
-			_, err := a.store.update(ctx, o.key(), func(cp *checkpoint) ([]UIEvent, bool, error) {
+			_, err := a.store.update(ctx, key, func(cp *checkpoint) ([]UIEvent, bool, error) {
 				if !life.Active() {
 					return nil, false, context.Canceled
 				}
-				if _, ok := cp.Pending[id]; !ok {
+				if current, ok := cp.Pending[id]; !ok || current != p {
 					return nil, false, nil
 				}
 				delete(cp.Pending, id)
@@ -327,7 +343,7 @@ func (a *Server) hydrate(life *sse.Lifetime, o principal, pending map[string]pen
 				return []UIEvent{uiEvent(o.session, p.Run, event, cardData(id, p.Step, card))}, true, nil
 			})
 			if err == nil {
-				a.notify(o.key())
+				a.notify(key)
 			}
 		}
 		if !a.cards.TrySubmit(ctx, p.Tag, s, done) {

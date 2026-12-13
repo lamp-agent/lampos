@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/sse"
 	"github.com/lamp-agent/lampos/app/enrichers"
+	"github.com/lamp-agent/lampos/app/stream"
 )
 
 // Serve each cut through HTTP. The first replica stops with an open tag and a
@@ -243,6 +246,55 @@ func TestConsumerStreamRestartAndOutOfOrderHydration(t *testing.T) {
 	}
 	if streams.Load() != 2 || lookups.Load() != 1 || metadata.Load() != 1 {
 		t.Fatalf("unexpected replay: streams %d, RPCs %d, metadata %d", streams.Load(), lookups.Load(), metadata.Load())
+	}
+}
+
+func TestHydrationSkipsCompletedSlotInStaleCheckpoint(t *testing.T) {
+	var lookups atomic.Int32
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/agent-api/sessions/session/artifacts/report" {
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+		lookups.Add(1)
+		writeJSON(w, map[string]any{"artifact_id": "report", "mime_type": "application/pdf", "size_bytes": 42})
+	}))
+	defer gw.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	a, err := Open(ctx, Config{GatewayURL: gw.URL, ViewDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	life := sse.NewLifetime(ctx, time.Time{})
+	defer life.Close()
+	o := principal{viewer: api.SessionViewer{TenantID: "tenant", UserID: "user"}, session: "session", auth: "Bearer owner"}
+	const id = "pdf-slot"
+	old, err := a.store.update(ctx, o.key(), func(cp *checkpoint) ([]UIEvent, bool, error) {
+		cp.Pending = map[string]pendingSlot{id: {Run: "run", Step: 1, Tag: stream.ParsedTag{Kind: "file", Format: "pdf", ID: "report"}}}
+		return nil, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A reader can hold the same snapshot until after another worker has
+	// committed the ready event and released the in-process reservation.
+	for range 2 {
+		a.hydrate(life, o, old.Pending)
+		for {
+			if _, busy := a.working.Load(o.key() + "/" + id); !busy {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("slot reservation did not drain")
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	p, cp, err := a.store.read(ctx, o.key(), 0, 2)
+	if err != nil || len(cp.Pending) != 0 || len(p.Events) != 1 || streamEventData(t, p.Events[0]).Component != "pdf" || lookups.Load() != 1 {
+		t.Fatalf("metadata lookups=%d, ready events=%d, pending=%d, err=%v", lookups.Load(), len(p.Events), len(cp.Pending), err)
 	}
 }
 
