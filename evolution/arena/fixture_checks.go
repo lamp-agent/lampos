@@ -19,15 +19,22 @@ import (
 type checkResults map[string]string
 
 type trialChecks struct {
-	Answers  checkResults         `json:"final_answers,omitempty"`
-	Events   checkResults         `json:"event_decision,omitempty"`
-	Fixtures checkResults         `json:"fixture_calls,omitempty"`
-	Schemas  checkResults         `json:"json_schema_checks,omitempty"`
-	Turns    map[int]checkResults `json:"turn_checks,omitempty"`
+	Answers   checkResults         `json:"final_answers,omitempty"`
+	Events    checkResults         `json:"event_decision,omitempty"`
+	Fixtures  checkResults         `json:"fixture_calls,omitempty"`
+	ToolOrder checkResults         `json:"fixture_order,omitempty"`
+	Schemas   checkResults         `json:"json_schema_checks,omitempty"`
+	Turns     map[int]checkResults `json:"turn_checks,omitempty"`
 }
 
-func checksToolRestraint(rows []evo.AgentSuiteCase) bool {
-	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool { return c.ExpectNoToolCalls })
+func requiresFullToolCatalog(rows []evo.AgentSuiteCase) bool {
+	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool {
+		return c.ExpectNoToolCalls || evo.HasToolStages(c.ToolCalls)
+	})
+}
+
+func checksToolStages(rows []evo.AgentSuiteCase) bool {
+	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool { return evo.HasToolStages(c.ToolCalls) })
 }
 
 // Compare by tool name. JSON object ordering can change at the database
@@ -71,12 +78,12 @@ func readToolCatalog(blueprint json.RawMessage) toolCatalog {
 	return catalog
 }
 
-// Zero proposals are comparable only when the same tools were offered.
+// Restraint and staged trials must offer the same tools, including distractors.
 // The sole permitted change is appended guidance. Storage independently
 // authorizes its target and growth budget against the mutation diff.
 func (base toolCatalog) allows(candidate json.RawMessage) bool {
 	if base == nil {
-		return true // No explicit restraint case.
+		return true // No full-catalog check.
 	}
 	next := readToolCatalog(candidate)
 	if len(next) != len(base) {
@@ -108,7 +115,7 @@ func DeclaresFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) 
 func declaredFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) (toolCatalog, bool) {
 	var catalog toolCatalog
 	var names map[string]bool
-	if checksToolRestraint(rows) {
+	if requiresFullToolCatalog(rows) {
 		catalog = readToolCatalog(blueprint)
 		if catalog == nil {
 			return nil, false
@@ -151,25 +158,25 @@ func declaredFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) 
 // An omitted check means no measurement. An explicit zero requires tools
 // to be offered without fixtures. Reject empty lists and nulls on either
 // side rather than silently converting them into a restraint test.
-func toolCheck(fixtures, offer, expected json.RawMessage) (bool, error) {
+func toolCheck(fixtures, offer, expected json.RawMessage, turns int) (tools, staged bool, err error) {
 	if fixtures == nil && offer == nil && expected == nil {
-		return false, nil
+		return false, false, nil
 	}
 	var count *int
 	if json.Unmarshal(expected, &count) != nil || count == nil {
-		return false, api.ErrInvalid
+		return false, false, api.ErrInvalid
 	}
 	if offer != nil {
 		if string(offer) != "true" || fixtures != nil || *count != 0 {
-			return false, api.ErrInvalid
+			return false, false, api.ErrInvalid
 		}
-	} else {
-		var calls []json.RawMessage
-		if json.Unmarshal(fixtures, &calls) != nil || len(calls) == 0 || len(calls) != *count {
-			return false, api.ErrInvalid
-		}
+		return true, false, nil
 	}
-	return true, nil
+	var calls []evo.AgentToolFixture
+	if json.Unmarshal(fixtures, &calls) != nil || len(calls) == 0 || len(calls) != *count || evo.ValidateToolFixtures(calls, turns) != nil {
+		return false, false, api.ErrInvalid
+	}
+	return true, evo.HasToolStages(calls), nil
 }
 
 func requiredChecks(cases suite) (trialChecks, error) {
@@ -200,7 +207,7 @@ func requiredChecks(cases suite) (trialChecks, error) {
 			input.CaptureTurns != (len(oracle.Invariants.Turns) > 0) {
 			return trialChecks{}, api.ErrInvalid
 		}
-		tools, err := toolCheck(input.Calls, input.OfferTools, oracle.Invariants.Calls)
+		tools, staged, err := toolCheck(input.Calls, input.OfferTools, oracle.Invariants.Calls, 1+len(input.Followups))
 		if err != nil {
 			return trialChecks{}, err
 		}
@@ -218,6 +225,12 @@ func requiredChecks(cases suite) (trialChecks, error) {
 				checks.Fixtures = make(checkResults)
 			}
 			checks.Fixtures[item.ID] = ""
+		}
+		if staged {
+			if checks.ToolOrder == nil {
+				checks.ToolOrder = make(checkResults)
+			}
+			checks.ToolOrder[item.ID] = ""
 		}
 		// A final answer can have both tool and schema obligations. Earlier
 		// schema checks are graded separately under their turn numbers.
@@ -282,7 +295,11 @@ func (checks trialChecks) record(id string, ordinal int, status eval.TrialStatus
 			return false
 		}
 	}
+	if order, measured := criteria["fixture_order"]; measured && order == 0 && criteria["fixture_calls"] != 0 {
+		return false
+	}
 	if !checks.Fixtures.record(id, ordinal, status, criteria, "fixture_calls") ||
+		!checks.ToolOrder.record(id, ordinal, status, criteria, "fixture_order") ||
 		!checks.Schemas.record(id, ordinal, status, criteria, "json_schema") ||
 		!checks.Events.record(id, ordinal, status, criteria, "event_decision") {
 		return false
@@ -345,7 +362,27 @@ func (checks trialChecks) completeTurns(required trialChecks, failed map[string]
 	return true
 }
 
+// A premature request always fails the call check in that same trial.
+// Missing a call, on the other hand, need not violate the requested order.
+func (checks trialChecks) completeTools(required trialChecks, failed map[string]uint8) bool {
+	if !checks.Fixtures.complete(required.Fixtures, failed) || !checks.ToolOrder.complete(required.ToolOrder, failed) {
+		return false
+	}
+	for id, order := range checks.ToolOrder {
+		calls, ok := checks.Fixtures[id]
+		if !ok {
+			return false
+		}
+		for i := range trials {
+			if order[i] == 'F' && calls[i] != 'F' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (checks trialChecks) complete(required trialChecks, failed map[string]uint8) bool {
-	return checks.Fixtures.complete(required.Fixtures, failed) && checks.Events.complete(required.Events, failed) &&
+	return checks.completeTools(required, failed) && checks.Events.complete(required.Events, failed) &&
 		checks.Schemas.complete(required.Schemas, failed) && checks.completeTurns(required, failed)
 }

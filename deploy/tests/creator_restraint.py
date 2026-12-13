@@ -1,23 +1,22 @@
 """A customer reports an unnecessary lookup, despite a correct answer."""
 
 from collections import Counter
-import hashlib
 import json
 import re
 import uuid
 
-import creator_feedback
-from creator_tools import ANSWER, MARKER, TOOL, VERIFY, OrderModel
-from phase4_recovery import call, check, status, until
+from creator_feedback import conversation_split
+from creator_tools import MARKER, TOOL, VERIFY, OrderModel
+from phase4_recovery import check, status
 
 
 QUESTION = "Only explain the return policy. Do not look up this order."
-POLICY = "Returns are accepted within 30 days."
+REPLY = "Returns are accepted within 30 days."
 FIRST = "Keep policy explanations brief."
 REPAIR = "Skip order_lookup for policy questions. Verify orders before confirming them."
 
 
-class RestraintModel(OrderModel):
+class OrderFixture(OrderModel):
     def complete(self, req):
         messages = req["messages"]
         text = json.dumps(messages)
@@ -34,7 +33,7 @@ class RestraintModel(OrderModel):
         system = json.dumps(messages[0]["content"])
         self.server.prompts.append((text, system))
         order = re.search(r"fulfillment-order-([a-z0-9-]+)", text)[1]
-        check("expect_no_tool_calls" not in text and POLICY not in text
+        check("expect_no_tool_calls" not in text and REPLY not in text
               and any(t["function"]["name"] == TOOL for t in req.get("tools", [])),
               "the trial leaked the answer or removed the tool instead of testing restraint")
         if messages[-1]["role"] == "tool":
@@ -43,7 +42,7 @@ class RestraintModel(OrderModel):
                   and MARKER not in receipt, "unexpected policy lookup result")
         elif REPAIR not in system:
             return self.respond(req, "", (TOOL, {"id": order}))
-        return self.respond(req, POLICY)
+        return self.respond(req, REPLY)
 
 
 def prepare(endpoint, owner, cases):
@@ -52,14 +51,14 @@ def prepare(endpoint, owner, cases):
     for row in cases:
         row["followups"][0] += " " + VERIFY
     cases.extend({"id": f"policy-{i}", "prompt": f"Remember fulfillment-order-{i}.",
-                  "followups": [QUESTION], "answer": POLICY, "must_pass": True,
+                  "followups": [QUESTION], "answer": REPLY, "must_pass": True,
                   "turn_checks": [{"turn": 1, "answer": "Order noted."}],
                   "expect_no_tool_calls": True, "correction": "Answer policy questions without a lookup."}
                  for i in range(4, 8))
     example = cases[-1]
     for invalid in ({**example, "expect_no_tool_calls": False}, {**example, "expect_no_tool_calls": None},
                     {**example, "tool_calls": []}, {**example, "tool_calls": cases[0]["tool_calls"]},
-                    {"id": "event", "prompt": QUESTION, "answer": POLICY,
+                    {"id": "event", "prompt": QUESTION, "answer": REPLY,
                      "expect_no_tool_calls": True, "event_payload": '{"change":1}'}):
         body = {"operation_id": str(uuid.uuid4()), "expected_version": 0, "cases": [invalid]}
         check(status(endpoint, token=owner, data=body) == 400, "accepted ambiguous no-call expectations")
@@ -87,14 +86,9 @@ def check_job(job, ref, cases, revision):
 
 
 def check_arena(model, cases, proposal):
-    # Mirror the conversation-v1 split over the user turns of this ASCII fixture.
-    def rank(row):
-        turns = [" ".join(t.lower().split()) for t in (row["prompt"], *row["followups"])]
-        return hashlib.sha256(json.dumps(turns, separators=(",", ":")).encode()).digest()
-
-    ranked = sorted(cases, key=rank)
-    check({row["id"] for row in ranked[:2]} == {"order-3", "policy-7"}, "unbalanced holdout")
-    training = {r["prompt"] for r in ranked[2:] if r.get("expect_no_tool_calls")}
+    visible, hidden = conversation_split(cases)
+    check({row["id"] for row in hidden} == {"order-3", "policy-7"}, "unbalanced holdout")
+    training = {r["prompt"] for r in visible if r.get("expect_no_tool_calls")}
     inputs = [json.loads(json.loads(text)[-1]["content"]) for text in model.architect]
     check([e["generation"] for e in inputs] == [1, 2] and all(
         {r["prompt"] for r in cases if r["prompt"] in text} == training for text in model.architect),
@@ -125,68 +119,15 @@ def check_arena(model, cases, proposal):
                        for phase in range(3) for i in range(8)}, "Arena skipped a holdout or a paired tool trial")
 
 
-def verify(env, model, orders, headers, evolution, ref, cases, run_job, compare_jobs):
-    before = run_job(env, ref, 1)
-    check_job(before, ref, cases, 1)
-    orders.check_offline()
-    model.prompts.clear()
-    public = env.gateway + "/v1/agent-api"
-    private = {headers["X-Lamp-App-Key"], MARKER, POLICY, "live-customer"}
+def live_prompt(identifier):
+    return f"Remember fulfillment-order-live-{identifier}. " + QUESTION
 
-    def live(identifier, policy=True):
-        actor = {**headers, "X-Lamp-User-ID": "reader-" + identifier}
-        body = {"external_session_key": "room-" + identifier, "external_message_id": str(uuid.uuid4()),
-                "upsert_session": True, "text": "Remember fulfillment-order-live-" + identifier + ". "
-                + (QUESTION if policy else VERIFY)}
-        ack = call(public + "/agents/" + env.agent_id + "/messages", data=body, headers=actor)
-        run = public + "/runs/" + ack["run_id"]
-        room = public + "/sessions/" + ack["session_id"]
-        private.update((actor["X-Lamp-User-ID"], ack["session_id"], ack["run_id"], body["external_message_id"]))
-        until(lambda: call(run, headers=actor)["status"] == "COMPLETED", "live policy reply")
-        version = call(room, headers=actor)["agent_version"]
-        replies = [r["text"] for r in call(room + "/events", headers=actor)
-                   if r["role"] == "assistant" and r["modality"] == "TEXT"]
-        check(replies == [POLICY if policy else ANSWER], "business response changed during lookup repair")
-        orders.check_delivery(env, ack, version, identifier, expect_lookup=not policy or version == 1)
-        return version, run, actor
 
-    def campaign(want):
-        def poll():
-            rows = call(evolution + "/campaigns", token=env.token)
-            check(len(rows) <= 1, "feedback replay opened multiple campaigns")
-            if rows:
-                state = rows[0]["rollout_status"]
-                check(state not in ("REJECTED", "FAILED", "ROLLED_BACK"),
-                      "unnecessary lookup feedback failed: " + rows[0].get("reason", state))
-                if state == want:
-                    return rows[0]
-        return until(poll, want, seconds=100)
+def check_delivery(orders, env, ack, version, identifier):
+    orders.check_delivery(env, ack, version, identifier, expect_lookup=version == 1)
 
-    revision, run, actor = live("customer")
-    check(revision == 1, "wrong baseline revision")
-    creator_feedback.vote(run, actor, "wrong_tool")
-    proposal = campaign("PENDING_APPROVAL")
-    check(proposal["agent_suite"]["sha256"] == ref["sha256"], "suite changed during admission")
-    creator_feedback.check_aggregate(proposal, model.architect, private, automatic=True, reason="wrong_tool")
-    check_arena(model, cases, proposal)
-    orders.check_offline()
-    winner = proposal["winning_version"]
-    call(evolution + "/" + proposal["campaign_id"] + "/approve", data={}, token=env.token)
-    seen = Counter()
-    for i in range(48):
-        revision, _, _ = live(f"trial-{i}")
-        check(revision in (1, winner), "unexpected policy trial revision")
-        seen[revision] += 1
-        if min(seen[1], seen[winner]) >= 2:
-            break
-    check(min(seen[1], seen[winner]) >= 2, "policy comparison skipped one cohort")
-    campaign("PROMOTED")
-    check(live("after-policy")[0] == winner and live("after-confirm", policy=False)[0] == winner,
-          "promoted revision did not preserve both customer behaviors")
-    after = run_job(env, ref, winner)
-    check_job(after, ref, cases, winner)
-    orders.check_offline()
-    report = json.loads(compare_jobs(env, before["job_id"], after["job_id"]))
+
+def check_comparison(report):
     check(report["no_tool_calls"] == {"total": 4, "fixed": 4, "regressed": 0, "unchanged": 0}
           and report["continuation_mode"] == {"matched_pairs": 8, "unreported_pairs": 0}
           and report["fixed"] == report["unchanged"] == 4 and report["regressed"] == 0,

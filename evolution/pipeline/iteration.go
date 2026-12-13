@@ -75,13 +75,18 @@ func measurement(d arena.TrainingDelta, ids []string) *wire.TrainingMeasurement 
 	// Cases outside the input window can contribute only to aggregate counts.
 	for i, id := range ids {
 		if counts, ok := d.Failures[id]; ok {
-			m.Samples = append(m.Samples, wire.TrainingSample{
+			row := wire.TrainingSample{
 				Index: i + 1, Before: counts[0], After: counts[1], TurnFailures: d.TurnFailures[id],
 				ToolCallFailures:      measuredPair(d.ToolCallFailures, id),
+				ToolOrderFailures:     measuredPair(d.ToolOrderFailures, id),
 				EventDecisionFailures: measuredPair(d.EventDecisionFailures, id),
 				FinalAnswerFailures:   measuredPair(d.FinalAnswerFailures, id),
 				JSONSchemaFailures:    measuredPair(d.JSONSchemaFailures, id),
-			})
+			}
+			if !row.ValidToolFailures() {
+				return nil
+			}
+			m.Samples = append(m.Samples, row)
 		}
 	}
 	slices.SortStableFunc(m.Samples, func(a, b wire.TrainingSample) int {

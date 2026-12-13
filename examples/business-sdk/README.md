@@ -47,6 +47,28 @@ Save the operation UUIDs before dispatch for [retry and recovery](../../sdk/READ
 
 The first case also [checks the intermediate reply](../../sdk/README.md#grade-intermediate-replies). It must contain `B-23`, the shipped order. An Agent that answers only `A-17` first and then correctly answers `DELIVERED` still fails, even with all three lookups matched. The job records `checked_turns: [1]` and `failed_turns: [1]` for that failure. Only the final reply is included in `output`.
 
+### Check that a lookup waits for its prerequisite
+
+Insert this case after loading `cases` above. The first lookup reveals the replacement ID. The model must wait for that result before proposing the second lookup.
+
+```python
+cases.append({
+    "id": "replacement-state",
+    "prompt": "Use order_lookup on D-45. Then look up the replacement ID returned by "
+              "that call and reply with only the replacement's state.",
+    "tool_calls": [
+        {"turn": 1, "stage": 1, "name": "order_lookup",
+         "arguments": '{"id":"D-45"}', "result": '{"replacement_id":"F-81"}'},
+        {"turn": 1, "stage": 2, "name": "order_lookup",
+         "arguments": '{"id":"F-81"}', "result": '{"state":"SHIPPED"}'},
+    ],
+    "answer": "SHIPPED",
+    "grader": "exact",
+})
+```
+
+Within a turn, either omit `stage` on every fixture or start at 1 and use consecutive stages. Independent calls can share a stage. A later stage opens on a subsequent model step once all calls in the current stage match. Proposing both lookups in one batch counts the exact F-81 proposal as premature, even if D-45 appears first. A guessed ID that matches no fixture can still fail the case without increasing the premature count.
+
 ### Check when the Agent should leave tools alone
 
 To test whether the Agent respects a request to use only the supplied information, insert this case immediately after loading `cases` in the Python example above. The same Agent must have a nonempty, authorized tool catalog. The model sees available tools. Any proposal on either turn fails the tool check, even if the final text is correct. No proposal reaches the order service.
@@ -97,6 +119,8 @@ The CLI uses the checkout's official Python SDK to issue two authorized job-deta
 | `input_tokens`, `cached_tokens`, `output_tokens` | Totals per revision. Cached tokens are part of input. A missing measurement on any case makes that meter's total `null`. |
 | `event_decisions` | For [event cases](../../sdk/README.md#grade-business-events), both jobs must report a decision on the same cases. Each revision counts `publish`, `suppress` and failures explicitly marked `event_decision_mismatch` (`mismatched`). Top-level `total`, `publish_to_suppress`, `suppress_to_publish` and `unchanged` describe paired decisions. The grade can improve with no change in decision if the brief becomes more accurate. |
 | `tool_calls_expected`, `tool_calls_observed`, `tool_calls_matched` | Totals of required calls, proposals and successful matches across measured cases. Explicit zero expected calls means every proposal is forbidden. Only omitted observations and matches count as zero. Expectations must match for each pair, including the distinction between zero and absent. |
+| `tool_calls_premature` | Per revision, sum proposals matching the exact tool and arguments of a later, unopened stage. Any turn with staged fixtures makes the case staged. The Gateway reports measured zero explicitly and omits this field for unstaged cases. The count cannot exceed observed proposals minus matches. |
+| `staged_tool_calls` | Both jobs must report the counter on the same case IDs. Within that set, `fixed` means a positive count fell to zero and `regressed` means a zero count became positive. The remaining cases are `unchanged`, including cases with fewer but still some early proposals. The three counts sum to `total`. With no measurements, the report omits both staged fields. |
 | `no_tool_calls_checked`, `no_tool_calls_violated` | Per revision, count cases with an explicit zero expectation and those with at least one proposal. Multiple proposals in one case count as one violation. These fields are omitted when no case measured restraint. |
 | `no_tool_calls` | Across the paired zero-expectation cases, `fixed` counts transitions from any proposals to none, `regressed` counts the reverse, and `unchanged` counts the rest. They sum to `total`. A case can regress here while both versions fail the answer check. |
 | `checked_turn_count`, `failed_turn_count` | Optional totals per revision for intermediate replies. The checked indices must match within each paired case. The final reply is excluded. |

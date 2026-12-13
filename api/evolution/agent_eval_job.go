@@ -69,15 +69,18 @@ type AgentEvalCaseResult struct {
 	Steps            int64  `json:"steps"`
 	// A measured zero requires the model to decline every offered tool.
 	// A missing counter carries no tool assertion.
-	ToolCallsExpected *int   `json:"tool_calls_expected,omitempty"`
-	ToolCallsObserved int    `json:"tool_calls_observed,omitempty"`
-	ToolCallsMatched  int    `json:"tool_calls_matched,omitempty"`
-	CheckedTurns      []int  `json:"checked_turns,omitempty"`
-	FailedTurns       []int  `json:"failed_turns,omitempty"`
-	JSONSchemaMatched *bool  `json:"json_schema_matched,omitempty"`
-	InputTokens       *int64 `json:"input_tokens,omitempty"`
-	CachedTokens      *int64 `json:"cached_tokens,omitempty"`
-	OutputTokens      *int64 `json:"output_tokens,omitempty"`
+	ToolCallsExpected *int `json:"tool_calls_expected,omitempty"`
+	ToolCallsObserved int  `json:"tool_calls_observed,omitempty"`
+	ToolCallsMatched  int  `json:"tool_calls_matched,omitempty"`
+	// Subset of unmatched proposals that requested a future stage early.
+	// A staged trial reports zero explicitly. Unmeasured trials omit it.
+	ToolCallsPremature *int   `json:"tool_calls_premature,omitempty"`
+	CheckedTurns       []int  `json:"checked_turns,omitempty"`
+	FailedTurns        []int  `json:"failed_turns,omitempty"`
+	JSONSchemaMatched  *bool  `json:"json_schema_matched,omitempty"`
+	InputTokens        *int64 `json:"input_tokens,omitempty"`
+	CachedTokens       *int64 `json:"cached_tokens,omitempty"`
+	OutputTokens       *int64 `json:"output_tokens,omitempty"`
 	// CostMicros is the estimated USD cost in millionths. It is absent if
 	// any step lacks a complete usage receipt or an endpoint tariff.
 	CostMicros *int64 `json:"cost_micros,omitempty"`

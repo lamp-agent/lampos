@@ -2402,6 +2402,14 @@ components:
         Decimal numbers compare by exact numeric value, so 1 equals 1.0.
       properties:
         turn: {type: integer, minimum: 1, maximum: 4, description: One for the initial prompt. Subsequent turns must correspond to actual follow-ups.}
+        stage:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: >
+            Optional ordering within this user turn. Omit on every call in the turn for
+            unordered replay, or specify on every call starting at 1. Stages may repeat
+            or advance by one. A new user turn starts its own ordering.
         name: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_-]{0,63}$'}
         arguments:
           type: string
@@ -2601,8 +2609,10 @@ components:
           description: >
             Omit both tool_calls and expect_no_tool_calls for an answer-only case.
             List calls in nondecreasing turn order.
-            Calls within a turn may arrive in any order. The same turn, name and
-            equivalent arguments may appear only once, regardless of result.
+            Calls in the same stage may run concurrently. A later stage requires a new
+            model step after every earlier stage in the turn has succeeded.
+            Equivalent calls with the same name and arguments may appear once per stage
+            or once per unordered turn. A later stage may repeat a lookup.
             Results are released once per matched call. No request is sent to
             the business tool destination. Model inference still uses the
             configured provider. Both the trajectory and the final answer must pass.
@@ -2691,7 +2701,19 @@ components:
               replayed_batches: [continuation_mode]
               tool_calls_observed: [tool_calls_expected]
               tool_calls_matched: [tool_calls_expected]
+              tool_calls_premature: [tool_calls_expected]
             allOf:
+              - if: {required: [tool_calls_premature]}
+                then:
+                  properties:
+                    status: {enum: [PASSED, FAILED]}
+                    tool_calls_expected: {minimum: 1}
+                  if: {properties: {tool_calls_premature: {minimum: 1}}}
+                  then:
+                    required: [tool_calls_observed, error_code]
+                    properties:
+                      tool_calls_observed: {minimum: 1}
+                      error_code: {enum: [tool_calls_mismatch, tool_and_answer_mismatch]}
               - if: {required: [json_schema_matched]}
                 then:
                   properties: {status: {enum: [PASSED, FAILED]}}
@@ -2786,6 +2808,16 @@ components:
                   expect_no_tool_calls check. Omitted on answer-only or unmeasured cases.
               tool_calls_observed: {type: integer, minimum: 0, description: All model tool proposals across turns. Omitted when zero.}
               tool_calls_matched: {type: integer, minimum: 0, maximum: 8, description: Consumed fixtures across turns. Omitted when zero.}
+              tool_calls_premature:
+                type: integer
+                minimum: 0
+                readOnly: true
+                description: >
+                  Present only for measured cases containing a staged turn, including zero.
+                  Counts proposals matching the name and equivalent arguments of a later
+                  stage in the same turn before its prerequisites have completed.
+                  At most tool_calls_observed minus tool_calls_matched. Other unmatched calls
+                  and omitted calls do not contribute.
               continuation_mode:
                 type: string
                 readOnly: true

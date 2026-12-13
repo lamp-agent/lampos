@@ -32,6 +32,8 @@
 3. 通过 **Business apps** 为自己的后端建立授权。按[业务示例](examples/business-sdk/README.md)传入用户、业务会话和消息 ID，重试时复用原 ID。
 4. 在 **Evolution Lab** 启用建议模式，检查训练与保留集结果，再决定是否试用候选。只有一组独立对话时仅诊断基线。
 
+**Agent 会不会还没查库存就确认订单？** 用[分阶段工具评测](docs/CREATOR_EVAL.md#检查同一轮的工具调用顺序)离线验证。把查库存和查报价都设为 `stage: 1`，确认订单设为 `stage: 2`。如果模型没等两项结果就提出确认请求，即使最终回答正确，整题也会失败。
+
 [平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0040.md)
 
 ---

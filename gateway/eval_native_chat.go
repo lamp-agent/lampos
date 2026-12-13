@@ -226,7 +226,10 @@ func (d *NativeEvalDriver) runReplay(ctx context.Context, req eval.EpisodeReques
 		return eval.EpisodeResult{}, err
 	}
 	if in.ToolFixtures != nil || in.OfferTools {
-		ep.fixtures = &fixtureReplay{ep: ep, catalog: in.catalog, calls: in.ToolFixtures, turn: 1, used: make([]bool, len(in.ToolFixtures))}
+		ep.fixtures = &fixtureReplay{
+			ep: ep, catalog: in.catalog, calls: in.ToolFixtures, turn: 1,
+			staged: wire.HasToolStages(in.ToolFixtures), matchedAt: make([]int, len(in.ToolFixtures)),
+		}
 	}
 	o.DisabledMiddleware = v.DisabledMiddleware
 	o.Model, o.MaxRecentTurns, o.CodeModeEnabled = v.Model, v.MaxRecentTurns, v.CodeModeEnabled

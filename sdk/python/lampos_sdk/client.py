@@ -93,13 +93,17 @@ def _valid_tool_evidence(row: dict[str, Any]) -> bool:
             return False
     mismatch = row.get("error_code") in ("tool_calls_mismatch", "tool_and_answer_mismatch")
     if "tool_calls_expected" not in row:
-        return (not mismatch and "tool_calls_observed" not in row and "tool_calls_matched" not in row
-                and (mode is None or row["status"] == "ERROR"))
+        return (not mismatch and (mode is None or row["status"] == "ERROR")
+                and not {"tool_calls_observed", "tool_calls_matched", "tool_calls_premature"}.intersection(row))
     expected = row["tool_calls_expected"]
     observed, matched = row.get("tool_calls_observed", 0), row.get("tool_calls_matched", 0)
     if ("event_decision" in row or any(type(n) is not int or n < 0 for n in (expected, observed, matched))
             or expected > 8 or matched > min(observed, expected)):
         return False
+    if "tool_calls_premature" in row:
+        early = row["tool_calls_premature"]
+        if expected == 0 or row["status"] == "ERROR" or type(early) is not int or not 0 <= early <= observed - matched:
+            return False
     if row["status"] == "ERROR":
         # Older servers could publish positive fixture counts on interrupted trials.
         return expected > 0 and not mismatch

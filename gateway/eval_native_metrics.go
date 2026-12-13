@@ -91,7 +91,7 @@ func (e *nativeEpisode) modelName(role providers.Role, requested string) string 
 
 func (m *meteredEvalChat) begin(r providers.ChatRequest) int {
 	e := m.episode
-	if e.fixtures != nil && len(e.fixtures.calls) == 0 && m.role != providers.Compactor {
+	if e.fixtures != nil && (len(e.fixtures.calls) == 0 || e.fixtures.staged) && m.role != providers.Compactor {
 		e.fixtures.observeOffer(r)
 	}
 	if e.onRequest != nil {
@@ -119,6 +119,9 @@ func (m *meteredEvalChat) record(step int, r providers.ChatRequest, calls []prov
 		planned = append(planned, map[string]string{"id": c.ID, "name": c.Name})
 	}
 	data := map[string]any{"step": step, "role": m.role, "model": e.modelName(m.role, r.Model), "tool_calls": planned, "completed": ok}
+	if e.fixtures != nil && e.fixtures.staged && m.role != providers.Compactor {
+		data["fixture_turn"] = e.fixtures.currentTurn()
+	}
 	if u != nil {
 		e.mu.Lock()
 		e.stepsWithUsage++

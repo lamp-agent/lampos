@@ -41,6 +41,12 @@ func baselineDigest(q evo.ArenaRequest) string {
 			return ""
 		}
 		subject = append(subject, q.ToolReplayPolicy)
+		// A stage boundary can change without changing the number of
+		// calls. Bind even a holdout-only change on a rejected candidate
+		// whose score may be reused before its holdout was measured.
+		if checksToolStages(q.AgentSuite.Cases) {
+			subject = append(subject, q.AgentSuite.Digest)
+		}
 	}
 	raw, err := json.Marshal(subject)
 	if err != nil {
@@ -74,10 +80,19 @@ func VerifyRejectedSubject(q evo.ArenaRequest, score evo.Scorecard) bool {
 	return score.Verdict == evo.Rejected && verifySubject(q, score)
 }
 
+// Legacy comparisons may skip a full matrix recheck. They can never
+// supply order diagnostics, nor can the fixed anchor controls.
+func (ev evidence) unexpectedOrder(staged bool) bool {
+	measured := func(c comparison) bool {
+		return c.Baseline.ToolOrder != nil || c.Candidate.ToolOrder != nil
+	}
+	return measured(ev.Anchor) || !staged && (measured(ev.Targeted) || ev.Holdout != nil && measured(*ev.Holdout))
+}
+
 func verifySubject(q evo.ArenaRequest, score evo.Scorecard) bool {
 	var ev evidence
 	if json.Unmarshal(score.Evidence, &ev) != nil || !ev.AgentSuite.matchesSubject(q, baselineDigest(q)) ||
-		ev.AgentSuite.Candidate != q.CandidateVersion {
+		ev.AgentSuite.Candidate != q.CandidateVersion || ev.unexpectedOrder(checksToolStages(q.AgentSuite.Cases)) {
 		return false
 	}
 	partition, ok := receiptPartition(q.TrainingPartition, ev.TrainingPartition)
@@ -106,6 +121,17 @@ func (p trialPlan) validTrainingEvidence(ev evidence, rejected bool) bool {
 		(!rejected || pair.Candidate.LatencyMS > 0) && !p.matchesTraining(pair.Candidate) {
 		return false
 	}
+	// A staged holdout can carry the only order check in the suite. Verify
+	// measured arms before reuse, without feeding their results to training.
+	// A rejected candidate may have failed to finish its holdout.
+	if p.stagedTools {
+		h := ev.Holdout
+		if (len(p.holdout) > 0) != (h != nil) ||
+			h != nil && (r.BaselineComplete || h.Baseline.LatencyMS > 0) && !matchesReceipts(p.holdout, h.Baseline) ||
+			h != nil && (!rejected || h.Candidate.LatencyMS > 0) && !matchesReceipts(p.holdout, h.Candidate) {
+			return false
+		}
+	}
 	return p.unreproduced(r.FeedbackGate, pair.Baseline) == r.Unreproduced &&
 		p.unrepaired(r.FeedbackGate&^evo.FeedbackGate(r.Unreproduced), pair) == r.Unrepaired
 }
@@ -124,7 +150,7 @@ func (p trialPlan) sameBaseline(ev evidence, siblings []evo.Candidate) bool {
 			return false
 		}
 		var prev evidence
-		if json.Unmarshal(candidate.Score.Evidence, &prev) != nil || prev.AgentSuite == nil ||
+		if json.Unmarshal(candidate.Score.Evidence, &prev) != nil || prev.AgentSuite == nil || prev.unexpectedOrder(p.stagedTools) ||
 			prev.AgentSuite.Candidate != candidate.Version || prev.AgentSuite.BaselineDigest != ev.AgentSuite.BaselineDigest || prev.AgentSuite.ToolReplay != ev.AgentSuite.ToolReplay ||
 			prev.AgentSuite.Digest != ev.AgentSuite.Digest || prev.AgentSuite.Version != ev.AgentSuite.Version ||
 			prev.AgentSuite.Campaign != ev.AgentSuite.Campaign || prev.AgentSuite.Agent != ev.AgentSuite.Agent ||
@@ -160,7 +186,7 @@ func recoveredMeasurements(q evo.ArenaRequest, plan trialPlan, ev evidence) (mea
 	if _, ok := receiptPartition(partitionName(q.TrainingPartition), ev.TrainingPartition); !ok {
 		return measurements{}, api.ErrConflict
 	}
-	if !r.matchesSubject(q, baselineDigest(q)) || !r.BaselineComplete ||
+	if !r.matchesSubject(q, baselineDigest(q)) || !r.BaselineComplete || ev.unexpectedOrder(plan.stagedTools) ||
 		(len(plan.holdout) > 0) != (ev.Holdout != nil) {
 		return measurements{}, api.ErrConflict
 	}

@@ -47,7 +47,14 @@ export function OfflineToolFields({ tools, rows, turns, update, expectNone, setE
       <p>The runtime profile must allow every published business tool. Any proposed call on any turn fails the tool check. No request reaches the business service.</p>
       <p lang="zh-CN">运行配置须允许全部已发布的业务工具，缺少任何一项都会报错。任一轮提出调用工具，工具检查即失败。评测不会请求业务服务。</p>
       {!tools.length && <p className="error">Publish a business tool or clear the no-call check.</p>}
-    </> : <p>Only a matching tool, turn and arguments return your simulated result. Calls in the same turn can arrive in any order. No request reaches the business service.</p>}
+    </> : <>
+      <p>Only matching calls return your simulated results. Calls in a turn can arrive in any order unless you set stages. No request reaches the business service.</p>
+      {!!rows.length && <details className="studio-schema">
+        <summary>How call stages work · <span lang="zh-CN">调用阶段</span></summary>
+        <p>Within each turn, leave all stages unset or number every call from 1 without gaps. Calls in the same stage can run together. The next stage must start in a new model step after all earlier calls succeed.</p>
+        <p lang="zh-CN">每轮可以不限制顺序，也可以为全部调用设置阶段，从 1 开始依次排列。同阶段可并行，前面所有调用成功后，模型才能在新一步发起下一阶段的调用。</p>
+      </details>}
+    </>}
     {rows.map((row,i) => {
       const tool = tools.find(t => t.name === row.name);
       return <div key={i} role="group" aria-label={"Tool call "+(i+1)} className="studio-call">
@@ -57,7 +64,7 @@ export function OfflineToolFields({ tools, rows, turns, update, expectNone, setE
             <Trash2 size={14}/> Remove
           </button>
         </div>
-        <div className="studio-grid">
+        <div className="studio-line">
           <label>Business tool<select data-tool="" aria-label={"Business tool "+(i+1)} value={row.name}
             aria-invalid={!tool} onChange={e => patch(i,{name:e.target.value})}>
             {!tool && <option disabled value={row.name}>{row.name} · Unavailable</option>}
@@ -65,6 +72,11 @@ export function OfflineToolFields({ tools, rows, turns, update, expectNone, setE
           </select></label>
           <label>Conversation turn<select aria-label={"Call turn "+(i+1)} value={row.turn} onChange={e => patch(i,{turn:Number(e.target.value)})}>
             {Array.from({length:turns},(_,n) => <option key={n} value={n+1}>{n+1} · {n ? "Follow-up "+n : "Initial prompt"}</option>)}
+          </select></label>
+          <label>Call stage<select aria-label={"Call stage "+(i+1)} value={row.stage ?? ""}
+            onChange={e => patch(i,{stage:e.target.value ? Number(e.target.value) : undefined})}>
+            <option value="">Any order</option>
+            {Array.from({length:maxToolCalls},(_,n) => <option key={n} value={n+1}>Stage {n+1}</option>)}
           </select></label>
         </div>
         {tool ? <ParameterSchema tool={tool}/> : <p className="error">This tool is no longer published. Choose a replacement or remove the call.</p>}

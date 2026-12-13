@@ -39,7 +39,7 @@ func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.Agen
 		if ceiling != nil && !slices.Contains(ceiling, spec.Name) {
 			// A replacement worker may have a narrower profile. Never
 			// compare a refusal against a run with fewer choices.
-			if offerOnly {
+			if offerOnly || wire.HasToolStages(cases) {
 				return fixtureCatalog{}, api.ErrUnauthorizedForAgent
 			}
 			continue
@@ -106,7 +106,8 @@ type fixtureReplay struct {
 	calls             []wire.AgentToolFixture
 	mu                sync.Mutex
 	turn              int
-	used              []bool
+	staged            bool
+	matchedAt         []int // model step that consumed each response, or zero
 	offeredThrough    int
 	incompleteCatalog bool
 }
@@ -256,6 +257,12 @@ func (t *fixtureReplay) nextTurn() {
 	t.turn++
 }
 
+func (t *fixtureReplay) currentTurn() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.turn
+}
+
 func (t *fixtureReplay) List(ctx context.Context, owner api.Scope) ([]providers.ToolDefinition, error) {
 	if owner != t.ep.owner {
 		return nil, api.ErrForbidden
@@ -284,28 +291,60 @@ func (t *fixtureReplay) Invoke(ctx context.Context, owner api.Scope, c providers
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	step := t.ep.currentStep()
+	if step < 1 {
+		return nil, api.ErrInvalid
+	}
 	for i, f := range t.calls {
-		if !t.used[i] && f.Matches(t.turn, c.Name, c.Arguments) {
-			t.used[i] = true
-			t.ep.observe(eval.ToolExecutedEvent, eval.ToolObservation{Step: t.ep.currentStep(), CallID: c.ID, Name: c.Name})
-			return json.RawMessage(f.Result), nil
+		if t.matchedAt[i] != 0 || !f.Matches(t.turn, c.Name, c.Arguments) {
+			continue
 		}
+		receipt := eval.ToolObservation{Step: step, CallID: c.ID, Name: c.Name}
+		if t.staged {
+			receipt.FixtureIndex = i + 1
+			if !t.ready(i, step) {
+				// Only the evaluator sees the distinction. A blocked call
+				// never consumes a result or reveals a future stage.
+				t.ep.observe(eval.ToolStageBlockedEvent, receipt)
+				break
+			}
+		}
+		t.matchedAt[i] = step
+		t.ep.observe(eval.ToolExecutedEvent, receipt)
+		return json.RawMessage(f.Result), nil
 	}
 	// A wrong call is a measured miss, not an infrastructure outage. Do not
 	// let the model learn the expected turn, arguments or remaining results.
 	return json.RawMessage(`{"error":"no_matching_fixture"}`), nil
 }
 
+// A model must have had a chance to see every prerequisite result. Calls
+// emitted together share a step even if the dispatcher serializes them.
+// The validated fixture list is ordered by user turn, then by stage.
+func (t *fixtureReplay) ready(index, step int) bool {
+	want := t.calls[index]
+	for i, before := range t.calls[:index] {
+		if before.Turn == want.Turn && before.Stage < want.Stage &&
+			(t.matchedAt[i] == 0 || t.matchedAt[i] >= step) {
+			return false
+		}
+	}
+	return true
+}
+
 // Count every proposal, including those rejected before the local dispatcher.
 // Only successful execution of a still-unused fixture contributes a match.
 func (t *fixtureReplay) finish() {
 	count := eval.ToolFixtureObservation{Expected: len(t.calls)}
+	if t.staged {
+		count.Premature = new(int)
+	}
 	t.mu.Lock()
-	if len(t.calls) == 0 && !t.incompleteCatalog && t.turn == t.offeredThrough {
+	if (len(t.calls) == 0 || t.staged) && !t.incompleteCatalog && t.turn == t.offeredThrough {
 		count.Offered = len(t.catalog.names)
 	}
-	for _, used := range t.used {
-		if used {
+	for _, step := range t.matchedAt {
+		if step > 0 {
 			count.Matched++
 		}
 	}
@@ -313,6 +352,9 @@ func (t *fixtureReplay) finish() {
 	ep := t.ep
 	ep.mu.Lock()
 	for _, event := range ep.trace {
+		if event.Type == eval.ToolStageBlockedEvent && count.Premature != nil {
+			*count.Premature++
+		}
 		if event.Type == eval.ModelStepEvent {
 			var step eval.ModelStepObservation
 			if err := json.Unmarshal(event.Data, &step); err != nil {

@@ -197,6 +197,9 @@ const known: EvalCase = {
 
 The [second case](../README.md#test-when-the-agent-should-skip-tools) offers tools and fails on any proposal. Check `row.tool_calls_expected === 0` to identify a measured no-call case. An absent count means no measurement.
 
+For [ordered lookups](../README.md#require-a-later-model-step), use `stage: 1` on the first group of calls and `stage: 2` on calls that must wait for the first group to finish. Omit the field throughout a turn to accept any order.
+Read `row.tool_calls_premature` to count exact later-stage proposals made too early. A measured zero is distinct from `undefined`.
+
 Read `row.failed_turns ?? []` on a graded case to see if the first reply missed the [intermediate check](../README.md#grade-intermediate-replies). The final reply has its own reference.
 
 Test an event before subscribing by including the following case alongside a [positive alert case](../README.md#grade-business-events) in the creator suite. The fixture uses an encoded string. A live call to `pushEvent` takes an object.

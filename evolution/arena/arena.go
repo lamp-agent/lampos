@@ -393,7 +393,7 @@ func (ev *evidence) grade(p evo.Policy, anchorsOnly bool) (score evo.Scorecard) 
 		// A gain on another question cannot compensate for a missing,
 		// extra or mismatched business call, even on an optional case.
 		// Keep reporting measured cost and latency for rejected candidates.
-		if !c.Fixtures.allMatched(b.Fixtures) || !ch.Fixtures.allMatched(bh.Fixtures) {
+		if !c.completeTools(b.trialChecks, nil) || !ch.completeTools(bh.trialChecks, nil) {
 			ev.Failures = append(ev.Failures, "required tool calls not matched")
 		}
 		if !c.Schemas.allMatched(b.Schemas) || !ch.Schemas.allMatched(bh.Schemas) {

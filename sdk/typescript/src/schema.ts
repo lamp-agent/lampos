@@ -10,13 +10,14 @@ function object(value: unknown): value is Node {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const tokens = /"(?:[^"\\]|\\.)*"|[{}\[\]]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
+
 function parseAnswer(raw: string, schema: boolean): unknown {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { throw new TypeError("Invalid JSON for reference answer"); }
   // JSON.parse discards duplicate names and numeric spelling. Scan only
   // syntax-checked JSON, treating each escaped string as a single token.
   const containers: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\.)*"|[{}\[\]]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
   for (const match of raw.matchAll(tokens)) {
     const token = match[0];
     if (token === "{" || token === "[") {
@@ -40,6 +41,30 @@ export function checkJSONAnswer(raw: string) {
   // Decimal and exponent tokens may exceed Number's range. Only validate
   // the syntax and send the original string to the exact decimal grader.
   parseAnswer(raw, false);
+}
+
+function decimalKey(token: string): string {
+  const [mantissa, exponent = "0"] = token.split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.replace(/^-/, "").split(".");
+  const digits = (whole + fraction).replace(/^0+/, "");
+  if (!digits) return "0";
+  const significant = digits.replace(/0+$/, "");
+  const scale = BigInt(exponent) + BigInt(digits.length - significant.length - fraction.length);
+  return (token.startsWith("-") ? "-" : "") + significant + "e" + scale;
+}
+
+/** Compare exact arguments without rewriting the submitted JSON or expanding exponents. */
+export function toolArgumentKey(raw: string): string {
+  if (!object(parseAnswer(raw, false))) throw new TypeError("Replay arguments must encode a JSON object");
+  // Prefix every string and number before parsing so distinct types stay distinct.
+  const tagged = raw.replace(tokens, token => {
+    if (token.startsWith('"')) return '"s' + token.slice(1);
+    if (/^[-0-9]/.test(token)) return '"n' + decimalKey(token) + '"';
+    return token;
+  });
+  return JSON.stringify(JSON.parse(tagged), (_, value) => object(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+    : value);
 }
 
 function fields(node: Node, allowed: string[]) {

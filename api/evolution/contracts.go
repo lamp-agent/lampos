@@ -136,11 +136,27 @@ type TrainingSample struct {
 	// checks for the baseline and candidate respectively, never the oracle.
 	TurnFailures map[int][2]int `json:"turn_failures,omitempty"`
 	// Count trials with mismatches for each check independently. An
-	// omitted check was not measured. [0,0] means it passed on both arms.
-	ToolCallFailures      *[2]int `json:"tool_call_failures,omitempty"`
+	// omitted check was not measured.
+	ToolCallFailures *[2]int `json:"tool_call_failures,omitempty"`
+	// Subset of tool failures with a premature request for a later stage.
+	// Zero conveys no evidence that the required calls were completed.
+	ToolOrderFailures     *[2]int `json:"tool_order_failures,omitempty"`
 	FinalAnswerFailures   *[2]int `json:"final_answer_failures,omitempty"`
 	EventDecisionFailures *[2]int `json:"event_decision_failures,omitempty"`
 	JSONSchemaFailures    *[2]int `json:"json_schema_failures,omitempty"`
+}
+
+// ValidToolFailures checks the paired counts before they become feedback.
+// A trial can contribute at most once to each of these nested measurements.
+func (s TrainingSample) ValidToolFailures() bool {
+	calls, order := s.ToolCallFailures, s.ToolOrderFailures
+	if calls == nil {
+		return order == nil
+	}
+	if s.EventDecisionFailures != nil || calls[0] < 0 || calls[0] > s.Before || calls[1] < 0 || calls[1] > s.After {
+		return false
+	}
+	return order == nil || order[0] >= 0 && order[0] <= calls[0] && order[1] >= 0 && order[1] <= calls[1]
 }
 
 // ParetoFeedback exposes only aggregate training results and the candidate change.

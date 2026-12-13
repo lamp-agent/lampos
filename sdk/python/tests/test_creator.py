@@ -29,6 +29,35 @@ def wait_for_job(creator, agent, job):
 
 
 class CreatorTests(unittest.TestCase):
+    def test_tool_stages_are_per_turn_and_keep_exact_json(self):
+        api = LamposClient("https://example.test", access_token="creator-fixture").creator
+        base = FIXTURES["toolStageCases"][0]
+        first = base["tool_calls"][0]
+        unordered = {k: v for k, v in first.items() if k != "stage"}
+        cases = list(FIXTURES["toolStageCases"])
+
+        def scenario(calls):
+            return {**base, "id": f"scenario-{len(cases)}", "followups": ["Next"], "tool_calls": calls}
+
+        cases.append(scenario([first, {**unordered, "turn": 2}]))
+        cases.append(scenario([unordered, {**first, "turn": 2}]))
+        cases.append(scenario([{**first, "stage": n} for n in range(1, 9)]))
+        cases.append(scenario([{**first, "arguments": arg} for arg in FIXTURES["distinctToolArguments"]]))
+        invalid = [[{**unordered, "arguments": json.dumps({"id": i}), **fields} for i, fields in enumerate(sequence)]
+                   for sequence in FIXTURES["invalidToolStages"]]
+        for left, right in FIXTURES["equivalentToolArguments"]:
+            for template in (first, unordered):
+                invalid.append([{**template, "arguments": left}, {**template, "arguments": right, "result": "{}"}])
+            cases.append(scenario([{**first, "arguments": left}, {**first, "arguments": right, "stage": 2}]))
+        suite = {**FIXTURES["suite"], "case_count": len(cases), "diagnostic_only": False}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(suite).encode())) as send:
+            for calls in invalid:
+                with self.subTest(calls=calls), self.assertRaises(ValueError):
+                    api.publish_eval_suite("writer", [scenario(calls)], expected_version=0, operation_id=operation())
+            send.assert_not_called()
+            self.assertEqual(api.publish_eval_suite("writer", cases, expected_version=0, operation_id=operation()), suite)
+            self.assertEqual(json.loads(send.call_args.args[0].data)["cases"], cases)
+
     def test_tool_restraint_preserves_true_and_rejects_conflicts_before_transport(self):
         api = LamposClient("https://example.test", access_token="creator-fixture").creator
         cases = FIXTURES["toolRestraintCases"]
@@ -133,41 +162,60 @@ class CreatorTests(unittest.TestCase):
         cases = json.loads(sample.read_text(encoding="utf8"))
         call = {"turn": 1, "name": "order_lookup", "arguments": '{"id":"TARGET"}',
                 "result": '{"state":"never-disclose"}'}
-        for malformed in ([{**call, "name": "unregistered_lookup"}],
-                          [{**call, "arguments": '{"x":1,"x":2}'}],
-                          [{**call, "arguments": '{"x":1}'}, {**call, "arguments": '{"x":1.0}'}],
-                          [{**call, "result": '{"x":' * 33 + '0' + '}' * 33}]):
-            with self.assertRaises(LamposError) as invalid:
-                c.publish_eval_suite(agent, [{**cases[0], "tool_calls": malformed}],
-                                     expected_version=0, operation_id=operation())
-            self.assertEqual(invalid.exception.status, 400)
+        # Exercise the wire decoder directly, including duplicate members a dict cannot represent.
+        invalid_calls = [
+            [{**call, "name": "unregistered_lookup"}], [{**call, "arguments": '{"x":1,"x":2}'}],
+            [{**call, "arguments": '{"x":1}'}, {**call, "arguments": '{"x":1.0}'}],
+            [{**call, "result": '{"x":' * 33 + '0' + '}' * 33}],
+        ]
+        invalid_calls.extend([{**call, "arguments": json.dumps({"id": str(i)}), **fields}
+                              for i, fields in enumerate(sequence)] for sequence in FIXTURES["invalidToolStages"])
+
+        def wire(calls):
+            return json.dumps({"operation_id": operation(), "expected_version": 0,
+                               "cases": [{**cases[0], "tool_calls": calls}]})
+
+        bodies = [wire(calls) for calls in invalid_calls]
+        bodies.append(wire([{**call, "stage": 1}]).replace('"stage": 1', '"stage": 1, "stage": 1'))
+        headers = {"Authorization": "Bearer " + os.environ["SDK_CREATOR_BEARER"], "Content-Type": "application/json"}
+        for index, body in enumerate(bodies):
+            with self.subTest(invalid_fixture=index):
+                request = Request(f"{STACK}/v1/agent-api/agents/{agent}/eval-suites", data=body.encode(), headers=headers)
+                with self.assertRaises(HTTPError) as failure, urlopen(request, timeout=5):
+                    pass
+                with failure.exception as error:
+                    self.assertEqual(error.code, 400)
         cases.extend([
             {"id": "missing", "prompt": "Replay omitted lookup", "answer": "ACK", "tool_calls": [call]},
             {"id": "wrong", "prompt": "Replay different arguments", "answer": "OK", "tool_calls": [call]},
             {**cases[0], "id": "wrong-first-reply", "prompt": "Audit request. " + cases[0]["prompt"]},
             *FIXTURES["toolRestraintCases"],
+            *FIXTURES["toolStageCases"],
         ])
         op = operation()
         suite = c.publish_eval_suite(agent, cases, expected_version=0, operation_id=op)
         saved = c.get_eval_suite(agent, suite["version"])
         self.assertEqual(saved["cases"][0]["tool_calls"], cases[0]["tool_calls"])
         self.assertEqual(saved["cases"][0]["turn_checks"], cases[0]["turn_checks"])
-        for case in saved["cases"][-2:]:
+        for case in saved["cases"][5:7]:
             self.assertIs(case["expect_no_tool_calls"], True)
             self.assertNotIn("tool_calls", case)
+        self.assertEqual(saved["cases"][7]["tool_calls"], cases[7]["tool_calls"])
         job = c.start_eval_job(agent, suite=suite, agent_version=1, operation_id=operation())
         job = wait_for_job(c, agent, job)
         self.assertEqual(job["status"], "COMPLETED")
         rows = job["cases"]
         diagnostics = [{k: r.get(k) for k in ("error_code", "tool_calls_observed", "tool_calls_matched", "steps")} for r in rows]
         self.assertEqual([row["status"] for row in rows],
-                         ["PASSED", "PASSED", "FAILED", "FAILED", "FAILED", "PASSED", "FAILED"], diagnostics)
-        self.assertEqual([row["tool_calls_expected"] for row in rows], [3, 1, 1, 1, 3, 0, 0])
-        self.assertEqual([row.get("tool_calls_observed", 0) for row in rows], [3, 1, 0, 1, 3, 0, 1])
-        self.assertEqual([row.get("tool_calls_matched", 0) for row in rows], [3, 1, 0, 0, 3, 0, 0])
-        self.assertEqual([row["steps"] for row in rows], [4, 2, 1, 2, 4, 2, 2])
+                         ["PASSED", "PASSED", "FAILED", "FAILED", "FAILED", "PASSED", "FAILED", "PASSED", "FAILED"], diagnostics)
+        self.assertEqual([row["tool_calls_expected"] for row in rows], [3, 1, 1, 1, 3, 0, 0, 3, 2])
+        self.assertEqual([row.get("tool_calls_observed", 0) for row in rows], [3, 1, 0, 1, 3, 0, 1, 3, 2])
+        self.assertEqual([row.get("tool_calls_matched", 0) for row in rows], [3, 1, 0, 0, 3, 0, 0, 3, 1])
+        self.assertEqual([row.get("tool_calls_premature") for row in rows], [None] * 7 + [0, 1])
+        self.assertEqual([row["steps"] for row in rows], [4, 2, 1, 2, 4, 2, 2, 3, 2])
         self.assertEqual(rows[5]["checked_turns"], [1])
         self.assertEqual(rows[6]["error_code"], "tool_calls_mismatch")
+        self.assertEqual(rows[8]["error_code"], "tool_calls_mismatch")
         for row in rows:
             self.assertEqual(row["cost_micros"], 150 * row["steps"])
         self.assertEqual(rows[2]["error_code"], "tool_calls_mismatch")
@@ -192,6 +240,7 @@ class CreatorTests(unittest.TestCase):
         self.assertEqual([row["error_code"] for row in job["cases"]], ["tool_configuration_invalid"] * len(cases))
         for row in job["cases"]:
             self.assertNotIn("tool_calls_expected", row)
+            self.assertNotIn("tool_calls_premature", row)
 
     def test_invalid_preconditions(self):
         client = LamposClient("https://example.test")

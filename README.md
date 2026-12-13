@@ -29,8 +29,10 @@
 
 1. [Start the persistent workbench](#start-a-persistent-workbench). The Windows Personal demo enables the evaluation service. With plain Compose, set `LAMP_EMBED_EVOLUTION=1`. Use a configured inference provider to measure real behavior. The demo model only exercises the workflow.
 2. Create an agent in **Agent Hub** using the support triage example. In **Quality Studio**, publish the sample cases and inspect each answer, failure reason, step count and usage.
-3. Grant your server access under **Business apps**. Run the [standalone business server](examples/business-server/README.md) or use the [SDK examples](examples/business-sdk/README.md). The server owns its customer identities, IM history and rendering. For an agent with published business tools, test which calls it makes with simulated results before connecting live operations.
+3. Grant your server access under **Business apps**. Run the [standalone business server](examples/business-server/README.md) or use the [SDK examples](examples/business-sdk/README.md). The server owns its customer identities, IM history and rendering.
 4. Enable suggestion mode in **Evolution Lab**. Check training and holdout results before approving a trial. A suite with one distinct conversation supports baseline diagnosis only.
+
+**Would your agent confirm an order before checking stock?** [Test tool dependencies offline](docs/RSI_ITERATION.md#offline-business-tool-trials) with simulated results. Set `stage` to `1` for two independent checks and `2` for confirmation. A correct final reply still fails if the model requests confirmation before it receives both results.
 
 [SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0040.md)
 

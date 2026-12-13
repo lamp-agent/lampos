@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"slices"
 
 	wire "github.com/lamp-agent/lampos/api/evolution"
 )
@@ -85,20 +86,35 @@ func projectEvalEventMetrics(job *wire.AgentEvalJob, raw []byte) error {
 	return nil
 }
 
+func validPrematureCount(test wire.AgentSuiteCase, count *int, unmatched int) bool {
+	if count == nil {
+		return !wire.HasToolStages(test.ToolCalls)
+	}
+	if *count == 0 {
+		return wire.HasToolStages(test.ToolCalls)
+	}
+	return *count > 0 && *count <= unmatched && slices.ContainsFunc(test.ToolCalls, func(f wire.AgentToolFixture) bool {
+		return f.Stage > 1
+	})
+}
+
 func validToolCounts(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bool {
 	mismatch := r.ErrorCode == "tool_calls_mismatch" || r.ErrorCode == "tool_and_answer_mismatch"
 	if r.ToolCallsExpected == nil {
-		return !mismatch && r.ToolCallsObserved == 0 && r.ToolCallsMatched == 0 && (r.Status == "ERROR" || !test.ChecksTools())
+		return !mismatch && r.ToolCallsObserved == 0 && r.ToolCallsMatched == 0 && r.ToolCallsPremature == nil &&
+			(r.Status == "ERROR" || !test.ChecksTools())
 	}
 	expected := len(test.ToolCalls)
+	staged := wire.HasToolStages(test.ToolCalls)
 	if !test.ChecksTools() || *r.ToolCallsExpected != expected || r.ToolCallsObserved < 0 ||
-		r.ToolCallsMatched < 0 || r.ToolCallsMatched > min(expected, r.ToolCallsObserved) {
+		r.ToolCallsMatched < 0 || r.ToolCallsMatched > min(expected, r.ToolCallsObserved) ||
+		!validPrematureCount(test, r.ToolCallsPremature, r.ToolCallsObserved-r.ToolCallsMatched) {
 		return false
 	}
 	if r.Status == "ERROR" {
 		// Legacy jobs could retain counters after an interrupted positive
 		// fixture trial. A zero expectation never had this behavior.
-		return expected > 0 && !mismatch
+		return expected > 0 && !staged && !mismatch
 	}
 	return mismatch == (r.ToolCallsObserved != expected || r.ToolCallsMatched != expected)
 }

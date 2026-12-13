@@ -20,6 +20,7 @@ import creator_events
 import creator_feedback
 import creator_restraint
 import creator_schema
+import creator_stages
 import creator_tools
 import creator_turns
 from phase4_recovery import HTTP, ROOT, call, check, listen, status, until
@@ -183,7 +184,8 @@ def compare_jobs(env, baseline_job, promoted_job):
     raw = subprocess.check_output([sys.executable, str(compare), env.agent_id, baseline_job, promoted_job],
                                   env=sdk_environment(env), timeout=60)
     check(env.token.encode() not in raw and ORACLE.encode() not in raw and b"review-queue-ticket" not in raw
-          and b"fulfillment-order-" not in raw and creator_tools.MARKER.encode() not in raw,
+          and b"fulfillment-order-" not in raw and b"shipment-ref-" not in raw
+          and creator_tools.MARKER.encode() not in raw,
           "aggregate comparison revealed private case or identity data")
     return raw
 
@@ -313,7 +315,7 @@ def category_regression(turn, campaign, runs, observed, winner, minimum):
 
 
 def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None, compare_categories=False,
-             restraint=False):
+             order_repair=None):
     agent = env.agent_id
     schema = agent == creator_schema.AGENT
     studio = env.bff + "/agents/" + agent
@@ -337,8 +339,8 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
         cases = orders.cases()
         if order_gap:
             creator_feedback.prepare_orders(order_gap, cases)
-        if restraint:
-            creator_restraint.prepare(suites, owner, cases)
+        if order_repair:
+            order_repair.prepare(suites, owner, cases)
     elif turns:
         cases = creator_turns.cases()
     elif events:
@@ -363,7 +365,7 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     check(status(public + "/agents/" + agent + "/eval-suites/1", headers=business) in (401, 403, 404),
           "runtime key reached creator controls")
     gap = events and getattr(model, "unrelated_failure", False)
-    if not gap and not order_gap and not restraint:
+    if not gap and not order_gap and not order_repair:
         baseline_job = check_job(env, ref, cases)
     if events or schema:
         model.trials.clear()
@@ -384,10 +386,11 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
                                      headers={"Authorization": "Bearer " + owner, "Content-Type": "application/json"})
         with HTTP.open(req, timeout=10) as res:
             check(json.load(res)["enabled"], "policy refused")
-    if restraint:
+    if order_repair:
         policy.update(signal_threshold=1, min_canary_runs=2)
         set_policy()
-        creator_restraint.verify(env, model, orders, business, evolution, ref, cases, run_job, compare_jobs)
+        creator_feedback.verify_order_repair(order_repair, env, model, orders, business, evolution, ref, cases,
+                                             run_job, compare_jobs)
         return
     if order_gap:
         reasons, missing = creator_feedback.ORDER_GAPS[order_gap]
@@ -651,8 +654,9 @@ if __name__ == "__main__":
     # the existing single-vote admission and promotion tests.
     with creator_tools.tool_stack() as (env, model, orders):
         scenario(env, model, orders, compare_categories=True)
-    with creator_tools.tool_stack(creator_restraint.RestraintModel) as (env, model, orders):
-        scenario(env, model, orders, restraint=True)
+    for repair in (creator_restraint, creator_stages):
+        with creator_tools.tool_stack(repair.OrderFixture) as (env, model, orders):
+            scenario(env, model, orders, order_repair=repair)
     # Each automatic campaign consumes its feedback and starts a 24-hour cooldown.
     for gap in creator_feedback.ORDER_GAPS:
         with creator_tools.tool_stack() as (env, model, orders):

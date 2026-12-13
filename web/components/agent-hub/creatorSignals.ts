@@ -206,7 +206,7 @@ export function explainOutcome(reason: string, decision?: EventDecision, expectN
     case "required_text_missing": return "The reply was missing the required phrase.";
     case "incomplete_trajectory": return "The run did not record enough steps to verify the result.";
     case "tool_calls_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected." :
-      "The tool calls did not match the expected turns, names or arguments.";
+      "The tool calls did not match the expected turns, names, arguments or stage order.";
     case "tool_and_answer_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected and the final answer failed its check." :
       "Both the tool calls and the final answer missed their checks.";
     case "tool_configuration_invalid": return expectNoCalls ? "Check that the runtime profile allows every published business tool before rerunning." :

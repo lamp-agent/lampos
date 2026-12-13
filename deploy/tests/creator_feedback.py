@@ -20,6 +20,18 @@ ORDER_GAPS = {
 }
 
 
+def conversation_split(cases):
+    """Mirror conversation-v1 for these distinct, ASCII-only order conversations."""
+    def rank(row):
+        turns = [" ".join(t.lower().split()) for t in (row["prompt"], *row["followups"])]
+        return hashlib.sha256(json.dumps(turns, separators=(",", ":")).encode()).digest()
+
+    ranked = sorted(cases, key=rank)
+    check(len({rank(c) for c in cases}) == len(cases), "duplicate order conversation")
+    n = max(1, (len(cases) + 2) // 4)
+    return ranked[n:], ranked[:n]
+
+
 def prepare_orders(gap, cases):
     if gap == "only_tools_wrong":
         # The ordinary v1 fixture guesses the right answer on every order.
@@ -30,12 +42,8 @@ def prepare_orders(gap, cases):
         row["followups"][0] += " " + creator_tools.VERIFY
         row["answer"] = "Order verified and confirmed."
     if gap == "only_holdout_misses_tool":
-        # The first of four independent conversations by conversation-v1
-        # hash is hidden. Changing a case ID or priority cannot change it.
-        def rank(row):
-            turns = [" ".join(t.lower().split()) for t in (row["prompt"], *row["followups"])]
-            return hashlib.sha256(json.dumps(turns, separators=(",", ":")).encode()).digest()
-        check(min(cases, key=rank)["id"] == "order-3", "tool miss moved out of the holdout")
+        _, hidden = conversation_split(cases)
+        check([row["id"] for row in hidden] == ["order-3"], "tool miss moved out of the holdout")
 
 
 def check_order_gap(env, model, orders, headers, evolution, ref, cases, job, reasons, missing):
@@ -141,3 +149,72 @@ def check_aggregate(campaign, requests, private, *, automatic=False, reason=None
               "individual feedback escaped the aggregate")
     output = json.dumps([campaign, requests])
     check(not any(value in output for value in private), "customer data entered a campaign or synthesis")
+
+
+def verify_order_repair(suite, env, model, orders, headers, evolution, ref, cases, run_job, compare_jobs):
+    before = run_job(env, ref, 1)
+    suite.check_job(before, ref, cases, 1)
+    orders.check_offline()
+    model.prompts.clear()
+    public = env.gateway + "/v1/agent-api"
+    private = {headers["X-Lamp-App-Key"], creator_tools.MARKER, suite.REPLY, "live-customer"}
+
+    def live(identifier, confirm=False):
+        actor = {**headers, "X-Lamp-User-ID": "reader-" + identifier}
+        question = (f"Remember fulfillment-order-live-{identifier}. " + creator_tools.VERIFY
+                    if confirm else suite.live_prompt(identifier))
+        body = {"external_session_key": "room-" + identifier, "external_message_id": str(uuid.uuid4()),
+                "upsert_session": True, "text": question}
+        ack = call(public + "/agents/" + env.agent_id + "/messages", data=body, headers=actor)
+        run = public + "/runs/" + ack["run_id"]
+        room = public + "/sessions/" + ack["session_id"]
+        private.update((actor["X-Lamp-User-ID"], ack["session_id"], ack["run_id"], body["external_message_id"]))
+        until(lambda: call(run, headers=actor)["status"] == "COMPLETED", "live order reply")
+        version = call(room, headers=actor)["agent_version"]
+        replies = [r["text"] for r in call(room + "/events", headers=actor)
+                   if r["role"] == "assistant" and r["modality"] == "TEXT"]
+        check(replies == [creator_tools.ANSWER if confirm else suite.REPLY],
+              "business response changed during lookup repair")
+        if confirm:
+            orders.check_delivery(env, ack, version, identifier, expect_lookup=True)
+        else:
+            suite.check_delivery(orders, env, ack, version, identifier)
+        return version, run, actor
+
+    def campaign(want):
+        def poll():
+            rows = call(evolution + "/campaigns", token=env.token)
+            check(len(rows) <= 1, "feedback replay opened multiple campaigns")
+            if rows:
+                state = rows[0]["rollout_status"]
+                check(state not in ("REJECTED", "FAILED", "ROLLED_BACK"),
+                      "wrong_tool feedback failed with " + rows[0].get("reason", state))
+                if state == want:
+                    return rows[0]
+        return until(poll, want, seconds=100)
+
+    revision, run, actor = live("customer")
+    check(revision == 1, "wrong baseline revision")
+    vote(run, actor, "wrong_tool")
+    proposal = campaign("PENDING_APPROVAL")
+    check(proposal["agent_suite"]["sha256"] == ref["sha256"], "suite changed during admission")
+    check_aggregate(proposal, model.architect, private, automatic=True, reason="wrong_tool")
+    suite.check_arena(model, cases, proposal)
+    orders.check_offline()
+    winner = proposal["winning_version"]
+    call(evolution + "/" + proposal["campaign_id"] + "/approve", data={}, token=env.token)
+    seen = Counter()
+    for i in range(48):
+        revision, _, _ = live(f"trial-{i}")
+        check(revision in (1, winner), "unexpected order trial revision")
+        seen[revision] += 1
+        if min(seen[1], seen[winner]) >= 2:
+            break
+    check(min(seen[1], seen[winner]) >= 2, "order comparison skipped one cohort")
+    campaign("PROMOTED")
+    check(live("after-repair")[0] == winner and live("after-confirm", confirm=True)[0] == winner,
+          "promoted revision did not preserve both customer behaviors")
+    after = run_job(env, ref, winner)
+    suite.check_job(after, ref, cases, winner)
+    orders.check_offline()
+    suite.check_comparison(json.loads(compare_jobs(env, before["job_id"], after["job_id"])))

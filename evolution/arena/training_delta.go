@@ -18,6 +18,7 @@ type TrainingDelta struct {
 	BaselineP95MS, CandidateP95MS   float64
 	Failures                        map[string][2]int         `json:"-"`
 	ToolCallFailures                map[string][2]int         `json:"-"`
+	ToolOrderFailures               map[string][2]int         `json:"-"`
 	EventDecisionFailures           map[string][2]int         `json:"-"`
 	FinalAnswerFailures             map[string][2]int         `json:"-"`
 	JSONSchemaFailures              map[string][2]int         `json:"-"`
@@ -162,6 +163,7 @@ func TrainingComparison(score evo.Scorecard) (TrainingDelta, bool) {
 		return counts
 	}
 	d.ToolCallFailures = paired(b.Fixtures, c.Fixtures)
+	d.ToolOrderFailures = paired(b.ToolOrder, c.ToolOrder)
 	d.EventDecisionFailures = paired(b.Events, c.Events)
 	d.FinalAnswerFailures = paired(b.Answers, c.Answers)
 	d.JSONSchemaFailures = paired(b.Schemas, c.Schemas)

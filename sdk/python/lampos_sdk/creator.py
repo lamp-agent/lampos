@@ -29,7 +29,12 @@ class AgentSnapshot(TypedDict):
     binding: dict[str, Any]
 
 
-class EvalToolCall(TypedDict):
+class _ToolCallOptions(TypedDict, total=False):
+    # Omit on every call in a turn, or use contiguous stages starting at 1.
+    stage: Literal[1, 2, 3, 4, 5, 6, 7, 8]
+
+
+class EvalToolCall(_ToolCallOptions):
     """A synthetic result bound to one exact call in a saved evaluation case."""
 
     turn: Literal[1, 2, 3, 4]
@@ -111,6 +116,8 @@ class _CaseDetails(TypedDict, total=False):
     tool_calls_expected: int
     tool_calls_observed: int
     tool_calls_matched: int
+    # Staged trials only. A measured zero is distinct from an absent observation.
+    tool_calls_premature: int
     checked_turns: list[int]
     failed_turns: list[int]
     input_tokens: int
@@ -297,25 +304,39 @@ def _check_tool_calls(case: EvalCase) -> None:
     calls = case["tool_calls"]
     if not isinstance(calls, list) or not 1 <= len(calls) <= 8:
         raise ValueError("A tool replay requires one to eight calls")
-    previous = 1
-    seen = set()
+    previous, previous_stage = 0, 0
+    seen = []
     for call in calls:
-        if not isinstance(call, dict) or set(call) != {"turn", "name", "arguments", "result"}:
+        if not isinstance(call, dict) or call.keys() - {"stage"} != {"turn", "name", "arguments", "result"}:
             raise ValueError("Expected a turn, tool name, arguments and result")
         turn, name = call["turn"], call["name"]
-        if (type(turn) is not int or not previous <= turn <= min(4, 1 + len(case.get("followups", [])))
+        if (type(turn) is not int or not max(1, previous) <= turn <= min(4, 1 + len(case.get("followups", [])))
                 or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", name)):
             raise ValueError("Invalid tool name or unordered replay turn")
-        previous = turn
-        for value, limit in ((call["arguments"], 4096), (call["result"], 8192)):
-            if not _json_object(value, limit):
-                raise ValueError("Replay arguments and result must be bounded JSON object strings")
-        # Preserve the exact strings. The server validates strict JSON, depth,
-        # duplicate keys and number equivalence without floating-point conversion.
-        key = turn, name, call["arguments"]
+        stage = call.get("stage", 0)
+        if "stage" in call and (type(stage) is not int or not 1 <= stage <= 8):
+            raise ValueError("Tool stages must be integers from 1 to 8")
+        if turn != previous:
+            previous_stage = 0
+        elif bool(stage) != bool(previous_stage):
+            raise ValueError("Stage every tool call in a turn or omit stage throughout that turn")
+        if not previous_stage <= stage <= previous_stage + 1:
+            raise ValueError("Tool stages must start at 1 and stay equal or advance by 1")
+        previous, previous_stage = turn, stage
+        raw = call["arguments"]
+        if not isinstance(raw, str) or len(raw.encode()) > 4096 or not _json_object(call["result"], 8192):
+            raise ValueError("Replay arguments and result must be bounded JSON object strings")
+        try:
+            arguments = check_json_answer(raw, compare_numbers=True)
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid replay arguments") from None
+        if not isinstance(arguments, dict):
+            raise ValueError("Replay arguments must encode a JSON object")
+        # Compare at most eight parsed objects. Always submit the original text.
+        key = turn, stage, name, arguments
         if key in seen:
             raise ValueError("Duplicate replay call")
-        seen.add(key)
+        seen.append(key)
 
 
 class CreatorAPI:

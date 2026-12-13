@@ -159,6 +159,54 @@ func TestIterationSeparatesToolAndEventFailuresFromAnswerFailures(t *testing.T) 
 	}
 }
 
+func TestIterationToolOrderFeedbackFromStoredTrials(t *testing.T) {
+	// The second visible task never jumped ahead but still missed a tool.
+	// The third has no measurement. An unseen case has one on both arms.
+	const base = `{"dataset_sha256":"private-set","trials":12,"k":3,"tokens":80,"p95_elapsed_ms":5,"pass_hat_k":0,
+		"nonpassing_trials":[{"case_id":"private-jump","trial":1,"status":"FAILED"},
+			{"case_id":"private-zero","trial":1,"status":"FAILED"},
+			{"case_id":"private-legacy","trial":1,"status":"FAILED"},
+			{"case_id":"private-unseen","trial":1,"status":"FAILED"}],
+		"fixture_calls":{"private-jump":"FPP","private-zero":"FPP","private-legacy":"FPP","private-unseen":"FPP"},
+		"fixture_order":{"private-jump":"FPP","private-zero":"PPP","private-unseen":"FPP"}}`
+	after := strings.Replace(base, `"fixture_order":{"private-jump":"FPP"`, `"fixture_order":{"private-jump":"PPP"`, 1)
+	score := wire.Scorecard{Verdict: wire.Rejected, Reason: "private-veto", Evidence: json.RawMessage(
+		`{"targeted":{"baseline":` + base + `,"candidate":` + after + `},"holdout":{"fixture_order":{"private-jump":"FFF"}}}`)}
+	out := iterationFeedback([]wire.Candidate{{Ordinal: 1, Version: 2, Score: &score}},
+		[]string{"private-jump", "private-zero", "private-legacy"})
+	if len(out) != 1 || out[0].Measurement == nil || len(out[0].Measurement.Samples) != 3 {
+		t.Fatal("missing or out-of-window observations")
+	}
+	rows := out[0].Measurement.Samples
+	if rows[0].ToolOrderFailures == nil || *rows[0].ToolOrderFailures != [2]int{1, 0} ||
+		rows[1].ToolOrderFailures == nil || *rows[1].ToolOrderFailures != [2]int{} || rows[2].ToolOrderFailures != nil {
+		t.Fatal("early requests, measured zero and missing checks were confused")
+	}
+	for _, row := range rows {
+		if row.ToolCallFailures == nil || *row.ToolCallFailures != [2]int{1, 1} {
+			t.Fatal("order improvement hid other tool failures")
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil || strings.Count(string(raw), "tool_order_failures") != 2 ||
+		strings.Contains(string(raw), "private-") || strings.Contains(string(raw), "fixture_order") {
+		t.Fatal("stored trial details escaped the training boundary")
+	}
+}
+
+func TestMeasurementRefusesUnpairedToolOrderFailures(t *testing.T) {
+	d := arena.TrainingDelta{K: 3, Cases: 1, Failures: map[string][2]int{"focus": {2, 1}},
+		ToolOrderFailures: map[string][2]int{"focus": {2, 1}}}
+	ids := []string{"focus"}
+	if measurement(d, ids) != nil {
+		t.Fatal("missing tool measurement interpreted as an order check")
+	}
+	d.ToolCallFailures = map[string][2]int{"focus": {1, 1}}
+	if measurement(d, ids) != nil {
+		t.Fatal("premature trials exceeded tool failures")
+	}
+}
+
 func TestIterateFromFailedTrialsAfterTakeover(t *testing.T) {
 	t.Run("personal", func(t *testing.T) { iterateFromFailedTrials(t, false, false) })
 	t.Run("creator JSON schema", func(t *testing.T) { iterateFromFailedTrials(t, true, false) })

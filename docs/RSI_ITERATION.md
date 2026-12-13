@@ -172,6 +172,17 @@ in the iteration measurement. Each pair counts failed baseline and
 candidate attempts. Different checks may fail on the same attempt.
 An absent pair means the check was not measured. No case label, response
 body, tool argument or holdout result is included in these counts.
+
+From generation two, `samples[].tool_order_failures` counts **trials**
+with at least one premature proposal on a sampled, failed staged training
+case. The [creator report](CREATOR_EVAL.md#检查同一轮的工具调用顺序) counts
+individual proposals in `tool_calls_premature`. Two early proposals in
+one trial count once in the architect's pair. For example, `[2,0]`
+means two baseline trials and zero candidate trials had an early call.
+These trials are a subset of `tool_call_failures`. Missing or extra calls
+can still fail the case. The pair omits stage numbers and call details
+and is absent for unordered or unmeasured cases.
+
 An unresolved category or a regression still supplies diagnostic counts.
 It excludes that candidate from the training Pareto front. On takeover the
 worker rechecks the decision against the saved per-trial results.
@@ -312,31 +323,52 @@ whether the Agent waits for the order number before looking up a status.
 ```
 
 Each case can declare up to eight single-use calls. Turn 1 is the initial
-prompt. Use JSON object strings for arguments and results. Calls on the
-same turn can arrive in either order. The isolated driver offers the
-available remote tool schemas and releases a result only after a matching
-proposal. The model under test sees that result. Keep secrets out of it.
+prompt. Use JSON object strings for arguments and results. The isolated
+driver offers the available remote tool schemas and releases a result
+only after a matching proposal. The model under test sees that result.
+Keep secrets out of it.
 The trial never contacts the business service. It measures the Agent's
 choice of tool, turn and arguments as well as its final answer. Test
 production connectivity and service behavior separately.
 
+To check [read, write and read again in one turn](CREATOR_EVAL.md#检查同一轮的工具调用顺序),
+give the three calls `stage` values 1, 2 and 3. Choose independently
+for each user turn. Omit `stage` throughout that turn for unordered
+matching, or set it on every call. [Stage numbers](../api/evolution/agent_tool_fixture.go)
+are integers from 1 to 8, listed from 1 without gaps or decreases.
+The [decoder](../api/evolution/agent_suite_decode.go) rejects explicit
+zero, null, duplicate keys and aliases such as `Stage`.
+
+Calls in one stage may run in parallel or span model steps. The next
+stage requires a **new model step** after all earlier calls succeed.
+For example, with stages `1,1,2` the model can propose both reads together.
+A write in that same reply gets `no_matching_fixture` even if both reads
+finish first. Each tool name and normalized argument pair must be unique
+within a stage or unordered turn. Later stages may repeat the same read.
+These constraints apply only to offline trials. They do not schedule
+production calls.
+
 To [test restraint](CREATOR_EVAL.md#测试何时不应调用工具), set
 `"expect_no_tool_calls": true` on a conversation and omit `tool_calls`.
 Explicit `false` and `null` are invalid. Keep the usual answer grader
-and optional `turn_checks`. The entire published `remote_tools` catalog
-of the pinned revision must be available on every worker. An empty
+and optional `turn_checks`. For both zero-call and staged cases, the
+entire published `remote_tools` catalog of the pinned revision must be
+available on every worker. An empty
 catalog or a deployment profile that filters out even one tool causes
 an error without exposing restricted tools to the model. This keeps a
-replacement worker from passing by removing choices. Positive fixtures
-still require only the specified tools. Any proposal on a zero-call trial
+replacement worker from passing by removing choices. Unordered positive
+fixtures still require only the specified tools. Any proposal on a zero-call trial
 fails the tool check, even if the call is denied or the final answer passes. The trial
 uses the same isolated driver and never dispatches to the live service.
 
 The Arena records one `P` or `F` per trial under the opaque case ID in
-`fixture_calls`. A missing, extra or mismatched call on any candidate trial
-blocks rollout, including an optional or held-out case. Missing execution
-evidence makes a trial unusable. A measured baseline miss contributes only
-the mismatch count to the failure description. Candidates with missed
+`fixture_calls`. Missing, extra, premature or out-of-order calls fail
+the check. A baseline mismatch on a creator training case can reproduce
+`wrong_tool` or `incomplete_task` under the [same full-case repair rule](#reproduce-a-reviewed-error).
+Any candidate tool mismatch blocks rollout, even on an optional or
+held-out case. Missing execution evidence makes a trial unusable.
+A measured baseline miss contributes diagnostic counts to the failure
+description. Candidates with missed
 training calls stay in the iteration diagnostics and leave the training
 Pareto front. Held-out calls have no effect on that ranking. The architect sees the
 training question and any explicit correction. Keep private values out of
@@ -345,15 +377,20 @@ results or answer keys into synthesis or public campaign receipts.
 
 Removing a required tool in a later Agent revision stops an affected
 campaign with `tool_configuration_invalid`. Publish a matching suite for
-the new catalog. Changes to fixture data leave the conversation partition
-stable and invalidate previous measurements. Upgrade all suite and report
-consumers, including Runtime, offline workers, Gateway, BFF and report
-clients, before publishing cases with `expect_no_tool_calls`. Older
-Gateway versions omit a measured `tool_calls_expected` of zero when
+the new catalog. Omitting `stage` preserves the original unordered
+semantics and suite digest. Adding stages [changes the digest](../api/evolution/agent_tool_stage_test.go)
+without moving the conversation across partitions. Publish a new suite
+version and measure it again.
+
+Upgrade all suite and report consumers, including Runtime, offline workers,
+Gateway, BFF and report clients, before publishing cases with `stage`
+or `expect_no_tool_calls`. Older Gateway versions omit a measured
+`tool_calls_expected` of zero when
 forwarding reports. The [BFF](../app/creator_contract_test.go) passes
-that response through unchanged. An older Runtime that claims such a job
-computes a different [suite digest](../api/evolution/agent_suite.go)
-and [fails the job](../gateway/eval_suite_job_worker.go) with `suite_invalid`.
+that response through unchanged. An older Runtime may reject `stage`
+when decoding a fixture or compute a different [suite digest](../api/evolution/agent_suite.go)
+when it drops `expect_no_tool_calls`. Either error
+[fails the job](../gateway/eval_suite_job_worker.go) with `suite_invalid`.
 Before a downgrade, stop new submissions for these suites and let
 upgraded workers drain queued and running jobs. Keep older Runtime
 replicas out of the worker pool until the drain completes.

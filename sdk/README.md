@@ -232,10 +232,31 @@ All turns count toward usage and billing. A case's optional `cost_micros` estima
 
 Attach a `tool_calls` list of 1–8 `EvalToolCall` objects to test required calls. Use the [order replay example](../examples/business-sdk#test-tool-selection-without-contacting-the-order-service) to run two cases against an existing test Agent.
 
-- `turn` starts at 1 for the original prompt and runs through the actual follow-ups, at most 4. List fixtures in nondecreasing turn order. Within a turn the model can propose calls in any order. Each result is available once, only after a matching proposal.
+- `turn` starts at 1 for the original prompt and runs through the actual follow-ups, at most 4. List fixtures in nondecreasing turn order. By default the model can propose calls within a turn in any order. Each result is available once, only after a matching proposal.
 - Each `name` must appear in the current published Agent's `remote_tools` when publishing a new suite. An undeclared name returns HTTP 400. The trial rechecks the pinned Agent version, argument schema and deployment limits. Explicit `profiles.primary.tool_names` and `profiles.worker.tool_names` allowlists must include the tool. Offline trials have no live business transport.
-- `arguments` and `result` are **strings** encoding strict JSON objects, limited to 4,096 and 8,192 UTF-8 bytes respectively. The server limits nesting to 32 containers including the root. It rejects duplicate keys, invalid Unicode and duplicate calls with the same turn, name and equivalent arguments. Object key order and insignificant whitespace are ignored. Array order matters. Decimal comparison is exact. `1` and `1.0` match. Preserve large integers as original JSON text when working in JavaScript.
-- The SDK checks basic shape and size without rewriting the strings. The Gateway applies the complete rules. The exact published strings contribute to the suite digest, so preserve the original request for retries. The normalized cases together are limited to 900 KiB.
+- `arguments` and `result` are **strings** encoding strict JSON objects, limited to 4,096 and 8,192 UTF-8 bytes respectively. The server limits nesting to 32 containers including the root. It rejects duplicate keys and invalid Unicode. Object key order and insignificant whitespace are ignored. Array order matters. Decimal comparison is exact. `1` and `1.0` match. Preserve large integers as original JSON text when working in JavaScript.
+- The SDK checks call order and duplicate arguments without rewriting the strings. The Gateway applies the complete rules. The exact published strings contribute to the suite digest, so preserve the original request for retries. The normalized cases together are limited to 900 KiB.
+
+### Require a later model step
+
+Use `stage` to require a fresh decision after earlier results arrive. Here the model may read A and B concurrently, then must read A again in a later model step.
+
+```json
+{"id": "recheck", "prompt": "Read orders A and B, then check A again. Give its latest state.",
+ "tool_calls": [
+   {"turn": 1, "stage": 1, "name": "order_lookup", "arguments": "{\"id\":\"A\"}", "result": "{\"state\":\"PACKED\"}"},
+   {"turn": 1, "stage": 1, "name": "order_lookup", "arguments": "{\"id\":\"B\"}", "result": "{\"state\":\"SHIPPED\"}"},
+   {"turn": 1, "stage": 2, "name": "order_lookup", "arguments": "{\"id\":\"A\"}", "result": "{\"state\":\"DELIVERED\"}"}
+ ], "answer": "DELIVERED"}
+```
+
+Choose ordering independently for each user turn. Either omit `stage` on every call in that turn or set it on every call using integers from 1 to 8. Start at 1, then repeat the current stage or advance by one. A later stage requires all earlier calls to have succeeded in previous model steps. A proposal in the same batch arrives too early and cannot consume the later result.
+
+Use each tool name and equivalent argument combination only once per stage, or once per unordered turn. Changing the fixture result alone still counts as a duplicate. A new stage or user turn permits the same lookup again.
+
+Read `tool_calls_premature` on the job detail to diagnose early calls. It counts proposals that matched the tool and arguments of a later stage in the same turn before that stage opened. With two calls proposed, one matched and one premature, the early call did not receive the later fixture result. Other unmatched proposals and missing calls can still fail the case with zero premature calls. The count cannot exceed `tool_calls_observed` minus `tool_calls_matched`.
+
+Measured staged cases explicitly return zero when there were no early proposals. Unordered cases, cases without a measurement and older servers omit the field.
 
 ### Test when the Agent should skip tools
 

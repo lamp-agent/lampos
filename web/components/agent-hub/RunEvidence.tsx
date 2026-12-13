@@ -29,7 +29,7 @@ function Receipt({ row }: { row: Result }) {
 function ExpectedCalls({ rows }: { rows: ToolCall[] }) {
   return <ol className="studio-expected" aria-label="Expected tool calls">
     {rows.map((call,i) => <li key={i}>
-      <strong>Turn {call.turn} · <code>{call.name}</code></strong>
+      <strong>Turn {call.turn}{call.stage !== undefined && " · Stage " + call.stage} · <code>{call.name}</code></strong>
       <div className="studio-grid">
         <div><small>Expected arguments</small><pre>{call.arguments}</pre></div>
         <div><small>Simulated result</small><pre>{call.result}</pre></div>
@@ -60,7 +60,7 @@ function ReplyEvidence({ check, row, version, previous, reference }: {
 }
 
 function CaseOutput({ label, row, expectedCalls, event, schema }: { label: string; row: Result; expectedCalls?: number; event: boolean; schema: boolean }) {
-  const calls = toolReceipt(row);
+  const calls = row.status === "ERROR" ? null : toolReceipt(row);
   const continuation = expectedCalls !== undefined && continuationLabel(row);
   const grade = schema && schemaGrade(row);
   return <div>
@@ -77,6 +77,7 @@ function CaseOutput({ label, row, expectedCalls, event, schema }: { label: strin
         <span>{calls.matched} of {calls.expected} matched · {calls.observed} observed</span>
         <progress aria-label="Matched calls" max={calls.expected} value={calls.matched}/>
         {calls.observed > calls.matched && <small>{calls.observed - calls.matched} unexpected</small>}
+        {calls.premature !== undefined && <span>Premature proposals · {calls.premature}</span>}
       </>}
     </div> : expectedCalls !== undefined && <small>Tool counts unavailable</small>}
     {continuation && <small className="studio-receipt">{continuation}</small>}
@@ -278,6 +279,10 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
             {expectedCalls !== undefined && <>
               {test?.expect_no_tool_calls ? <strong>Expected no tool calls on any turn · <span lang="zh-CN">全程不调用工具</span></strong>
                 : test?.tool_calls && <ExpectedCalls rows={test.tool_calls}/>}
+              {test?.tool_calls?.some(call => call.stage !== undefined) && <small>
+                Premature proposals are unexpected calls that exactly matched a later stage before it opened.
+                {" "}<span lang="zh-CN">提前提案指精确匹配尚未开放的后续阶段的调用，已计入意外调用。</span>
+              </small>}
               {(row.replayed_batches != null || previous?.replayed_batches != null) && <small>
                 Replay counts include each prior tool batch reconstructed for a successful request. A batch can count again on later requests.
               </small>}

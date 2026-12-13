@@ -38,6 +38,13 @@ func readFixtureSummary(raw json.RawMessage) (eval.ToolFixtureObservation, error
 		s.Offered = *n
 		delete(counts, "offered")
 	}
+	if n, ok := counts["premature"]; ok {
+		if n == nil || *n < 0 {
+			return s, api.ErrInvalid
+		}
+		s.Premature = n
+		delete(counts, "premature")
+	}
 	s.Expected, s.Observed, s.Matched = *counts["expected"], *counts["observed"], *counts["matched"]
 	if len(counts) != 3 || min(s.Expected, s.Observed, s.Matched) < 0 {
 		return s, api.ErrInvalid
@@ -47,7 +54,7 @@ func readFixtureSummary(raw json.RawMessage) (eval.ToolFixtureObservation, error
 
 // Check exact names for the fields governing this measurement. Native
 // requests and model observations carry additional independent metadata.
-func restraintFields(raw json.RawMessage, names ...string) map[string]json.RawMessage {
+func fixtureFields(raw json.RawMessage, names ...string) map[string]json.RawMessage {
 	var fields map[string]json.RawMessage
 	if !wire.ValidAnswerJSON(string(raw)) || json.Unmarshal(raw, &fields) != nil {
 		return nil
@@ -66,7 +73,7 @@ func restraintFields(raw json.RawMessage, names ...string) map[string]json.RawMe
 // proposals. Typed ModelStepObservation records omit the flag and encode an
 // empty nil slice as null. Neither kind of record may omit the proposal field.
 func (f *traceFacts) recordRestraintStep(raw json.RawMessage) bool {
-	fields := restraintFields(raw, "step", "tool_calls", "completed", "role")
+	fields := fixtureFields(raw, "step", "tool_calls", "completed", "role")
 	if fields["step"] == nil || fields["tool_calls"] == nil {
 		return false
 	}
@@ -87,7 +94,7 @@ func (f *traceFacts) recordRestraintStep(raw json.RawMessage) bool {
 // Count even rejected proposals. A matching deferral can explain why a
 // proposal did not execute, but an unbound receipt cannot prove restraint.
 func (f traceFacts) completeRestraint(input json.RawMessage) bool {
-	in := restraintFields(input, "offer_tools", "tool_fixtures", "event_payload", "followups")
+	in := fixtureFields(input, "offer_tools", "tool_fixtures", "event_payload", "followups")
 	if string(in["offer_tools"]) != "true" || in["tool_fixtures"] != nil || in["event_payload"] != nil || len(f.effects) != 0 {
 		return false
 	}

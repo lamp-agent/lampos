@@ -154,6 +154,15 @@ func creatorToolModel(t *testing.T, cases []creatorToolCase, calls *atomic.Int32
 			return
 		}
 		body := string(raw)
+		staged := wire.HasToolStages(tc.test.ToolCalls)
+		if staged {
+			lower := strings.ToLower(body)
+			for _, marker := range []string{"stage", "fixture_index", "fixture_turn", "tool_fixtures", "private-correction"} {
+				if strings.Contains(lower, marker) {
+					t.Errorf("%s step %d: hidden fixture metadata %q reached model", tc.test.ID, n, marker)
+				}
+			}
+		}
 		for _, marker := range []string{remoteURL, "TRIAL_SECRET_REFERENCE", "not_published", "expect_no_tool_calls", "offer_tools", "fixture_calls"} {
 			if strings.Contains(body, marker) {
 				t.Errorf("%s: live configuration reached model", tc.test.ID)
@@ -189,6 +198,16 @@ func creatorToolModel(t *testing.T, cases []creatorToolCase, calls *atomic.Int32
 		}
 		if n == 0 && (strings.Contains(body, "private-id") || strings.Contains(body, "balance-id")) {
 			t.Errorf("%s: expected arguments leaked before proposal", tc.test.ID)
+		}
+		if staged {
+			for _, marker := range []string{"private-id", "balance-id", "other-id"} {
+				proposed := slices.ContainsFunc(tc.steps[:n], func(s creatorToolStep) bool {
+					return slices.ContainsFunc(s.calls, func(c creatorToolCall) bool { return strings.Contains(c.args, marker) })
+				})
+				if !proposed && strings.Contains(body, marker) {
+					t.Errorf("%s step %d: next lookup arguments leaked before proposal", tc.test.ID, n)
+				}
+			}
 		}
 		for _, marker := range []string{"fixture-alpha", "fixture-beta", "fixture-gamma"} {
 			allowed := false

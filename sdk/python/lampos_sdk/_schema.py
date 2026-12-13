@@ -23,9 +23,22 @@ def _reject_non_json_number(_: str) -> None:
     raise ValueError("Non-JSON numeric constant")
 
 
-def check_json_answer(raw: str) -> None:
+def _decimal_key(token: str) -> tuple[str, int]:
+    """Tuples distinguish numbers from JSON strings, booleans and arrays."""
+    coefficient, _, exponent = token.lower().partition("e")
+    whole, _, fraction = coefficient.lstrip("-").partition(".")
+    digits = (whole + fraction).lstrip("0")
+    if not digits:
+        return "0", 0
+    significant = digits.rstrip("0")
+    scale = int(exponent or "0") + len(digits) - len(significant) - len(fraction)
+    return ("-" if token.startswith("-") else "") + significant, scale
+
+
+def check_json_answer(raw: str, *, compare_numbers: bool = False) -> Any:
     """Never round a decimal or expand its exponent during local validation."""
-    value = json.loads(raw, object_pairs_hook=_object, parse_int=str, parse_float=str,
+    number = _decimal_key if compare_numbers else str
+    value = json.loads(raw, object_pairs_hook=_object, parse_int=number, parse_float=number,
                        parse_constant=_reject_non_json_number)
 
     def visit(item: Any, depth: int) -> None:
@@ -42,6 +55,7 @@ def check_json_answer(raw: str) -> None:
                 visit(child, depth + 1)
 
     visit(value, 0)
+    return value
 
 
 def _not_integer(_: str) -> None:

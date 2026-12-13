@@ -23,8 +23,9 @@ type trialPlan struct {
 	// (exact or trajectory). Held-out and personal data never enter it.
 	answers map[string]string
 	// Recheck complete candidate measurements on every reuse path for
-	// v3 briefing repair and explicit tool restraint (including manual runs).
+	// v3 briefing repair, tool restraint and staged calls, including manual runs.
 	recheckTraining bool
+	stagedTools     bool
 }
 
 func prepareTrials(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (trialPlan, error) {
@@ -67,6 +68,7 @@ func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
 		return plan, nil
 	}
 	plan.recheckTraining = requiresTrainingRecheck(q)
+	plan.stagedTools = checksToolStages(q.AgentSuite.Cases)
 	if q.AgentSuite.HasToolFixtures() && !q.ToolReplayPolicy.Valid() {
 		return plan, api.ErrInvalid
 	}
@@ -162,7 +164,7 @@ func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
 }
 
 func requiresTrainingRecheck(q evo.ArenaRequest) bool {
-	return q.FeedbackGate&evo.RequireBriefingRepair != 0 || q.AgentSuite != nil && checksToolRestraint(q.AgentSuite.Cases)
+	return q.FeedbackGate&evo.RequireBriefingRepair != 0 || q.AgentSuite != nil && requiresFullToolCatalog(q.AgentSuite.Cases)
 }
 
 // DiagnosticOnly keeps a single conversation usable for baseline checks.
@@ -277,6 +279,9 @@ func (e *Engine) TrainingFailures(ctx context.Context, q evo.ArenaRequest) ([]js
 		}
 		if results := base.targeted.Fixtures[item.ID]; results != "" {
 			summary += fmt.Sprintf(" Required tool calls mismatched in %d/%d trials.", strings.Count(results, "F"), trials)
+		}
+		if results := base.targeted.ToolOrder[item.ID]; results != "" {
+			summary += fmt.Sprintf(" A later tool stage was requested too early in %d/%d trials.", strings.Count(results, "F"), trials)
 		}
 		if results := base.targeted.Answers[item.ID]; results != "" {
 			summary += fmt.Sprintf(" Final answer mismatched in %d/%d trials.", strings.Count(results, "F"), trials)

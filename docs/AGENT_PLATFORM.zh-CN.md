@@ -184,7 +184,7 @@ Content-Type: application/json
 | [原因代码](../api/feedback.go) | 用户表示 | 新版自动建案后，基线须在创建者的训练对话中复现 |
 | --- | --- | --- |
 | `incorrect_answer` | 回答有误 | 末轮回答检查失败 |
-| `wrong_tool` | 工具使用有误 | 预期调用不匹配，或在[不应调用工具的题](CREATOR_EVAL.md#测试何时不应调用工具)上提出了调用 |
+| `wrong_tool` | 工具使用有误 | 预期调用或[调用顺序](CREATOR_EVAL.md#检查同一轮的工具调用顺序)不匹配，或在[不应调用工具的题](CREATOR_EVAL.md#测试何时不应调用工具)上提出了调用 |
 | `missed_context` | 遗漏了相关上下文 | 多轮对话的末答有误，或第 2 轮及以后的中间检查失败。这只是上下文使用情况的代理指标 |
 | `incomplete_task` | 任务未完成 | 工具调用、末轮 JSON Schema 或任一中间检查失败 |
 | `slow_response` | 响应太慢 | 只作诊断提示，离线耗时不能证明客户当时的等待原因 |

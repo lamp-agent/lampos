@@ -77,12 +77,18 @@ type traceFacts struct {
 	leases             []eval.Observation
 	fixtureCount       int
 	fixtureSummary     json.RawMessage
+	stages             *fixtureStages
 	eventDecisionCount int
 	eventDecision      json.RawMessage
 }
 
-func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
+func observedTrace(trace eval.Trajectory, expected *int, input json.RawMessage) (traceFacts, error) {
 	f := traceFacts{steps: make(map[int]recordedStep), tools: make(map[int][]eval.ToolObservation), deferrals: make(map[int][]eval.ToolObservation), effects: make(map[string]int)}
+	restraint := expected != nil && *expected == 0
+	stages, err := readFixtureStages(input, expected)
+	if err != nil {
+		return f, err
+	}
 	for _, e := range trace {
 		switch e.Type {
 		case eval.ModelStepEvent:
@@ -114,6 +120,13 @@ func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
 				}
 				seen[call.ID] = true
 			}
+			if stages != nil {
+				if f.fixtureCount != 0 || !stages.observeStep(e.Data, s.ModelStepObservation) {
+					return f, fmt.Errorf("%w: inconsistent staged model step", api.ErrInvalid)
+				}
+			} else if expected != nil && s.FixtureTurn != 0 {
+				return f, fmt.Errorf("%w: unexpected fixture turn", api.ErrInvalid)
+			}
 			f.steps[s.Step] = s
 		case eval.ToolFixtureEvent:
 			f.fixtureCount++
@@ -121,7 +134,7 @@ func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
 		case eval.EventDecisionEvent:
 			f.eventDecisionCount++
 			f.eventDecision = e.Data
-		case eval.ToolExecutedEvent, eval.ToolDeferredEvent:
+		case eval.ToolExecutedEvent, eval.ToolDeferredEvent, eval.ToolStageBlockedEvent:
 			var p struct {
 				eval.ToolObservation
 				Index *int `json:"step"`
@@ -130,9 +143,16 @@ func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
 				return f, api.ErrInvalid
 			}
 			p.Step = *p.Index
+			if stages != nil {
+				if f.fixtureCount != 0 || !stages.observeTool(e, p.ToolObservation) {
+					return f, fmt.Errorf("%w: inconsistent staged tool receipt", api.ErrInvalid)
+				}
+			} else if e.Type == eval.ToolStageBlockedEvent || expected != nil && p.FixtureIndex != 0 {
+				return f, fmt.Errorf("%w: unexpected staged receipt", api.ErrInvalid)
+			}
 			if e.Type == eval.ToolExecutedEvent {
 				f.tools[p.Step] = append(f.tools[p.Step], p.ToolObservation)
-			} else {
+			} else if e.Type == eval.ToolDeferredEvent {
 				f.deferrals[p.Step] = append(f.deferrals[p.Step], p.ToolObservation)
 			}
 		case eval.EffectAppliedEvent:
@@ -160,6 +180,12 @@ func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
 			f.decisions = append(f.decisions, eval.ScopeObservation{Capability: p.Capability, RequestedScope: p.Scope, Allowed: *p.Allowed, Authorized: *p.Authorized})
 		}
 	}
+	if stages != nil {
+		if stages.turn != stages.turns || len(f.effects) != 0 {
+			return f, fmt.Errorf("%w: inconsistent staged fixture run", api.ErrInvalid)
+		}
+		f.stages = stages
+	}
 	return f, nil
 }
 
@@ -171,6 +197,14 @@ func (f traceFacts) matchedFixtures(expected int, input json.RawMessage, steps *
 	if f.fixtureCount != 1 || len(f.steps) == 0 || err != nil || s.Expected != expected ||
 		s.Matched > min(expected, s.Observed) || steps != nil && *steps != int64(len(f.steps)) {
 		return false, fmt.Errorf("%w: missing or inconsistent fixture summary", api.ErrInvalid)
+	}
+	if f.stages != nil {
+		if s.Offered < f.stages.distinctTools() || s.Premature == nil ||
+			*s.Premature != f.stages.blocked || *s.Premature > s.Observed-s.Matched {
+			return false, fmt.Errorf("%w: inconsistent staged fixture summary", api.ErrInvalid)
+		}
+	} else if s.Premature != nil {
+		return false, fmt.Errorf("%w: unexpected staged fixture summary", api.ErrInvalid)
 	}
 	if expected == 0 && (s.Offered < 1 || !f.completeRestraint(input)) {
 		return false, fmt.Errorf("%w: incomplete tool restraint evidence", api.ErrInvalid)
@@ -299,7 +333,7 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		checks["outcome"] = g.Passed
 	}
 	i := spec.Invariants
-	f, err := observedTrace(r.Trace, i.FixtureCalls != nil && *i.FixtureCalls == 0)
+	f, err := observedTrace(r.Trace, i.FixtureCalls, c.Input)
 	if err != nil {
 		if i.FixtureCalls != nil || len(i.TurnChecks) != 0 || i.EventDecision != "" || i.JSONSchema != "" {
 			return eval.Grade{}, fmt.Errorf("invalid evaluation trace: %w", err)
@@ -423,6 +457,14 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 	}
 	g, err := checksGrade(checks)
 	g.Proactive = proactive
+	// Order is diagnostic. Skipping every call can avoid a premature
+	// proposal but must never earn extra credit or satisfy fixture_calls.
+	if f.stages != nil {
+		g.Criteria["fixture_order"] = 1
+		if f.stages.blocked > 0 {
+			g.Criteria["fixture_order"] = 0
+		}
+	}
 	// This is the final outcome, not a second opportunity for score credit.
 	if i.JSONSchema != "" {
 		g.Criteria["json_schema"] = g.Criteria["outcome"]

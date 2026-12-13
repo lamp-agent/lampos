@@ -84,6 +84,32 @@ test("equal objects and decimals are duplicates independent of result, array ord
   assert.equal(toolCallIssue([call,{...call,name:tools[1].name},{...call,turn:2}],2,tools),"");
 });
 
+test("each turn is unordered or uses consecutive stages that start at one", () => {
+  const first={...call,stage:1}, other={...first,name:tools[1].name};
+  const second={...call,stage:2,arguments:'{"id":1.00}',result:'{"pending":false}'};
+  assert.equal(toolCallIssue([first,other,second],1),"");
+  assert.equal(toolCallIssue([first,second,{...call,turn:2},{...first,turn:3}],3),"");
+  assert.equal(toolCallIssue(Array.from({length:8},(_,i)=>({...call,stage:i+1})),1),"");
+  assert.match(toolCallIssue([first,{...second,stage:1}],1),/repeat.*stage/);
+  for (const stage of [null,false,"1",0,-1,1.5,9]) assert.ok(toolCallIssue([{...call,stage}],1));
+  for (const rows of [[call,other],[other,call],[second],[first,{...second,stage:3}],
+    [first,second,other],[first,{...second,turn:2}]]) {
+    assert.match(toolCallIssue(rows,2),/stage/);
+    assert.match(toolCallIssue(rows,2,tools),/stage/);
+  }
+});
+
+test("interleaved draft turns preserve their stages through moves and publication", () => {
+  const rows=[{...call,turn:2,stage:1},call,{...call,turn:2,stage:2}];
+  assert.equal(toolCallIssue(rows,3,tools),"");
+  assert.match(toolCallIssue(rows,3),/Order the calls/);
+  const moved=changeFollowup({followups:["Next","Last"],tool_calls:rows},0,1).next.tool_calls;
+  const published=orderedToolCalls(moved);
+  assert.deepEqual(published,[call,{...rows[0],turn:3},{...rows[2],turn:3}]);
+  assert.equal(toolCallIssue(published,3),"");
+  assert.match(toolCallIssue([...rows.slice(0,2),{...rows[2],stage:3}],3,tools),/Tool call 3 .*turn 2/);
+});
+
 test("calls stay attached to a follow-up when it moves and the original strings survive publication", () => {
   const rows = Object.freeze([{...call,turn:3},call,{...call,turn:3,name:tools[1].name}]);
   assert.ok(toolCallIssue(rows,3));
@@ -123,7 +149,7 @@ test("an omitted zero count differs from a missing receipt and extra calls affec
   assert.equal(toolCountsChanged(exact,zero),true);
   assert.equal(toolCountsChanged(exact,{...exact,tool_calls_observed:3}),true);
   assert.equal(toolCountsChanged(zero,{...zero,tool_calls_matched:0}),false);
-  assert.match(explainOutcome("tool_calls_mismatch"),/turns, names or arguments/);
+  assert.match(explainOutcome("tool_calls_mismatch"),/turns, names, arguments or stage order/);
   assert.match(explainOutcome("tool_and_answer_mismatch"),/final answer/);
   assert.match(explainOutcome("tool_configuration_invalid"),/published tools/);
 });
@@ -149,6 +175,36 @@ test("zero expected calls measures proposals only on a restraint case", () => {
   assert.match(explainOutcome("tool_calls_mismatch",undefined,true),/proposed a tool call/);
   assert.match(explainOutcome("tool_and_answer_mismatch",undefined,true),/proposed a tool call.*final answer/);
   assert.match(explainOutcome("tool_configuration_invalid",undefined,true),/allows every published business tool/);
+});
+
+test("only scored staged cases require explicit evidence of premature proposals, including zero", () => {
+  const staged={tool_calls:[{...call,stage:1},{...call,name:"refund_status",stage:2}]};
+  const legacy={tool_calls:[call,{...call,name:"refund_status"}]};
+  const passed={status:"PASSED",tool_calls_expected:2,tool_calls_observed:2,tool_calls_matched:2};
+  const measured={...passed,tool_calls_premature:0};
+  assert.equal(validToolReceipt(measured,staged),true);
+  assert.equal(validToolReceipt(passed,staged),false);
+  assert.equal(validToolReceipt(measured,legacy),false);
+  assert.equal(validToolReceipt(passed,legacy),true);
+  assert.equal(validToolReceipt({...passed,status:"ERROR"},legacy),true);
+  assert.equal(validToolReceipt({...measured,status:"ERROR"},staged),false);
+  assert.equal(validToolReceipt({...measured,tool_calls_premature:1},staged),false);
+  assert.equal(validToolReceipt({status:"ERROR"},staged),true);
+  assert.equal(validToolReceipt({status:"ERROR",tool_calls_premature:0},staged),false);
+  assert.equal(validToolReceipt({status:"PASSED",tool_calls_premature:0},{}),false);
+  assert.equal(validToolReceipt({status:"PASSED",tool_calls_expected:0,tool_calls_premature:0},{expect_no_tool_calls:true}),false);
+  const failed={...measured,status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:3,tool_calls_matched:1};
+  const early={...failed,tool_calls_premature:2};
+  assert.deepEqual(toolReceipt(early),{expected:2,observed:3,matched:1,premature:2});
+  assert.equal(validToolReceipt(early,staged),true);
+  assert.equal(validToolReceipt(failed,staged),true);
+  assert.equal(toolCountsChanged(failed,early),true);
+  const parallel={tool_calls:staged.tool_calls.map(row=>({...row,stage:1}))};
+  assert.equal(validToolReceipt(failed,parallel),true);
+  assert.equal(validToolReceipt(early,parallel),false);
+  for (const tool_calls_premature of [undefined,null,false,"0",-1,0.5,3,Number.MAX_SAFE_INTEGER+1]) {
+    assert.equal(validToolReceipt({...failed,tool_calls_premature},staged),false);
+  }
 });
 
 test("a scored tool check requires measurement and a failure code consistent with the proposals", () => {

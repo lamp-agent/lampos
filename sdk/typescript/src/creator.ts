@@ -1,6 +1,6 @@
 import { LamposError } from "./errors.js";
 import { eventMetrics, type EvalEventMetrics } from "./metrics.js";
-import { checkJSONAnswer, checkSchema } from "./schema.js";
+import { checkJSONAnswer, checkSchema, toolArgumentKey } from "./schema.js";
 
 /** Creator operations run under personal bearer credentials. */
 export interface AgentBlueprint {
@@ -25,6 +25,8 @@ export interface AgentSnapshot {
 
 export interface EvalToolCall {
   turn: 1 | 2 | 3 | 4;
+  /** Omit on every call in a turn, or use contiguous stages starting at 1. */
+  stage?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   name: string;
   /** Exact JSON object string. Keep large numbers in their original decimal representation. */
   arguments: string;
@@ -101,6 +103,8 @@ export interface EvalCaseResult {
   tool_calls_expected?: number;
   tool_calls_observed?: number;
   tool_calls_matched?: number;
+  /** Staged trials only. A measured zero is distinct from an absent observation. */
+  tool_calls_premature?: number;
   checked_turns?: number[];
   failed_turns?: number[];
   input_tokens?: number;
@@ -272,24 +276,35 @@ function checkToolCalls(item: EvalCase) {
   if (!Array.isArray(calls) || calls.length < 1 || calls.length > 8) {
     throw new TypeError("A tool replay requires one to eight calls");
   }
-  let previous = 1;
+  let previous = 0, previousStage = 0;
   const seen = new Set<string>();
   for (const call of calls) {
-    if (!call || Object.keys(call).length !== 4 ||
+    if (!call || Object.keys(call).length !== (Object.hasOwn(call, "stage") ? 5 : 4) ||
         !["turn", "name", "arguments", "result"].every(key => Object.hasOwn(call, key))) {
       throw new TypeError("Expected a turn, tool name, arguments and result");
     }
-    const { turn, name } = call;
-    if (!Number.isInteger(turn) || turn < previous || turn > Math.min(4, 1 + (item.followups?.length ?? 0)) ||
+    const { turn, name, stage = 0 } = call;
+    if (!Number.isInteger(turn) || turn < Math.max(1, previous) || turn > Math.min(4, 1 + (item.followups?.length ?? 0)) ||
         typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name)) {
       throw new TypeError("Invalid tool name or unordered replay turn");
     }
+    if (call.stage !== undefined && (!Number.isInteger(stage) || stage < 1 || stage > 8)) {
+      throw new TypeError("Tool stages must be integers from 1 to 8");
+    }
+    if (turn !== previous) previousStage = 0;
+    else if (Boolean(stage) !== Boolean(previousStage)) {
+      throw new TypeError("Stage every tool call in a turn or omit stage throughout that turn");
+    }
+    if (stage < previousStage || stage > previousStage + 1) {
+      throw new TypeError("Tool stages must start at 1 and stay equal or advance by 1");
+    }
     previous = turn;
-    checkObjectString(call.arguments, 4096);
+    previousStage = stage;
+    if (typeof call.arguments !== "string" || new TextEncoder().encode(call.arguments).length > 4096) {
+      throw new TypeError("Replay arguments must be a bounded JSON object string");
+    }
     checkObjectString(call.result, 8192);
-    // Never rewrite JSON from parsed numbers. The server compares decimal
-    // values exactly and rejects duplicate keys and excessive depth.
-    const key = JSON.stringify([turn, name, call.arguments]);
+    const key = JSON.stringify([turn, stage, name, toolArgumentKey(call.arguments)]);
     if (seen.has(key)) throw new TypeError("Duplicate replay call");
     seen.add(key);
   }
@@ -311,17 +326,19 @@ function validTurns(turns: unknown): turns is number[] {
 
 function validToolEvidence(row: EvalCaseResult): boolean {
   const { continuation_mode: mode, replayed_batches: batches, tool_calls_expected: expected,
-    tool_calls_observed: observed = 0, tool_calls_matched: matched = 0 } = row;
+    tool_calls_observed: observed = 0, tool_calls_matched: matched = 0, tool_calls_premature: early } = row;
   if (mode !== undefined && (!["disabled", "checkpoint"].includes(mode) || row.event_decision !== undefined)) return false;
   if (batches !== undefined && (mode === undefined || !Number.isSafeInteger(batches) || batches < 0 ||
       (mode === "disabled" && batches !== 0))) return false;
   const mismatch = row.error_code === "tool_calls_mismatch" || row.error_code === "tool_and_answer_mismatch";
   if (expected === undefined) {
-    return !mismatch && row.tool_calls_observed === undefined && row.tool_calls_matched === undefined &&
+    return !mismatch && early === undefined && row.tool_calls_observed === undefined && row.tool_calls_matched === undefined &&
       (mode === undefined || row.status === "ERROR");
   }
   if (row.event_decision !== undefined || [expected, observed, matched].some(n => !Number.isSafeInteger(n) || n < 0) ||
       expected > 8 || matched > Math.min(observed, expected)) return false;
+  if (early !== undefined && (expected === 0 || row.status === "ERROR" || !Number.isSafeInteger(early) ||
+      early < 0 || early > observed - matched)) return false;
   // Older servers could publish positive fixture counts on interrupted trials.
   if (row.status === "ERROR") return expected > 0 && !mismatch;
   return mismatch === (observed !== expected || matched !== expected);

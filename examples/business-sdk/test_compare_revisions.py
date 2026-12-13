@@ -231,6 +231,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["continuation_mode"], {"matched_pairs": 0, "unreported_pairs": 1})
         self.assertNotIn("no_tool_calls", report)
         self.assertNotIn("no_tool_calls_checked", report["baseline"])
+        self.assertNotIn("staged_tool_calls", report)
+        self.assertNotIn("tool_calls_premature", report["candidate"])
         self.assertIsNone(report["candidate"]["replayed_batches"])
         self.assertNotIn("private-", json.dumps(report))
         for fields in ({"tool_calls_expected": 1}, {"tool_calls_observed": 1}, {"tool_calls_matched": 1},
@@ -241,6 +243,57 @@ class ReportTests(unittest.TestCase):
                 cli.compare(AGENT, baseline, changed)
         with self.assertRaises(cli.Incomparable):
             cli.compare(AGENT, baseline, job(2, [1, 1]))
+
+    def test_premature_proposals_are_paired_separately_from_whole_case_grades(self):
+        baseline, candidate = job(1, [0, 0, 0, 1, 1, 1]), job(2, [0, 0, 0, 1, 1, 1])
+        for value, counts in ((baseline, (3, 0, 2)), (candidate, (0, 1, 4))):
+            for row, early in zip(value["cases"][:3], counts, strict=True):
+                # An unmatched argument can fail a case with zero early proposals.
+                row.update(tool_calls_expected=2, tool_calls_observed=5, tool_calls_matched=1,
+                           tool_calls_premature=early, error_code="tool_calls_mismatch")
+            value["cases"][3].update(tool_calls_expected=2, tool_calls_observed=2,
+                                     tool_calls_matched=2, tool_calls_premature=0)
+            value["cases"][4].update(tool_calls_expected=2, tool_calls_observed=2, tool_calls_matched=2)
+            value["cases"][5].update(tool_calls_expected=0)
+        candidate["cases"].reverse()
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertEqual(report["unchanged"], 6)
+        self.assertEqual(report["staged_tool_calls"], {"total": 4, "fixed": 1, "regressed": 1, "unchanged": 2})
+        self.assertEqual(report["no_tool_calls"]["total"], 1)
+        self.assertEqual(report["baseline"]["tool_calls_premature"], 5)
+        self.assertEqual(report["candidate"]["tool_calls_premature"], 5)
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_explicit_zero_premature_requires_the_same_coverage_on_each_side(self):
+        baseline, candidate = paired_tool_jobs()
+        baseline["cases"][0].update(tool_calls_premature=0)
+        for other in (None, 1):
+            if other is not None:
+                candidate["cases"][other].update(tool_calls_premature=0)
+            for left, right in ((baseline, candidate), (candidate, baseline)):
+                with self.assertRaisesRegex(cli.Incomparable, "Staged tool coverage"):
+                    cli.compare(AGENT, left, right)
+        del candidate["cases"][1]["tool_calls_premature"]
+        candidate["cases"][0].update(tool_calls_premature=0)
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertEqual(report["baseline"]["tool_calls_premature"], 0)
+        self.assertEqual(report["candidate"]["tool_calls_premature"], 0)
+        self.assertEqual(report["staged_tool_calls"]["unchanged"], 1)
+
+    def test_invalid_premature_counters_are_rejected_even_on_both_sides(self):
+        valid = dict(tool_calls_expected=2, tool_calls_observed=3, tool_calls_matched=2,
+                     tool_calls_premature=1, error_code="tool_calls_mismatch")
+        for fields in (
+            {"tool_calls_premature": 0}, {"event_decision": "publish", "tool_calls_premature": 0},
+            {"tool_calls_expected": 0, "tool_calls_premature": 0},
+            dict(valid, tool_calls_observed=2), dict(valid, error_code="answer_mismatch"),
+            *(dict(valid, tool_calls_premature=n) for n in (2, -1, 0.0, True, False, None, "0", [])),
+        ):
+            baseline, candidate = job(1, [0]), job(2, [0])
+            for value in (baseline, candidate):
+                value["cases"][0].update(fields)
+            with self.subTest(fields=fields), self.assertRaises(cli.Incomparable):
+                cli.compare(AGENT, baseline, candidate)
 
     def test_zero_expected_calls_are_measured_even_with_omitted_observations(self):
         baseline, candidate = job(1, [1, 1]), job(2, [0, 1])
@@ -446,6 +499,9 @@ class ReportTests(unittest.TestCase):
     def test_cli_only_uses_authorized_job_detail_reads_and_hides_raw_data(self):
         reads = []
         first, second = job(1, [1, 0]), job(2, [1, 1])
+        for value in (first, second):
+            value["cases"][0].update(tool_calls_expected=2, tool_calls_observed=2,
+                                     tool_calls_matched=2, tool_calls_premature=0)
         first["cases"][1].update(tool_calls_expected=0, tool_calls_observed=1, error_code="tool_calls_mismatch")
         second["cases"][1].update(tool_calls_expected=0)
         prefix = f"/v1/agent-api/agents/{AGENT}/eval-jobs/"
@@ -478,7 +534,9 @@ class ReportTests(unittest.TestCase):
                 measured = deepcopy(second)
                 unmatched = deepcopy(second)
                 unmatched["cases"][0]["reasoning_effort"] = "high"
-                for change, expected_code in (({}, 0), (unmatched, 2), (job(2, [1, 1]), 2),
+                unmeasured = deepcopy(second)
+                del unmeasured["cases"][0]["tool_calls_premature"]
+                for change, expected_code in (({}, 0), (unmatched, 2), (unmeasured, 2), (job(2, [1, 1]), 2),
                                               ({"suite_version": 7}, 2), ({"job_id": FIRST}, 2),
                                               ({"error": "private-upstream-error"}, 1)):
                     reads.clear()
@@ -495,6 +553,8 @@ class ReportTests(unittest.TestCase):
                         report = json.loads(result.stdout)
                         self.assertEqual(report["fixed"], 1)
                         self.assertEqual(report["no_tool_calls"]["fixed"], 1)
+                        self.assertEqual(report["baseline"]["tool_calls_premature"], 0)
+                        self.assertEqual(report["staged_tool_calls"]["unchanged"], 1)
             finally:
                 server.shutdown()
                 thread.join()

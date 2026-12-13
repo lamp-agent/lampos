@@ -161,10 +161,18 @@ class OrderProbe:
     def check_delivery(self, env, ack, version, identifier, *, expect_lookup=None):
         if expect_lookup is None:
             expect_lookup = version != 1
-        if expect_lookup:
+        calls = [(1, "call-" + TOOL, "live-" + str(identifier))] if expect_lookup else []
+        self.check_calls(env, ack, version, calls)
+
+    def check_calls(self, env, ack, version, calls):
+        # HTTP arrival order is not the model's batch order. Match every
+        # signed business call by run, model step and tool call ID instead.
+        expected = {hashlib.sha256(f"{ack['run_id']}:{step}:{cid}".encode()).hexdigest(): order
+                    for step, cid, order in calls}
+        check(len(expected) == len(calls), "duplicate expected business operation")
+        while expected:
             token, idem, bearer, args = self.server.calls.get(timeout=5)
-            expected = hashlib.sha256((ack["run_id"] + ":1:call-" + TOOL).encode()).hexdigest()
-            check(idem == expected and not bearer and args == {"id": "live-" + str(identifier)},
+            check(idem in expected and not bearer and args == {"id": expected.pop(idem)},
                   "business lookup argument or transport context changed")
             keys = json.loads((env.work / "keys/jwks.json").read_text())
             claims = verified_claims(token, keys, self.url)

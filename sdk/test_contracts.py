@@ -120,6 +120,37 @@ def verify_case_continuation(agent, row):
         raise AssertionError("Continuation accepted on a graded answer-only case")
 
 
+def verify_tool_stages(agent, fixtures):
+    """Validate the public stage shape. The clients check ordering across fixture rows."""
+    validator = jsonschema.Draft202012Validator({
+        "components": agent["components"], "$ref": "#/components/schemas/AgentSuiteCase",
+    })
+    for case in fixtures["toolStageCases"]:
+        validator.validate(case)
+    base = fixtures["toolStageCases"][0]
+    call = {k: v for k, v in base["tool_calls"][0].items() if k != "stage"}
+    validator.validate({**base, "tool_calls": [call]})
+    validator.validate({**base, "tool_calls": [{**call, "stage": n} for n in range(1, 9)]})
+    for fields in ({"stage": bad} for bad in (0, -1, 9, True, None, "1", 1.5)):
+        if validator.is_valid({**base, "tool_calls": [{**call, **fields}]}):
+            raise AssertionError(f"Invalid tool stage accepted: {fields}")
+    if validator.is_valid({**base, "tool_calls": [{**call, "Stage": 1}]}):
+        raise AssertionError("An alias must not silently enable a tool stage")
+    result = jsonschema.Draft202012Validator(
+        agent["components"]["schemas"]["AgentEvalJob"]["properties"]["cases"]["items"]
+    )
+    measured = {"id": "test", "steps": 2, "elapsed_ms": 5, "status": "FAILED", "error_code": "tool_calls_mismatch",
+                "tool_calls_expected": 2, "tool_calls_observed": 2, "tool_calls_matched": 1, "tool_calls_premature": 1}
+    result.validate(measured)
+    for invalid in (
+        {"tool_calls_expected": 0, "tool_calls_matched": 0}, {"status": "ERROR", "error_code": "trial_failed"},
+        {"tool_calls_observed": 0, "tool_calls_matched": 0},
+        *({"tool_calls_premature": n} for n in (-1, True, 1.5, "0", None)),
+    ):
+        if result.is_valid({**measured, **invalid}):
+            raise AssertionError(f"Invalid premature tool count accepted: {invalid}")
+
+
 def verify_tool_restraint(agent, fixtures):
     """The catalog is offered even when the expected number of calls is zero."""
     validator = jsonschema.Draft202012Validator({
@@ -252,6 +283,7 @@ def verify_contracts():
     verify_case_effort(agent, fixtures["graded"]["cases"][0])
     verify_case_continuation(agent, fixtures["graded"]["cases"][0])
     verify_tool_restraint(agent, fixtures)
+    verify_tool_stages(agent, fixtures)
     verify_trial_feedback(agent, fixtures)
     verify_event_assessments(agent, fixtures)
     verify_schema_grading(agent, fixtures)

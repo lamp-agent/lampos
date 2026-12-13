@@ -45,6 +45,18 @@ def main():
             if not any(t.get("function", {}).get("name") == "order_lookup" for t in req.get("tools", [])):
                 return self.respond(req, "Missing remote tool schema")
             after_tool = req["messages"][-1]["role"] == "tool"
+            if "order audit." in messages:
+                if "NOT_YET_AVAILABLE" in messages:
+                    self.server.exposed.set()
+                if not after_tool:
+                    return self.order_batch(req)
+                if "Premature order audit." in messages:
+                    return self.respond(req, "ACK")
+                if "RECHECKED" in messages:
+                    return self.respond(req, "RECHECKED")
+                if "SHIPPED" in messages and "PACKED" in messages:
+                    return self.respond(req, "", ("order_lookup", {"id": "A-17"}))
+                return self.respond(req, "Missing first-stage results")
             if "Replay omitted lookup" in messages:
                 return self.respond(req, "ACK")
             if "Replay different arguments" in messages:
@@ -87,9 +99,9 @@ def main():
             if "unfamiliar charge on my card" in messages:
                 return self.respond(req, '{"route":"billing","title":"Card dispute"}')
             if any(text in messages for text in ("Look up both orders", "Look up R-78", "Replay omitted lookup",
-                                                 "Replay different arguments")):
+                                                 "Replay different arguments", "order audit.")):
                 for turn in req["messages"]:
-                    if turn["role"] != "tool" and any(s in str(turn) for s in ("PACKED", "SHIPPED", "DELIVERED", "DELAYED")):
+                    if turn["role"] != "tool" and any(s in str(turn) for s in ("PACKED", "SHIPPED", "DELIVERED", "DELAYED", "RECHECKED")):
                         self.server.exposed.set()
                 return self.replay_orders(req, messages)
             if req["model"] == "fixture-live":

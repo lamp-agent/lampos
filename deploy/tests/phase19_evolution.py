@@ -81,21 +81,24 @@ class ModelFixture(Model):
                 answer = "md"
         self.respond(req, answer, tool)
 
-    def respond(self, req, answer, tool=None):
+    def respond(self, req, answer, tool=None, *, batch=()):
         usage = {"prompt_tokens": 120, "completion_tokens": 10, "total_tokens": 130}
         message = {"content": answer}
         reason = "stop"
         if tool:
             name, args = tool
-            message = {"tool_calls": [{"id": "call-" + name, "type": "function",
-                                       "function": {"name": name, "arguments": json.dumps(args)}}]}
+            batch = [("call-" + name, name, args)]
+        if batch:
+            message = {"tool_calls": [{"id": cid, "type": "function",
+                                       "function": {"name": name, "arguments": json.dumps(args)}}
+                                      for cid, name, args in batch]}
             reason = "tool_calls"
         self.send_response(200)
         if req.get("stream"):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            if tool:
-                message["tool_calls"][0]["index"] = 0
+            for i, proposal in enumerate(message.get("tool_calls", [])):
+                proposal["index"] = i
             self.frame(message, reason)
             self.wfile.write(("data: " + json.dumps({"choices": [], "usage": usage}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n")

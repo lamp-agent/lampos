@@ -19,7 +19,8 @@ const remoteTools = ["lookup_invoice","check_refund"].map(name=>({
 }));
 const toolCalls = [
   {turn:1,name:"lookup_invoice",arguments:'{ "id": 7 }',result:'{"status":"pending"}'},
-  {turn:2,name:"check_refund",arguments:'{"id":7}',result:'{"issued":false}'},
+  {turn:2,stage:1,name:"check_refund",arguments:'{"id":7}',result:'{"issued":false}'},
+  {turn:2,stage:2,name:"check_refund",arguments:'{"id":7.00}',result:'{"issued":true}'},
 ];
 const sha = value => createHash("sha256").update(value).digest("hex");
 const personal = process.argv.includes("--personal");
@@ -105,7 +106,7 @@ async function fixture(page) {
       if (method==="GET") {
         const items=jobs.map(({cases,...rest})=>rest);
         // Completion can commit between requests for the list and the report.
-        if (items.length===6) Object.assign(items[0],{status:"RUNNING",completed:2,passed:2});
+        if (items.length===7) Object.assign(items[0],{status:"RUNNING",completed:2,passed:2});
         return send({items});
       }
       const body=data();
@@ -118,14 +119,14 @@ async function fixture(page) {
         cases:sets[0].cases.map(x=>({id:x.id,status:"PASSED",output:x.answer,steps:1,elapsed_ms:53,model:"fixture",
           input_tokens:112,cached_tokens:32,output_tokens:6,cost_micros:307}))};
       if (!jobs.length) {
-        Object.assign(job.cases[0],{tool_calls_expected:2,tool_calls_observed:2,tool_calls_matched:2,checked_turns:[1,2],
+        Object.assign(job.cases[0],{tool_calls_expected:3,tool_calls_observed:3,tool_calls_matched:3,tool_calls_premature:0,checked_turns:[1,2],
           continuation_mode:"checkpoint",replayed_batches:4});
         job.cases[1].reasoning_effort="high";
         Object.assign(job.cases[2],{tool_calls_expected:0,checked_turns:[1],continuation_mode:"checkpoint",replayed_batches:0});
         const previous=structuredClone(job);
         previous.job_id=randomUUID(); previous.agent_version=1; previous.passed=0; previous.failed=3;
-        Object.assign(previous.cases[0],{status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:1,failed_turns:[2],replayed_batches:0});
-        delete previous.cases[0].tool_calls_matched;
+        Object.assign(previous.cases[0],{status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:2,
+          tool_calls_matched:1,tool_calls_premature:1,failed_turns:[2],replayed_batches:0});
         previous.cases[1].status="FAILED"; previous.cases[1].output="OTHER";
         previous.cases[1].reasoning_effort="low";
         previous.cases[1].error_code="answer_mismatch";
@@ -142,7 +143,10 @@ async function fixture(page) {
         const unmeasured=structuredClone(job);
         Object.assign(unmeasured,{job_id:randomUUID(),passed:2,errors:1});
         unmeasured.cases[2]={id:"feedback",status:"ERROR",steps:0,elapsed_ms:1,error_code:"tool_configuration_invalid"};
-        jobs.push(previous,disabled,missing,unmeasured,{...job,job_id:randomUUID(),suite_sha256:sha("different dataset")});
+        const missingStage=structuredClone(job);
+        missingStage.job_id=randomUUID();
+        delete missingStage.cases[0].tool_calls_premature;
+        jobs.push(previous,disabled,missing,unmeasured,missingStage,{...job,job_id:randomUUID(),suite_sha256:sha("different dataset")});
       } else {
         assert.notEqual(operation,body.operation_id);
         Object.assign(job,{status:"RUNNING",passed:0,completed:0,cases:[]});
@@ -544,7 +548,16 @@ async function main() {
       await field("Expected arguments 2").fill(toolCalls[0].arguments);
       await field("Simulated result 2").fill(toolCalls[0].result);
       await button("Add tool call").click();
-      await button("Remove tool call 3").click();
+      await field("Business tool 3").selectOption(toolCalls[2].name);
+      await field("Expected arguments 3").fill(toolCalls[2].arguments);
+      await field("Simulated result 3").fill(toolCalls[2].result);
+      await field("Call stage 1").selectOption("1");
+      await button("Publish test set").click();
+      await page.getByRole("alert").filter({hasText:"Set stages for every call in turn 3"}).waitFor();
+      await field("Call stage 3").selectOption("1");
+      await button("Publish test set").click();
+      await page.getByRole("alert").filter({hasText:"same tool in this stage"}).waitFor();
+      await field("Call stage 3").selectOption("2");
       await checkWidth(320);
     }
     await button("Move follow-up 2 up").click();
@@ -606,6 +619,7 @@ async function main() {
     if (!live) {
       for (const [i,call] of toolCalls.entries()) {
         assert.equal(await field("Call turn "+(i+1)).inputValue(),String(call.turn));
+        assert.equal(await field("Call stage "+(i+1)).inputValue(),String(call.stage ?? ""));
         assert.equal(await field("Business tool "+(i+1)).inputValue(),call.name);
         assert.equal(await field("Expected arguments "+(i+1)).inputValue(),call.arguments);
         assert.equal(await field("Simulated result "+(i+1)).inputValue(),call.result);
@@ -637,7 +651,10 @@ async function main() {
     if (!live) {
       assert.equal(await page.getByRole("region",{name:"Briefing decisions"}).count(),0);
       assert.deepEqual(await page.locator(".studio-expected pre").allTextContents(),toolCalls.flatMap(c=>[c.arguments,c.result]));
-      await page.getByText("2 of 2 matched · 2 observed",{exact:true}).waitFor();
+      assert.deepEqual(await page.locator(".studio-expected strong").allTextContents(),
+        ["Turn 1 · lookup_invoice","Turn 2 · Stage 1 · check_refund","Turn 2 · Stage 2 · check_refund"]);
+      await page.getByText("3 of 3 matched · 3 observed",{exact:true}).waitFor();
+      await page.getByText("Premature proposals · 0",{exact:true}).waitFor();
       await page.getByText("Continuation · Checkpoint · 4 batches replayed",{exact:true}).waitFor();
       await page.locator(".studio-result[open]").getByText(/A batch can count again on later requests/).waitFor();
     }
@@ -647,7 +664,7 @@ async function main() {
       assert.equal(await button("Cancel evaluation").count(),0);
       const restraint=page.locator(".studio-result").filter({has:page.locator("summary").filter({hasText:"feedback"})});
       const invalid=page.getByRole("alert").filter({hasText:"Tool counts unavailable or inconsistent"});
-      await field("Compare with").selectOption({index:3});
+      await field("Compare with").selectOption({index:4});
       await invalid.waitFor();
       assert.equal(await page.getByRole("note",{name:"Paired outcomes"}).count(),0);
       assert.equal(await page.locator(".studio-orbit").count(),0);
@@ -678,7 +695,7 @@ async function main() {
       assert.match(await pairs.textContent(), /Reply checks changed on 1 turn/);
       assert.match(await pairs.textContent(), /model, reasoning effort or continuation mode differs or is unavailable in 2 of 3 cases/);
       assert.equal(await page.locator(".studio-delta").count(), 0);
-      assert.equal(await field("Compare with").locator("option").count(),4);
+      assert.equal(await field("Compare with").locator("option").count(),5);
       await restraint.locator("summary").click();
       await restraint.getByText(/Expected no tool calls on any turn/).waitFor();
       const current=restraint.getByRole("note",{name:"Output · v2 tool calls"});
@@ -697,7 +714,10 @@ async function main() {
       await restraint.locator("summary").click();
       await button("Changed").click();
       await invoice.click();
-      await page.getByText("0 of 2 matched · 1 observed",{exact:true}).waitFor();
+      await page.getByText("1 of 3 matched · 2 observed",{exact:true}).waitFor();
+      const staged=page.locator(".studio-result[open]");
+      await staged.getByRole("note",{name:"Output · v2 tool calls"}).getByText("Premature proposals · 0",{exact:true}).waitFor();
+      await staged.getByRole("note",{name:"Reference · v1 tool calls"}).getByText("Premature proposals · 1",{exact:true}).waitFor();
       await page.locator(".studio-result[open]").getByText("Continuation · Checkpoint · 0 batches replayed",{exact:true}).waitFor();
       const turnTwo=page.getByRole("region",{name:"Turn 2 check"});
       assert.match(await turnTwo.textContent(),/Current v2 · Passed/);

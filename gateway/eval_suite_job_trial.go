@@ -238,7 +238,7 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 	}
 	if hasTools && !recordFixtureCounts(&r, test, trial.Episode.Trace) || !recordCreatorGrade(&r, test, trial.Grade, output) {
 		r.Status, r.ErrorCode = "ERROR", "incomplete_trajectory"
-		r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched = nil, 0, 0
+		r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched, r.ToolCallsPremature = nil, 0, 0, nil
 		return r
 	}
 	// Grade the full response before redaction. Never persist the trajectory,
@@ -263,11 +263,15 @@ func recordFixtureCounts(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, 
 		}
 	}
 	s := eval.ToolFixtureObservation{Expected: -1, Observed: -1, Matched: -1}
+	staged := wire.HasToolStages(test.ToolCalls)
 	if json.Unmarshal(raw, &s) != nil || s.Expected != len(test.ToolCalls) || s.Observed < 0 ||
-		s.Matched < 0 || s.Matched > min(s.Observed, s.Expected) || test.ExpectNoToolCalls && s.Offered <= 0 {
+		s.Matched < 0 || s.Matched > min(s.Observed, s.Expected) ||
+		(test.ExpectNoToolCalls || staged) && s.Offered <= 0 ||
+		!validPrematureCount(test, s.Premature, s.Observed-s.Matched) {
 		return false
 	}
 	r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched = &s.Expected, s.Observed, s.Matched
+	r.ToolCallsPremature = s.Premature
 	return true
 }
 
@@ -279,6 +283,18 @@ func recordCreatorGrade(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, g
 		return false
 	}
 	next := *r
+	order, measured := grade.Criteria["fixture_order"]
+	if measured != wire.HasToolStages(test.ToolCalls) || measured != (r.ToolCallsPremature != nil) {
+		return false
+	}
+	if measured {
+		expected := len(test.ToolCalls)
+		matched := r.ToolCallsMatched == expected && r.ToolCallsObserved == expected
+		if (order != 0 && order != 1) || (order == 1) != (*r.ToolCallsPremature == 0) ||
+			(grade.Criteria["fixture_calls"] == 1) != matched || order == 0 && matched {
+			return false
+		}
+	}
 	if !recordTurnChecks(&next, test.TurnChecks, grade) || !recordAnswerSchema(&next, test, grade) {
 		return false
 	}

@@ -114,7 +114,7 @@ def index_cases(job: EvalJob, agent: str) -> dict[str, EvalCaseResult]:
                 isinstance(job.get("event_metrics"), dict) and job["event_metrics"].get("unknown")):
             raise Incomparable("Missing event decision for a mismatched case.")
         tool_mismatch = row.get("error_code") in ("tool_calls_mismatch", "tool_and_answer_mismatch")
-        if tool_mismatch or any(k in row for k in REPLAY_COUNTERS):
+        if tool_mismatch or "tool_calls_premature" in row or any(k in row for k in REPLAY_COUNTERS):
             # Explicit zero grades restraint. Only the two measurement
             # counters can omit zero once an expectation is present.
             expected = row.get("tool_calls_expected", -1)
@@ -124,6 +124,11 @@ def index_cases(job: EvalJob, agent: str) -> dict[str, EvalCaseResult]:
                     or (expected == 0 and tool_mismatch != (observed != 0))
                     or (row["status"] == "PASSED" and not expected == observed == matched)):
                 raise Incomparable("Inconsistent tool replay counters.")
+            if "tool_calls_premature" in row:
+                early = row["tool_calls_premature"]
+                if (not expected or not count(early) or early > observed - matched
+                        or tool_mismatch != (observed != expected or matched != expected)):
+                    raise Incomparable("Inconsistent staged tool replay counters.")
         indexed[key] = row
     passed = sum(row["status"] == "PASSED" for row in rows)
     if (job["passed"], job["failed"]) != (passed, len(rows) - passed):
@@ -151,6 +156,9 @@ def summarize(job: EvalJob) -> dict:
     fixtures = [row for row in rows if "tool_calls_expected" in row]
     if fixtures:
         totals.update({k: sum(row.get(k, 0) for row in fixtures) for k in REPLAY_COUNTERS})
+        early = [row["tool_calls_premature"] for row in fixtures if "tool_calls_premature" in row]
+        if early:
+            totals["tool_calls_premature"] = sum(early)
         # A missing observation is unknown even when the configured mode is disabled.
         totals["replayed_batches"] = (sum(row["replayed_batches"] for row in fixtures)
                                       if all("replayed_batches" in row for row in fixtures) else None)
@@ -187,6 +195,11 @@ def compare(agent: str, baseline: EvalJob, candidate: EvalJob) -> dict:
     unreported = sum("reasoning_effort" not in row for row in before.values())
     if any(row.get("tool_calls_expected") != after[key].get("tool_calls_expected") for key, row in before.items()):
         raise Incomparable("Tool replay expectations differ for a paired case.")
+    # The Gateway checks stages against the pinned suite. Compare only its
+    # measured case IDs, without fetching prompts or fixture arguments.
+    staged = {key for key, row in before.items() if "tool_calls_premature" in row}
+    if staged != {key for key, row in after.items() if "tool_calls_premature" in row}:
+        raise Incomparable("Staged tool coverage differs for a paired case.")
     if any(row.get("continuation_mode") != after[key].get("continuation_mode") for key, row in before.items()):
         raise Incomparable("Continuation mode differs or was reported for only one version of a paired case.")
     if any(row.get("checked_turns", []) != after[key].get("checked_turns", []) for key, row in before.items()):
@@ -251,6 +264,13 @@ def compare(agent: str, baseline: EvalJob, candidate: EvalJob) -> dict:
         if matched < len(fixtures):
             report["interpretation"] += " Missing continuation modes remain unverified."
         report["interpretation"] += " Batch counts describe request reconstruction only. Model use is unknown."
+    if staged:
+        old = {key for key in staged if before[key]["tool_calls_premature"]}
+        new = {key for key in staged if after[key]["tool_calls_premature"]}
+        report["staged_tool_calls"] = {
+            "total": len(staged), "fixed": len(old - new), "regressed": len(new - old),
+            "unchanged": len(staged) - len(old ^ new),
+        }
     # A single proposal violates the constraint, regardless of the final
     # text grade. An ordinary case with no measurement contributes nothing.
     restraint = {key for key, row in before.items() if row.get("tool_calls_expected") == 0}

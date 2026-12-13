@@ -340,7 +340,7 @@ func BenchmarkToolFixturePublication(b *testing.B) {
 			for i := range MaxAgentSuiteCases {
 				row := AgentSuiteCase{ID: fmt.Sprint(i), Prompt: "Q", Answer: "A"}
 				for j := range 8 {
-					row.ToolCalls = append(row.ToolCalls, AgentToolFixture{1, "lookup", fmt.Sprintf(`{"id":%d}`, j), payload.value})
+					row.ToolCalls = append(row.ToolCalls, AgentToolFixture{Turn: 1, Name: "lookup", Arguments: fmt.Sprintf(`{"id":%d}`, j), Result: payload.value})
 				}
 				in.Cases = append(in.Cases, row)
 			}

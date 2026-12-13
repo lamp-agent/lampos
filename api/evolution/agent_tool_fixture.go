@@ -11,13 +11,27 @@ import (
 	"github.com/lamp-agent/lampos/api"
 )
 
+const maxToolFixtures = 8
+
 // AgentToolFixture is a single-use response for a specific offline tool call.
 // Keep the original JSON strings intact for the immutable suite digest.
+// Stage is local to a user turn. Omission preserves unordered matching.
 type AgentToolFixture struct {
 	Turn      int    `json:"turn"`
+	Stage     int    `json:"stage,omitempty"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 	Result    string `json:"result"`
+}
+
+// HasToolStages reports whether any turn requires staged tool execution.
+func HasToolStages(fixtures []AgentToolFixture) bool {
+	for _, f := range fixtures {
+		if f.Stage != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // This matches the name grammar in api.ValidateRemoteToolSpec. The trial
@@ -25,7 +39,7 @@ type AgentToolFixture struct {
 var fixtureToolName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
 
 // Matches compares JSON values, not their presentation or a float64 projection.
-// The caller consumes a matching fixture once, in any order within that turn.
+// The caller checks stage eligibility and consumes each match once.
 func (f AgentToolFixture) Matches(turn int, name, arguments string) bool {
 	if f.Turn != turn || turn < 1 || turn > 4 || f.Name != name || !fixtureToolName.MatchString(name) {
 		return false
@@ -39,23 +53,32 @@ func (f AgentToolFixture) Matches(turn int, name, arguments string) bool {
 }
 
 // ValidateToolFixtures distinguishes an absent fixture list from an explicitly
-// empty one. Duplicate call signatures are ambiguous even with distinct results.
+// empty one. Calls within a stage (or an unordered turn) may run in parallel,
+// so a call signature must be unique there. Later stages may read it again.
 func ValidateToolFixtures(fixtures []AgentToolFixture, turns int) error {
-	if turns < 1 || turns > 4 || fixtures != nil && (len(fixtures) == 0 || len(fixtures) > 8) {
+	if turns < 1 || turns > 4 || fixtures != nil && (len(fixtures) == 0 || len(fixtures) > maxToolFixtures) {
 		return api.ErrInvalid
 	}
 	type signature struct {
-		turn            int
+		turn, stage     int
 		name, arguments string
 	}
 	seen := make(map[signature]bool, len(fixtures))
-	previous := 1
+	var turn, stage int
 	for _, fixture := range fixtures {
-		if fixture.Turn < previous || fixture.Turn > turns || !fixtureToolName.MatchString(fixture.Name) {
+		if fixture.Turn < 1 || fixture.Turn < turn || fixture.Turn > turns || !fixtureToolName.MatchString(fixture.Name) {
+			return api.ErrInvalid
+		}
+		if fixture.Turn != turn {
+			// Each turn starts either unordered (0) or at stage 1.
+			if fixture.Stage != 0 && fixture.Stage != 1 {
+				return api.ErrInvalid
+			}
+		} else if fixture.Stage != stage && (stage == 0 || fixture.Stage != stage+1) {
 			return api.ErrInvalid
 		}
 		args, ok := fixtureObject(fixture.Arguments, 4096)
-		key := signature{fixture.Turn, fixture.Name, args}
+		key := signature{fixture.Turn, fixture.Stage, fixture.Name, args}
 		if !ok || seen[key] {
 			return api.ErrInvalid
 		}
@@ -63,7 +86,7 @@ func ValidateToolFixtures(fixtures []AgentToolFixture, turns int) error {
 			return api.ErrInvalid
 		}
 		seen[key] = true
-		previous = fixture.Turn
+		turn, stage = fixture.Turn, fixture.Stage
 	}
 	return nil
 }

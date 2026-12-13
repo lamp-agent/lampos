@@ -45,7 +45,7 @@ func TestSchemaObservationsRequireAnIndependentBinaryCriterion(t *testing.T) {
 	}
 	oracle, _ := json.Marshal(map[string]any{"invariants": map[string]any{"json_schema": privateSchema, "fixture_calls": 1}})
 	checks, err := requiredChecks(suite{{ID: "case", Category: "harvested", Grader: "trajectory",
-		Input: json.RawMessage(`{"tool_fixtures":[{}]}`), Expected: oracle}})
+		Input: json.RawMessage(`{"tool_fixtures":[{"turn":1,"name":"orders","arguments":"{}","result":"{}"}]}`), Expected: oracle}})
 	if err != nil || !checks.record("case", 1, eval.TrialFailed, map[string]float64{"fixture_calls": 0, "json_schema": 1, "outcome": 1}) ||
 		!checks.record("case", 2, eval.TrialFailed, map[string]float64{"fixture_calls": 1, "json_schema": 0, "outcome": 0}) ||
 		checks.Schemas["case"] != "PF" || checks.Fixtures["case"] != "FP" {

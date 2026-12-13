@@ -84,7 +84,7 @@ type fixtureList []AgentToolFixture
 type turnCheckList []AgentTurnCheck
 
 func (list *fixtureList) UnmarshalJSON(data []byte) error {
-	return decodeSuiteList(data, (*[]AgentToolFixture)(list), 8)
+	return decodeSuiteList(data, (*[]AgentToolFixture)(list), maxToolFixtures)
 }
 
 func (list *turnCheckList) UnmarshalJSON(data []byte) error {
@@ -100,7 +100,7 @@ func decodeSuiteList[T any](data []byte, list *[]T, maxItems int) error {
 
 func (f *AgentToolFixture) UnmarshalJSON(data []byte) error {
 	var next AgentToolFixture
-	if err := decodeTurnFields(data, &next.Turn, map[string]*string{
+	if err := decodeTurnFields(data, &next.Turn, &next.Stage, map[string]*string{
 		"name": &next.Name, "arguments": &next.Arguments, "result": &next.Result,
 	}, ""); err != nil {
 		return err
@@ -111,7 +111,7 @@ func (f *AgentToolFixture) UnmarshalJSON(data []byte) error {
 
 func (c *AgentTurnCheck) UnmarshalJSON(data []byte) error {
 	var next AgentTurnCheck
-	if err := decodeTurnFields(data, &next.Turn, map[string]*string{
+	if err := decodeTurnFields(data, &next.Turn, nil, map[string]*string{
 		"answer": &next.Answer, "grader": &next.Grader,
 	}, "grader"); err != nil {
 		return err
@@ -121,9 +121,9 @@ func (c *AgentTurnCheck) UnmarshalJSON(data []byte) error {
 }
 
 // The ordinary encoding/json struct decoder permits duplicate keys, nulls
-// and case-insensitive aliases. Require one integer turn and the exact string
-// fields for this assertion type, consuming each field once.
-func decodeTurnFields(data []byte, turn *int, fields map[string]*string, optional string) error {
+// and case-insensitive aliases. Only tool fixtures accept a stage. An
+// explicit zero must not silently convert a staged turn to an unordered one.
+func decodeTurnFields(data []byte, turn, stage *int, fields map[string]*string, optional string) error {
 	if !utf8.Valid(data) || !json.Valid(data) || !validSurrogates(string(data)) {
 		return api.ErrInvalid
 	}
@@ -143,7 +143,7 @@ func decodeTurnFields(data []byte, turn *int, fields map[string]*string, optiona
 		if err != nil {
 			return api.ErrInvalid
 		}
-		if name == "turn" && !seenTurn {
+		if name == "turn" && !seenTurn || name == "stage" && stage != nil {
 			number, ok := token.(json.Number)
 			if !ok {
 				return api.ErrInvalid
@@ -152,7 +152,15 @@ func decodeTurnFields(data []byte, turn *int, fields map[string]*string, optiona
 			if err != nil || int64(int(n)) != n {
 				return api.ErrInvalid
 			}
-			*turn, seenTurn = int(n), true
+			if name == "stage" {
+				if n < 1 || n > maxToolFixtures {
+					return api.ErrInvalid
+				}
+				*stage = int(n)
+				stage = nil // Reject a repeated stage.
+			} else {
+				*turn, seenTurn = int(n), true
+			}
 			continue
 		}
 		value, ok := token.(string)

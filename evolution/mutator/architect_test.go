@@ -72,6 +72,55 @@ func TestArchitectFinalAnswerCountsStayWithVisibleObservations(t *testing.T) {
 	}
 }
 
+func TestArchitectCountsPrematureTrialsOnlyForVisibleToolSamples(t *testing.T) {
+	q := seed(t)
+	q.Generation, q.Policy.MaxGenerations = 2, 2
+	q.Inputs = []json.RawMessage{
+		json.RawMessage(`{"prompt":"Handle a request","tool_fixtures":[{"stage":1,"name":"private-tool","arguments":"private-args","result":"private-result"}],"expected":"private-oracle"}`),
+		json.RawMessage(`{"prompt":"Handle another request"}`),
+		json.RawMessage(`{"prompt":"Report an event","synthetic_event":"{}"}`),
+	}
+	m := &evo.TrainingMeasurement{K: 3, Cases: 3, Samples: []evo.TrainingSample{
+		{Index: 1, Before: 3, After: 2, ToolCallFailures: &[2]int{3, 2}, ToolOrderFailures: &[2]int{2, 0}},
+		{Index: 2, Before: 1, After: 2, ToolCallFailures: &[2]int{1, 2}},
+	}}
+	q.Iteration = []evo.TrainingFeedback{{Ordinal: 1, Measurement: m}}
+	a := &actor{reply: `{"diagnosis":"Check dependencies.","proposals":[{"prompt_append":"Wait for results."},{"prompt_append":"Check the prior result."}]}`}
+	resolved := 0
+	s := Service{Resolve: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+		resolved++
+		return a, nil
+	}}
+	if _, err := s.Synthesize(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	system, payload := a.request.Messages[0].Parts[0].Text, a.request.Messages[1].Parts[0].Text
+	if !strings.Contains(system, "tool_order_failures") || !strings.Contains(system, "no early request") ||
+		strings.Count(payload, "tool_order_failures") != 1 || !strings.Contains(payload, `"tool_order_failures":[2,0]`) ||
+		!strings.Contains(payload, `"tool_call_failures":[3,2]`) {
+		t.Fatal("missing measured early requests or fabricated an unordered measurement")
+	}
+	for _, private := range []string{"private-", "tool_fixtures", "fixture_order", "case_id", `"stage"`} {
+		if strings.Contains(payload, private) {
+			t.Fatal("private replay data entered synthesis", private)
+		}
+	}
+	for _, bad := range []evo.TrainingSample{
+		{Index: 1, Before: 1, ToolOrderFailures: &[2]int{}},
+		{Index: 1, Before: 2, ToolCallFailures: &[2]int{1, 0}, ToolOrderFailures: &[2]int{2, 0}},
+		{Index: 1, Before: 1, After: 3, ToolCallFailures: &[2]int{1, 1}, ToolOrderFailures: &[2]int{1, 2}},
+		{Index: 1, Before: 1, ToolCallFailures: &[2]int{2, 0}, ToolOrderFailures: &[2]int{1, 0}},
+		{Index: 1, Before: 1, ToolCallFailures: &[2]int{1, 0}, ToolOrderFailures: &[2]int{-1, 0}},
+		{Index: 3, Before: 1, ToolCallFailures: &[2]int{1, 0}, ToolOrderFailures: &[2]int{1, 0}},
+		{Index: 4, Before: 1, ToolCallFailures: &[2]int{1, 0}, ToolOrderFailures: &[2]int{1, 0}},
+	} {
+		m.Samples[0] = bad
+		if _, err := s.Synthesize(t.Context(), q); err == nil || resolved != 1 {
+			t.Fatal("malformed tool counts reached the provider")
+		}
+	}
+}
+
 func TestArchitectPublishesScopedSkillAndPromptCandidates(t *testing.T) {
 	q := seed(t)
 	snapshot := bytes.Clone(q.Baseline)
