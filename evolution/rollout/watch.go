@@ -10,6 +10,19 @@ import (
 
 type Cohort struct{ Runs, FrictionRuns, FailedRuns int64 }
 
+// Conversations is one snapshot of both arms and the projection backlog.
+// Only business campaigns attach categorized votes.
+type Conversations struct {
+	Baseline, Candidate Cohort
+	Feedback            *wire.ConversationFeedbackTrial
+	Pending             bool
+}
+
+type Verdict struct {
+	Status     string
+	Regression api.FeedbackReason
+}
+
 func (c Cohort) valid() bool {
 	return c.Runs >= 0 && c.FrictionRuns >= 0 && c.FailedRuns >= 0 && c.FrictionRuns <= c.Runs && c.FailedRuns <= c.Runs
 }
@@ -26,40 +39,73 @@ func Decision(policy wire.Policy, active, canary Cohort) (string, error) {
 type rateGate struct {
 	required       bool
 	active, canary binomial
+	reason         api.FeedbackReason
 }
 
-func chatGates(active, canary Cohort, required bool) ([]rateGate, error) {
+func (t Conversations) gates(required bool) ([]rateGate, error) {
+	active, canary := t.Baseline, t.Candidate
 	if !active.valid() || !canary.valid() {
 		return nil, fmt.Errorf("%w: inconsistent rollout counts", api.ErrInvalid)
 	}
-	return []rateGate{
-		{required, binomial{active.FrictionRuns, active.Runs}, binomial{canary.FrictionRuns, canary.Runs}},
-		{required, binomial{active.FailedRuns, active.Runs}, binomial{canary.FailedRuns, canary.Runs}},
-	}, nil
+	var gates []rateGate
+	if f := t.Feedback; f != nil {
+		// Every explicit vote is already a friction run. Check the disjoint
+		// buckets by subtraction to avoid overflowing a malformed total.
+		a, c := f.Baseline, f.Candidate
+		leftA, leftC := active.FrictionRuns, canary.FrictionRuns
+		for _, pair := range [...]struct {
+			reason          api.FeedbackReason
+			base, candidate int64
+		}{
+			{api.FeedbackIncorrectAnswer, a.IncorrectAnswer, c.IncorrectAnswer},
+			{api.FeedbackWrongTool, a.WrongTool, c.WrongTool},
+			{api.FeedbackMissedContext, a.MissedContext, c.MissedContext},
+			{api.FeedbackIncompleteTask, a.IncompleteTask, c.IncompleteTask},
+			{api.FeedbackSlowResponse, a.SlowResponse, c.SlowResponse},
+			{"", a.Unclassified, c.Unclassified},
+		} {
+			if pair.base < 0 || pair.candidate < 0 || pair.base > leftA || pair.candidate > leftC {
+				return nil, fmt.Errorf("%w: inconsistent canary feedback", api.ErrInvalid)
+			}
+			leftA -= pair.base
+			leftC -= pair.candidate
+			// Missing labels are not a behavior. A category never observed in
+			// either arm cannot require statistical evidence of improvement.
+			if pair.reason == "" || pair.base == 0 && pair.candidate == 0 {
+				continue
+			}
+			gates = append(gates, rateGate{required: required, reason: pair.reason,
+				active: binomial{pair.base, active.Runs}, canary: binomial{pair.candidate, canary.Runs}})
+		}
+	}
+	return append(gates,
+		rateGate{required: required, active: binomial{active.FrictionRuns, active.Runs}, canary: binomial{canary.FrictionRuns, canary.Runs}},
+		rateGate{required: required, active: binomial{active.FailedRuns, active.Runs}, canary: binomial{canary.FailedRuns, canary.Runs}},
+	), nil
 }
 
-func decideRates(policy wire.Policy, gates []rateGate, pending bool) (string, error) {
+func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, error) {
 	p, err := policy.Normalized()
 	if err != nil {
-		return "", err
+		return Verdict{}, err
 	}
 	if !p.Enabled {
-		return wire.RolledBack, nil
+		return Verdict{Status: wire.RolledBack}, nil
 	}
 	ready := !pending
 	for _, gate := range gates {
 		state := gate.decision(p)
 		if state == wire.RolledBack {
-			return state, nil
+			return Verdict{Status: state, Regression: gate.reason}, nil
 		}
 		if gate.required && state != wire.Promoted {
 			ready = false
 		}
 	}
 	if ready {
-		return wire.Promoted, nil
+		return Verdict{Status: wire.Promoted}, nil
 	}
-	return wire.CanaryActive, nil
+	return Verdict{Status: wire.CanaryActive}, nil
 }
 
 func (g rateGate) decision(p wire.Policy) string {

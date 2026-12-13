@@ -26,6 +26,7 @@ const personal = process.argv.includes("--personal");
 const base = "/bff/v1/agents/" + agent;
 const apps = "/bff/v1/developer/apps";
 const origin = new URL(process.env.LAMP_WORKBENCH_TEST_URL || "http://127.0.0.1:3000");
+const noRatings = {incorrect_answer:0,wrong_tool:0,missed_context:0,incomplete_task:0,slow_response:0,unclassified:0};
 
 async function fixture(page) {
   const primary = {id:"main",agent_id:"dot-default",agent_version:1,dot_id:"dot",kind:"PRIMARY_DOT",status:"ACTIVE"};
@@ -33,7 +34,9 @@ async function fixture(page) {
   const catalog = [lumi];
   const stamp = "2026-10-15T10:00:00Z";
   const campaigns = Array.from({length:8},()=>randomUUID());
-  const trial = {business_traffic:true,baseline_runs:12,candidate_runs:7,briefings:{
+  const trial = {business_traffic:true,baseline_runs:12,candidate_runs:8,feedback:{
+    baseline:{...noRatings,slow_response:3},candidate:{...noRatings,wrong_tool:2},
+  },briefings:{
     requires_publish:true,requires_suppress:true,
     baseline:{pending:0,failed:2,true_positives:18,false_positives:2,true_negatives:14,false_negatives:3},
     candidate:{pending:3,failed:0,true_positives:12,false_positives:1,true_negatives:10,false_negatives:2},
@@ -201,15 +204,22 @@ async function fixture(page) {
   return trial;
 }
 
-async function liveBriefingReviews(page,trial,checkWidth) {
+async function liveCanary(page,trial,checkWidth) {
   const canary=page.getByRole("region",{name:"Canary progress"});
+  const ratings=canary.getByRole("table",{name:"Live negative ratings"});
+  const row=reason=>ratings.getByRole("row").filter({hasText:reason}).getByRole("cell");
   const reviews=canary.getByRole("region",{name:"Live briefing reviews"});
   const publish=reviews.getByRole("region",{name:"Expected briefing"});
   const suppress=reviews.getByRole("region",{name:"Expected silence"});
   const refresh=page.getByRole("region",{name:"Evolution Lab",exact:true}).getByRole("button",{name:"Refresh",exact:true});
   await reviews.getByText(/Promotion paused/).waitFor();
   assert.match(await canary.textContent(),/12 Q&A runs/);
-  assert.match(await canary.textContent(),/7 Q&A runs/);
+  assert.match(await canary.textContent(),/8 Q&A runs/);
+  assert.deepEqual(await ratings.getByRole("rowheader").allTextContents(),
+    ["All negative ratings","Incorrect answer","Wrong tool","Missed context","Incomplete task","Slow response","Unclassified"]);
+  assert.deepEqual(await row("All negative ratings").allTextContents(),["25% (3 / 12)","25% (2 / 8)"]);
+  assert.deepEqual(await row("Wrong tool").allTextContents(),["0% (0 / 12)","25% (2 / 8)"]);
+  assert.deepEqual(await row("Slow response").allTextContents(),["25% (3 / 12)","0% (0 / 8)"]);
   assert.match(await publish.textContent(),/21 \/ 20 reviewed/);
   assert.match(await publish.textContent(),/14 \/ 20 reviewed/);
   assert.match(await suppress.textContent(),/16 \/ 20 reviewed/);
@@ -220,6 +230,7 @@ async function liveBriefingReviews(page,trial,checkWidth) {
   assert.match(await reviews.textContent(),/Failed runs affect health checks/);
   assert.equal(await reviews.getByRole("progressbar").count(),4);
   await checkWidth(320);
+  assert(await ratings.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
   assert(await reviews.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
   await checkWidth(1360);
   if (process.env.LAMP_REVIEW_SCREENSHOT) {
@@ -240,10 +251,23 @@ async function liveBriefingReviews(page,trial,checkWidth) {
   await refresh.click();
   await canary.getByText(/Live briefing reviews unavailable/).waitFor();
   delete trial.briefings;
+  trial.candidate_runs=0;
+  trial.feedback.candidate={...noRatings};
+  trial.feedback.baseline={...noRatings,unclassified:1};
   await refresh.click();
   await canary.getByText(/Live briefing reviews unavailable/).waitFor({state:"detached"});
   assert.equal(await reviews.count(),0);
   assert.equal(await canary.getByRole("progressbar").count(),2);
+  assert.deepEqual(await row("Unclassified").allTextContents(),["8.3% (1 / 12)","No runs"]);
+  delete trial.feedback.baseline.incorrect_answer;
+  await refresh.click();
+  const unavailable=canary.getByText(/Live negative ratings unavailable/);
+  await unavailable.waitFor();
+  assert.equal(await ratings.count(),0);
+  delete trial.feedback;
+  await refresh.click();
+  await unavailable.waitFor({state:"detached"});
+  assert.equal(await ratings.count(),0,"older services omit trial feedback");
   await checkWidth(1360);
 }
 
@@ -663,7 +687,7 @@ async function main() {
       await field("Use test set v1 for this campaign").check();
       await button("Run campaign").click();
       await page.getByText("Business app canary",{exact:true}).waitFor();
-      await liveBriefingReviews(page,trial,checkWidth);
+      await liveCanary(page,trial,checkWidth);
       await page.getByText("How business feedback starts a campaign",{exact:true}).click();
       await page.getByText(/one such campaign per 24 hours/).waitFor();
       await page.getByText(/Slow responses and unclassified reports count toward the trigger/).waitFor();

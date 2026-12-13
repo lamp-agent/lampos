@@ -59,7 +59,26 @@ function checkFeedbackCounts(campaign: EvolutionCampaign): EvolutionCampaign {
   const reasons = campaign?.business_feedback_reasons;
   const invalid = () => new LamposError(502, "Invalid campaign feedback counts", "invalid_response");
   if (!Number.isInteger(total) || total < 0 || total > 64) throw invalid();
-  const details = campaign.trial?.briefings;
+  const trial = campaign.trial;
+  if (trial?.feedback !== undefined) {
+    const feedback = trial.feedback;
+    if (campaign.rollout_status !== "CANARY_ACTIVE" || trial.business_traffic !== true ||
+        !feedback || typeof feedback !== "object" || Array.isArray(feedback) || Object.keys(feedback).length !== 2) {
+      throw new LamposError(502, "Invalid business trial feedback", "invalid_response");
+    }
+    const keys = [...feedbackReasons, "unclassified"] as const;
+    for (const side of ["baseline", "candidate"] as const) {
+      const counts = feedback[side];
+      const runs = trial[`${side}_runs`];
+      if (!Number.isSafeInteger(runs) || !counts || typeof counts !== "object" || Array.isArray(counts) ||
+          Object.keys(counts).length !== keys.length ||
+          keys.some(k => !Number.isSafeInteger(counts[k]) || counts[k] < 0) ||
+          keys.reduce((sum, k) => sum + counts[k], 0) > runs) {
+        throw new LamposError(502, "Invalid trial feedback counts", "invalid_response");
+      }
+    }
+  }
+  const details = trial?.briefings;
   if (details !== undefined) {
     if (!details || typeof details.requires_publish !== "boolean" || typeof details.requires_suppress !== "boolean" ||
         !(details.requires_publish || details.requires_suppress)) {

@@ -35,30 +35,37 @@ func briefingCounts(b wire.BriefingCohort) (briefingMetrics, error) {
 // A suite without chat cases needs no minimum chat population. Existing
 // adverse evidence in any observed population still has veto power.
 func DecisionWithBriefings(policy wire.Policy, active, canary Cohort, b *wire.BriefingTrial, requireChat bool) (string, error) {
-	gates, err := chatGates(active, canary, b == nil || requireChat)
+	v, err := (Conversations{Baseline: active, Candidate: canary}).Decide(policy, b, requireChat)
+	return v.Status, err
+}
+
+// Decide evaluates each observed reason alongside overall friction, execution
+// health and briefing decisions. Pending work can block promotion, not rollback.
+func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, requireChat bool) (Verdict, error) {
+	gates, err := t.gates(b == nil || requireChat)
 	if err != nil {
-		return "", err
+		return Verdict{}, err
 	}
 	if b == nil {
-		return decideRates(policy, gates, false)
+		return decideRates(policy, gates, t.Pending)
 	}
 	if !b.RequiresPublish && !b.RequiresSuppress {
-		return "", api.ErrInvalid
+		return Verdict{}, api.ErrInvalid
 	}
 	base, err := briefingCounts(b.Baseline)
 	if err != nil {
-		return "", err
+		return Verdict{}, err
 	}
 	candidate, err := briefingCounts(b.Candidate)
 	if err != nil {
-		return "", err
+		return Verdict{}, err
 	}
 	// Only these three rates exist. Testing an extra 0-vs-0 metric per
 	// population would make a strict zero margin impossible to establish.
 	gates = append(gates,
-		rateGate{true, base.health, candidate.health},
-		rateGate{b.RequiresPublish, base.publish, candidate.publish},
-		rateGate{b.RequiresSuppress, base.suppress, candidate.suppress},
+		rateGate{required: true, active: base.health, canary: candidate.health},
+		rateGate{required: b.RequiresPublish, active: base.publish, canary: candidate.publish},
+		rateGate{required: b.RequiresSuppress, active: base.suppress, canary: candidate.suppress},
 	)
-	return decideRates(policy, gates, b.Baseline.Pending > 0 || b.Candidate.Pending > 0)
+	return decideRates(policy, gates, t.Pending || b.Baseline.Pending > 0 || b.Candidate.Pending > 0)
 }

@@ -210,6 +210,7 @@ Content-Type: application/json
 | `business_feedback_count` | 自动建案时冻结的对话差评与简报误判总数，含未分类差评。手动建案为 0，即使后续使用业务流量。 |
 | `business_feedback_reasons` | 有分类票时才返回各原因的计数，包括五类对话原因和两类简报误判。总数减去分类计数之和就是未分类票数。新反馈与工作进程接管都不会重写这份快照。 |
 | `trial.business_traffic`、`trial.baseline_runs`、`trial.candidate_runs` | 灰度是否使用业务流量，以及两组已计入的对话运行数。简报单独计数。运行数不能当作独立用户数或负反馈票数。 |
+| `trial.feedback` | 业务灰度进行中，`baseline` 和 `candidate` 分别返回五类对话差评及 `unclassified` 的计数。没有投票的运行只进入分母。旧版服务可省略整个字段。 |
 | `trial.briefings` | 含事件题的业务灰度分别展示 `baseline` 和 `candidate` 的实时批次统计，按人工期望分组。 |
 
 例如，`business_feedback_count` 为 3，`business_feedback_reasons` 为 `{"wrong_tool":1,"false_negative":1}`，表示一次工具选择差评、一次漏报和一次未分类差评。进入提案阶段后，[架构师](../evolution/mutator/architect.go)从业务反馈中只收到总数和可用的分类统计。手动建案的架构师请求不含这两项。客户原文、真实事件载荷、参与者和房间标识、线上工具返回值不会随投票进入提案输入。业务团队仍需编写获准使用、已去标识的案例。
@@ -227,6 +228,10 @@ Content-Type: application/json
 ### 业务灰度分别检查哪些门槛
 
 [个人灰度](../evolution/storage/trial.go)生效且未过期时，创建者可以调用 `POST /agents/{agent_id}/evolution/{campaign_id}/start-trial` 创建或复用两个独立任务，分别试用基线和候选。该操作保留主会话，不自动发起推理。业务灰度拒绝这个入口，个人试用不能补足业务样本。业务新房间按稳定分桶分配，已有未分配房间在首次合格运行时固定到基线，仍有效的旧分配继续生效。设置 `max_canary_days` 后，到期仍无法作出决定会回滚。
+
+**对话按各版本全部合格运行计算差评率。** 例如两个版本各有 100 次运行，各收到 20 张差评。基线全部是响应慢，候选全部是工具选错。总差评率持平，但 `wrong_tool` 从 0% 上升到 20%。当 `max_friction_rate_delta` 为 0.05 且未启用统计检验时，[灰度判定](../evolution/rollout/watch.go)会回滚候选，活动的 `reason` 中会注明 `wrong_tool`。
+
+每个至少出现过一次的明确原因都独立比较。原因包括 `incorrect_answer`、`wrong_tool`、`missed_context`、`incomplete_task` 和 `slow_response`。慢响应表示参与者感受，不能据此推断 P95 延迟。未分类差评计入总摩擦，单独列出供观察。未投影的反馈会阻止晋升。两组都没有某种差评时，该原因不增加统计门槛。启用统计检验后，证据不足时继续观察，直至作出决定或达到设定的截止时间。
 
 按[活动锁定的套件](RSI_ITERATION.md#inspect-a-business-trial)读取 `trial.briefings`。两组均返回 `true_positives`、`false_negatives`、`true_negatives`、`false_positives`、`failed`、`pending`。以人工期望决定分母，**基线与候选各自满足每项必需的 `min_canary_runs`**。
 

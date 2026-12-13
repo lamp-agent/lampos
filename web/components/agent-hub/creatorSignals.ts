@@ -134,17 +134,46 @@ export function feedbackLabel(count?: number) {
   return count === 1 ? "1 issue report" : count + " issue reports";
 }
 
-const feedbackLabels = {
+const ratingLabels = {
   incorrect_answer: "Incorrect answer",
   wrong_tool: "Wrong tool",
   missed_context: "Missed context",
   incomplete_task: "Incomplete task",
   slow_response: "Slow response",
+} as const;
+const feedbackLabels = {
+  ...ratingLabels,
   false_positive: "False alarm · 误报",
   false_negative: "Missed briefing · 漏报",
 } as const;
 type FeedbackReason = keyof typeof feedbackLabels;
 export type FeedbackReasons = Partial<Record<FeedbackReason, number>>;
+
+const liveLabels = {...ratingLabels, unclassified:"Unclassified"};
+type LiveReason = keyof typeof liveLabels;
+type LiveRatings = Record<LiveReason, number>;
+export type FeedbackTrial = { baseline: LiveRatings; candidate: LiveRatings };
+
+// Each eligible Q&A run can receive at most one negative rating. Unclassified
+// ratings are explicit here, unlike the partial counts at campaign admission.
+export function liveFeedbackRows(trial: FeedbackTrial, baselineRuns: number, candidateRuns: number) {
+  const reasons = Object.keys(liveLabels) as LiveReason[];
+  function total(arm: LiveRatings, runs: number) {
+    if (!arm || !Number.isSafeInteger(runs) || runs < 0 || Object.keys(arm).length !== reasons.length) return null;
+    let count = 0;
+    for (const key of reasons) {
+      if (!Number.isSafeInteger(arm[key]) || arm[key] < 0) return null;
+      count += arm[key];
+    }
+    return count <= runs ? count : null;
+  }
+  const baseline = total(trial?.baseline,baselineRuns), candidate = total(trial?.candidate,candidateRuns);
+  if (baseline === null || candidate === null) return null;
+  return [
+    {label:"All negative ratings",baseline,candidate},
+    ...reasons.map(key => ({label:liveLabels[key],baseline:trial.baseline[key],candidate:trial.candidate[key]})),
+  ];
+}
 
 // A missing breakdown on an older campaign tells us nothing about which
 // ratings were classified. Never project arbitrary labels or partial totals.

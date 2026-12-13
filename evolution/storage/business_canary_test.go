@@ -134,7 +134,10 @@ func TestBusinessCanaryBoundRoomsAndRevocation(t *testing.T) {
 	// Neither the owner's personal runs nor another app using the same Agent
 	// are valid substitutes for the target app's live traffic.
 	outcome(t, db, a, a.sid, 1, false)
-	submit(ordinary, "old", "other", 1)
+	unenrolled := submit(ordinary, "old", "other", 1)
+	if err := repo.RecordNegativeFeedbackWithReason(api.WithInitiatingParticipant(ctx, actor), ordinary, unenrolled.RunID, api.FeedbackWrongTool); err != nil {
+		t.Fatal(err)
+	}
 	baseline := submit(business, "old", "baseline", 1)
 	var assigned int
 	if err := db.QueryRowContext(ctx, "SELECT evolution_version FROM sessions WHERE id=$1", baseline.SessionID).Scan(&assigned); err != nil || assigned != 1 {
@@ -154,6 +157,7 @@ func TestBusinessCanaryBoundRoomsAndRevocation(t *testing.T) {
 	tick()
 	rows, err := s.List(ctx, a.scope, a.agent)
 	if err != nil || len(rows) != 1 || rows[0].Trial == nil || !rows[0].Trial.BusinessTraffic ||
+		rows[0].Trial.Feedback == nil || *rows[0].Trial.Feedback != (wire.ConversationFeedbackTrial{}) ||
 		rows[0].Trial.BaselineRuns != 1 || rows[0].Trial.CandidateRuns != 1 || rows[0].Trial.BaselineSessionID != "" || rows[0].Trial.Briefings != nil {
 		t.Fatalf("incorrect cohort totals: %+v, %v", rows, err)
 	}

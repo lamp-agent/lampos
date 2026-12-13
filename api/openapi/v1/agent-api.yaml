@@ -2865,6 +2865,32 @@ components:
       oneOf:
         - {$ref: '#/components/schemas/FeedbackReason'}
         - {type: string, enum: [false_positive, false_negative]}
+    CanaryFeedbackArm:
+      type: object
+      additionalProperties: false
+      required: [incorrect_answer, wrong_tool, missed_context, incomplete_task, slow_response, unclassified]
+      description: >
+        Negative conversation ratings in this arm. Each run contributes at most once.
+        The six counts sum to at most the corresponding baseline_runs or candidate_runs.
+        All six counts are zero when no eligible run has received a negative rating.
+      properties:
+        incorrect_answer: {type: integer, format: int64, minimum: 0}
+        wrong_tool: {type: integer, format: int64, minimum: 0}
+        missed_context: {type: integer, format: int64, minimum: 0}
+        incomplete_task: {type: integer, format: int64, minimum: 0}
+        slow_response: {type: integer, format: int64, minimum: 0}
+        unclassified: {type: integer, format: int64, minimum: 0, description: Negative ratings submitted without a reason.}
+    CanaryFeedback:
+      type: object
+      additionalProperties: false
+      required: [baseline, candidate]
+      description: >
+        Live conversation ratings for an active business canary. Older servers may omit this field.
+        Briefing reviews are tracked separately in trial.briefings. These counts are independent
+        of the campaign's frozen business_feedback_count and business_feedback_reasons.
+      properties:
+        baseline: {$ref: '#/components/schemas/CanaryFeedbackArm'}
+        candidate: {$ref: '#/components/schemas/CanaryFeedbackArm'}
     CanaryBriefingArm:
       type: object
       additionalProperties: false
@@ -2899,6 +2925,13 @@ components:
       type: object
       additionalProperties: false
       required: [campaign_id, agent_id, baseline_version, business_feedback_count, rollout_status, policy, created_at, updated_at]
+      if:
+        required: [trial]
+        properties:
+          trial: {required: [feedback]}
+      then:
+        properties:
+          rollout_status: {const: CANARY_ACTIVE}
       properties:
         campaign_id: {$ref: '#/components/schemas/EvolutionUUID'}
         agent_id: {type: string}
@@ -2924,12 +2957,18 @@ components:
           description: Creator-only active rollout progress. Conversation totals and business briefing counts are separate. Session IDs appear after the creator opens a personal pair.
           additionalProperties: false
           required: [baseline_runs, candidate_runs]
+          dependentSchemas:
+            feedback:
+              required: [business_traffic]
+              properties:
+                business_traffic: {const: true}
           properties:
             baseline_session_id: {$ref: '#/components/schemas/EvolutionUUID'}
             candidate_session_id: {$ref: '#/components/schemas/EvolutionUUID'}
             baseline_runs: {type: integer, minimum: 0}
             candidate_runs: {type: integer, minimum: 0}
             business_traffic: {type: boolean, description: Only enrolled business traffic is counted. Personal comparison tasks are disabled.}
+            feedback: {$ref: '#/components/schemas/CanaryFeedback'}
             briefings: {$ref: '#/components/schemas/CanaryBriefings'}
             archived: {type: boolean, description: At least one task was archived and the pair cannot be reopened.}
             deadline: {type: string, format: date-time}

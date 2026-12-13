@@ -192,6 +192,20 @@ rule to the frozen baseline across takeover, approval and promotion.
 
 ### Inspect a business trial
 
+The [conversation projection](../evolution/storage/trial.go) reads the
+enrolled outcomes, projected ratings and pending inbox together. The
+creator and watchdog use the same aggregate. In `trial.feedback`, each
+observed [rating category](BUSINESS_CANARY.md#compare-negative-ratings-during-a-trial)
+has the same denominator as its arm's overall conversation friction rate.
+The statistical gate applies per metric. Reasons absent from both arms
+add no test. A still-pending projection blocks promotion. A confirmed
+regression can trigger rollback even with pending work.
+
+The projection uses the existing business enrollment and per-run feedback
+index. No schema conversion is required. When upgrading, drain older
+watchdogs before relying on the additional checks. An older watchdog can
+still promote on aggregate rates alone, including during a mixed rollout.
+
 An active business canary with event cases reports
 [`trial.briefings`](../evolution/storage/briefings.go). Read these
 counts separately from the conversation totals `baseline_runs` and

@@ -133,6 +133,44 @@ class TestLamposClient(unittest.TestCase):
                 client.list_evolution_campaigns("writer")
             self.assertEqual((invalid.exception.status, invalid.exception.code), (502, "invalid_response"))
 
+    def test_live_trial_feedback_is_bounded_per_arm_independently_of_admission(self):
+        client = LamposClient("https://example.test")
+        campaign = FIXTURE["campaigns"][0]
+        empty = dict.fromkeys((*FEEDBACK_REASONS, "unclassified"), 0)
+        feedback = {"baseline": {**empty, "wrong_tool": 2, "unclassified": 1},
+                    "candidate": {**empty, "missed_context": 3, "slow_response": 1}}
+        trial = {**campaign["trial"], "feedback": feedback}
+        no_votes = {"business_traffic": True, "baseline_runs": 0, "candidate_runs": 0,
+                    "feedback": {"baseline": empty, "candidate": empty}}
+        # Seven live ratings are valid even with five frozen at admission.
+        for valid in (trial, no_votes, campaign["trial"], FIXTURE["trial"]):
+            rows = [{**campaign, "trial": valid}]
+            with patch("urllib.request.urlopen", return_value=Response(json.dumps(rows).encode())):
+                self.assertEqual(client.list_evolution_campaigns("writer"), rows)
+
+        invalid_feedback = [
+            None, [], {"baseline": empty}, {"candidate": empty}, {**feedback, "extra": empty},
+            {**feedback, "baseline": {**empty, "false_positive": 1}},
+            {**feedback, "candidate": {key: 0 for key in FEEDBACK_REASONS}},
+            *({**feedback, "baseline": {**empty, "incorrect_answer": n}} for n in (-1, True, 1.5, "0", None)),
+        ]
+        for invalid in (
+            {**trial, "baseline_runs": 2, "candidate_runs": 5}, {**trial, "baseline_runs": 4, "candidate_runs": 3},
+            {**trial, "candidate_runs": 4.5}, {**no_votes, "baseline_runs": True},
+            {**trial, "business_traffic": False}, {**FIXTURE["trial"], "feedback": no_votes["feedback"]},
+            *({**trial, "feedback": value} for value in invalid_feedback),
+        ):
+            body = Response(json.dumps([{**campaign, "trial": invalid}]).encode())
+            with self.subTest(trial=invalid), patch("urllib.request.urlopen", return_value=body):
+                with self.assertRaises(LamposError) as error:
+                    client.list_evolution_campaigns("writer")
+                self.assertEqual((error.exception.status, error.exception.code), (502, "invalid_response"))
+
+        decided = {**campaign, "trial": trial, "rollout_status": "PROMOTED"}
+        with (patch("urllib.request.urlopen", return_value=Response(json.dumps(decided).encode())),
+              self.assertRaises(LamposError)):
+            client.decide_evolution("writer", campaign["campaign_id"], "approve")
+
     def test_reject_invalid_payload(self):
         client = LamposClient("http://localhost")
         with patch("urllib.request.urlopen") as send:

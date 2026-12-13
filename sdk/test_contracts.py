@@ -120,6 +120,36 @@ def verify_case_continuation(agent, row):
         raise AssertionError("Continuation accepted on a graded answer-only case")
 
 
+def verify_trial_feedback(agent, fixtures):
+    """Only active business campaigns may carry live conversation ratings."""
+    schemas = agent["components"]["schemas"]
+    validator = jsonschema.Draft202012Validator({
+        "components": agent["components"], "$ref": "#/components/schemas/EvolutionCampaign",
+    })
+    campaign = fixtures["campaigns"][0]
+    trial = campaign["trial"]
+    empty = dict.fromkeys([*schemas["FeedbackReason"]["enum"], "unclassified"], 0)
+    feedback = {"baseline": empty, "candidate": {**empty, "unclassified": 1, "wrong_tool": 1}}
+    active = {**trial, "feedback": feedback}
+    validator.validate(campaign)
+    validator.validate({**campaign, "trial": fixtures["trial"]})
+    validator.validate({**campaign, "trial": active})
+    invalid_feedback = [
+        None, {"baseline": empty}, {"candidate": empty}, {**feedback, "other": empty},
+        {**feedback, "baseline": {**empty, "false_positive": 1}},
+        *({**feedback, "candidate": {k: 0 for k in empty if k != missing}} for missing in empty),
+        *({**feedback, "baseline": {**empty, "unclassified": n}} for n in (-1, True, 1.5, None)),
+    ]
+    for invalid in (
+        {**campaign, "rollout_status": "PROMOTED", "trial": active},
+        {**campaign, "trial": {**fixtures["trial"], "feedback": feedback}},
+        {**campaign, "trial": {**active, "business_traffic": False}},
+        *({**campaign, "trial": {**trial, "feedback": value}} for value in invalid_feedback),
+    ):
+        if validator.is_valid(invalid):
+            raise AssertionError(f"Invalid trial feedback accepted by the Agent API schema: {invalid}")
+
+
 def verify_event_assessments(agent, fixtures):
     """Check the distinction between missing reports, null rates and measured zeros."""
     paths = agent["paths"]
@@ -195,6 +225,7 @@ def verify_contracts():
     verify_agent_paths(registry, origin, docs)
     verify_case_effort(agent, fixtures["graded"]["cases"][0])
     verify_case_continuation(agent, fixtures["graded"]["cases"][0])
+    verify_trial_feedback(agent, fixtures)
     verify_event_assessments(agent, fixtures)
     verify_schema_grading(agent, fixtures)
     statuses = docs["gateway.yaml"]["components"]["schemas"]["Run"]["properties"]["status"]["enum"]

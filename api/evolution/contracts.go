@@ -204,14 +204,34 @@ type Candidate struct {
 // the owner's independent direct tasks. It contains no participant identifiers
 // or evidence from other users.
 type CanaryTrial struct {
-	BusinessTraffic    bool           `json:"business_traffic,omitempty"`
-	Briefings          *BriefingTrial `json:"briefings,omitempty"`
-	BaselineSessionID  string         `json:"baseline_session_id,omitempty"`
-	CandidateSessionID string         `json:"candidate_session_id,omitempty"`
-	BaselineRuns       int64          `json:"baseline_runs"`
-	CandidateRuns      int64          `json:"candidate_runs"`
-	Archived           bool           `json:"archived,omitempty"`
-	Deadline           *time.Time     `json:"deadline,omitempty"`
+	BusinessTraffic    bool                       `json:"business_traffic,omitempty"`
+	Feedback           *ConversationFeedbackTrial `json:"feedback,omitempty"`
+	Briefings          *BriefingTrial             `json:"briefings,omitempty"`
+	BaselineSessionID  string                     `json:"baseline_session_id,omitempty"`
+	CandidateSessionID string                     `json:"candidate_session_id,omitempty"`
+	BaselineRuns       int64                      `json:"baseline_runs"`
+	CandidateRuns      int64                      `json:"candidate_runs"`
+	Archived           bool                       `json:"archived,omitempty"`
+	Deadline           *time.Time                 `json:"deadline,omitempty"`
+}
+
+// ConversationFeedbackTrial contains only projected negative votes for live
+// business traffic. The denominators are the corresponding trial run counts.
+// The admission snapshot in Campaign.BusinessFeedbackReasons stays fixed.
+type ConversationFeedbackTrial struct {
+	Baseline  ConversationFeedbackCohort `json:"baseline"`
+	Candidate ConversationFeedbackCohort `json:"candidate"`
+}
+
+// A run can contribute to at most one bucket. Unclassified means a negative
+// vote without a reason. Runs without a vote contribute to no bucket.
+type ConversationFeedbackCohort struct {
+	IncorrectAnswer int64 `json:"incorrect_answer"`
+	WrongTool       int64 `json:"wrong_tool"`
+	MissedContext   int64 `json:"missed_context"`
+	IncompleteTask  int64 `json:"incomplete_task"`
+	SlowResponse    int64 `json:"slow_response"`
+	Unclassified    int64 `json:"unclassified"`
 }
 
 // BriefingTrial is projected only for a business campaign whose pinned

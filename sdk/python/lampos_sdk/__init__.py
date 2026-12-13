@@ -38,9 +38,12 @@ from .types import (
     FEEDBACK_REASONS,
     BusinessFeedbackReason,
     EvolutionCampaign,
+    EvolutionTrial,
     FeedbackReason,
     TrialBriefingCounts,
     TrialBriefings,
+    TrialFeedback,
+    TrialFeedbackCounts,
 )
 
 __all__ = [
@@ -75,6 +78,7 @@ __all__ = [
     "EvalTurnCheck",
     "EvolutionCampaign",
     "EvolutionPolicy",
+    "EvolutionTrial",
     "ExternalReceipt",
     "FeedbackReason",
     "LamposBusinessClient",
@@ -83,6 +87,8 @@ __all__ = [
     "StreamEvent",
     "TrialBriefingCounts",
     "TrialBriefings",
+    "TrialFeedback",
+    "TrialFeedbackCounts",
     "compare_event_metrics",
     "verify_business_webhook",
 ]

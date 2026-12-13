@@ -215,6 +215,22 @@ class ConnectorCatalog(TypedDict):
     configured_providers: list[str]
 
 
+class TrialFeedbackCounts(TypedDict):
+    incorrect_answer: int
+    wrong_tool: int
+    missed_context: int
+    incomplete_task: int
+    slow_response: int
+    unclassified: int
+
+
+class TrialFeedback(TypedDict):
+    """Live negative conversation ratings in an active business canary."""
+
+    baseline: TrialFeedbackCounts
+    candidate: TrialFeedbackCounts
+
+
 class TrialBriefingCounts(TypedDict):
     pending: int
     failed: int
@@ -232,6 +248,7 @@ class TrialBriefings(TypedDict):
 
 
 class _TrialSessions(TypedDict, total=False):
+    feedback: TrialFeedback
     briefings: TrialBriefings
     business_traffic: bool
     deadline: str

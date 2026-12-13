@@ -4,7 +4,7 @@ import { api, errorMessage, GatewayError, jsonBody, type Session } from "../../l
 import { fingerprint, listSuites, suiteLabel, type Suite } from "./quality";
 import { CanaryBriefings } from "./CanaryBriefings";
 import type { BriefingTrial } from "./eventMetrics";
-import { diagnosticOnly, diagnosisReason, distinctConversationHelp, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, type FeedbackReasons } from "./creatorSignals";
+import { diagnosticOnly, diagnosisReason, distinctConversationHelp, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, liveFeedbackRows, type FeedbackReasons, type FeedbackTrial } from "./creatorSignals";
 
 type Mode = "DISABLED" | "SUGGEST_ONLY" | "AUTO_CANARY";
 type Policy = {
@@ -38,7 +38,7 @@ type Campaign = {
   diagnosis_summary?: string; reason?: string; candidates?: Candidate[]; created_at: string;
   trial?: {
     baseline_session_id?: string; candidate_session_id?: string; baseline_runs: number; candidate_runs: number;
-    business_traffic?: boolean; briefings?: BriefingTrial; archived?: boolean; deadline?: string;
+    business_traffic?: boolean; feedback?: FeedbackTrial; briefings?: BriefingTrial; archived?: boolean; deadline?: string;
   };
 };
 const labels: Record<string,string> = { PROMPT: "Prompt and tool guidance", SKILL_CRYSTALLIZATION: "Skills", HARNESS_TUNING: "Run limits" };
@@ -191,6 +191,33 @@ function CampaignDiagnosis({ campaign }: { campaign: Campaign }) {
     {campaign.diagnosis_summary && <p>{campaign.diagnosis_summary}</p>}
     {campaign.reason && <p>{explainOutcome(campaign.reason)}</p>}
   </>;
+}
+
+function RatingRate({ count, runs }: { count: number; runs: number }) {
+  if (!runs) return <td>No runs</td>;
+  const rate = count / runs;
+  return <td>{count && rate < 0.001 ? "<0.1%" : count < runs && rate > 0.999 ? ">99.9%" : percent(rate)}
+    {" "}<small>({count} / {runs})</small></td>;
+}
+
+function CanaryFeedback({ trial }: { trial: NonNullable<Campaign["trial"]> }) {
+  const { feedback, baseline_runs, candidate_runs } = trial;
+  if (trial.business_traffic !== true || feedback === undefined) return null;
+  const rows = liveFeedbackRows(feedback,baseline_runs,candidate_runs);
+  if (!rows) return <p role="status">Live negative ratings unavailable. <span lang="zh-CN">暂无可核实的灰度差评数据。</span></p>;
+  return <section className="canary-feedback">
+    <strong>Live negative ratings · <span lang="zh-CN">灰度问答差评</span></strong>
+    <p>Rates use all eligible Q&amp;A runs for each version during the canary. Each named reason is checked separately. Unclassified ratings count toward overall friction.</p>
+    <p lang="zh-CN">分母为该版本灰度期间的全部合格问答运行次数。每种明确原因单独检查，未分类差评计入总摩擦。建案时的历史反馈另计。</p>
+    <table aria-label="Live negative ratings">
+      <thead><tr><th scope="col">Reason</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
+      <tbody>{rows.map(row => <tr key={row.label}>
+        <th scope="row">{row.label}</th>
+        <RatingRate count={row.baseline} runs={baseline_runs}/>
+        <RatingRate count={row.candidate} runs={candidate_runs}/>
+      </tr>)}</tbody>
+    </table>
+  </section>;
 }
 
 function CampaignSource({ campaign }: { campaign: Campaign }) {
@@ -347,7 +374,8 @@ export function EvolutionLab({ agent, installed, onSession, expectedSuite, onStu
         {hasBriefings(c) ? <small>The minimum of {c.policy.min_canary_runs || 20} Q&amp;A runs per version applies only when this test set includes conversations.
           {" "}<span lang="zh-CN">有问答题才要求最低问答量。</span></small> :
         <small>{c.trial.business_traffic ? "Only eligible runs from real user messages count here, including failures." :
-          "Counts include eligible runs across the campaign, including failures."} Promotion still requires both quality gates.</small>}
+          "Counts include eligible runs across the campaign, including failures."} Promotion also depends on friction and failure rates.</small>}
+        <CanaryFeedback trial={c.trial}/>
         {c.trial.business_traffic === true && c.trial.briefings !== undefined &&
           <CanaryBriefings trial={c.trial.briefings} minimum={c.policy.min_canary_runs || 20}
             baseline={c.baseline_version} candidate={c.winning_version}/>}

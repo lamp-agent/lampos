@@ -36,6 +36,8 @@ from .types import (
     TimelineOperation,
     TimelinePreview,
     TrialBriefingCounts,
+    TrialFeedback,
+    TrialFeedbackCounts,
 )
 
 _TERMINAL = {"COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"}
@@ -113,6 +115,13 @@ def _valid_case_verdict(row: object) -> bool:
     return True
 
 
+def _valid_trial_feedback_arm(counts: object, runs: object) -> bool:
+    return (type(runs) is int and isinstance(counts, dict)
+            and counts.keys() == TrialFeedbackCounts.__required_keys__
+            and all(type(n) is int and n >= 0 for n in counts.values())
+            and sum(counts.values()) <= runs)
+
+
 def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
     total = campaign["business_feedback_count"]
     reasons = campaign.get("business_feedback_reasons", {})
@@ -121,6 +130,14 @@ def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
             or sum(reasons.values()) > total):
         raise LamposError(502, "Invalid campaign feedback counts", "invalid_response")
     trial = campaign.get("trial")
+    if isinstance(trial, dict) and "feedback" in trial:
+        feedback = trial["feedback"]
+        if (campaign["rollout_status"] != "CANARY_ACTIVE" or trial.get("business_traffic") is not True
+                or not isinstance(feedback, dict) or feedback.keys() != TrialFeedback.__required_keys__):
+            raise LamposError(502, "Invalid business trial feedback", "invalid_response")
+        if (not _valid_trial_feedback_arm(feedback["baseline"], trial.get("baseline_runs"))
+                or not _valid_trial_feedback_arm(feedback["candidate"], trial.get("candidate_runs"))):
+            raise LamposError(502, "Invalid trial feedback counts", "invalid_response")
     if isinstance(trial, dict) and "briefings" in trial:
         details = trial["briefings"]
         if (not isinstance(details, dict) or type(details.get("requires_publish")) is not bool

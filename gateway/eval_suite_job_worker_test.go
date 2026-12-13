@@ -439,20 +439,28 @@ type trialUsageProbe struct {
 	reservations []quota.Reservation
 	settled      []int64
 	settledOps   []string
+	reserveErr   error
+	settleErr    error
 }
 
 func (l *trialUsageProbe) Reserve(ctx context.Context, scope quota.Scope, limits quota.Limits, charge quota.Charge) (quota.Reservation, error) {
 	r, err := l.Ledger.Reserve(ctx, scope, limits, charge)
 	if err == nil {
 		l.reservations = append(l.reservations, r)
+	} else {
+		l.reserveErr = err
 	}
 	return r, err
 }
 
 func (l *trialUsageProbe) Settle(ctx context.Context, r quota.Reservation, total int64) error {
+	if err := l.Ledger.Settle(ctx, r, total); err != nil {
+		l.settleErr = err
+		return err
+	}
 	l.settled = append(l.settled, total)
 	l.settledOps = append(l.settledOps, r.Charge.Operation)
-	return l.Ledger.Settle(ctx, r, total)
+	return nil
 }
 
 func TestCreatorEvalWorkerBillsCreatorOnce(t *testing.T) {

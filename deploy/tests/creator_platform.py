@@ -249,7 +249,58 @@ def companion(env):
           flush=True)
 
 
-def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None):
+FEEDBACK_BUCKETS = (*creator_feedback.ALL_REASONS, "slow_response", "unclassified")
+
+
+def check_live_feedback(trial):
+    feedback = trial.get("feedback")
+    check(trial.get("business_traffic") is True and isinstance(feedback, dict)
+          and feedback.keys() == {"baseline", "candidate"}, "missing business conversation cohorts")
+    for side, counts in feedback.items():
+        total = trial[side + "_runs"]
+        check(type(total) is int and total >= 0 and isinstance(counts, dict)
+              and counts.keys() == set(FEEDBACK_BUCKETS)
+              and all(type(n) is int and n >= 0 for n in counts.values())
+              and sum(counts.values()) <= total, "invalid negative ratings in the " + side + " cohort")
+
+
+def category_regression(turn, campaign, runs, observed, winner, minimum):
+    # A fresh room is assigned at random. Use additional messages in pinned
+    # rooms to balance denominators without sampling until a lucky split.
+    per_side = max(observed.values()) + 2
+    check(per_side < minimum, "clean traffic could promote before the category comparison")
+    ballots = {"baseline": [], "candidate": []}
+    for side, version in (("baseline", 1), ("candidate", winner)):
+        _, room, _, identifier = runs[version]
+        for n in range(observed[version], per_side):
+            revision, run, target, actor = turn(identifier, f"rating-{n}")
+            check(revision == version and target == room, "follow-up escaped its assigned cohort")
+            ballots[side].append((run, actor))
+
+    def projection():
+        active = campaign("CANARY_ACTIVE", min_projected=2 * per_side)
+        trial = active["trial"]
+        check(trial["baseline_runs"] == trial["candidate_runs"] == per_side
+              and active["business_feedback_count"] == 0 and not active.get("business_feedback_reasons"),
+              "unequal denominators or live feedback changed the frozen admission evidence")
+        return trial["feedback"]
+
+    expected = {side: dict.fromkeys(FEEDBACK_BUCKETS, 0) for side in ballots}
+    check(projection() == expected, "unrated traffic was counted as unclassified")
+    # Project each baseline vote first. A transient lead by the candidate
+    # in the aggregate rate would otherwise be a separate rollback cause.
+    for side, index, reason in (("baseline", 0, None), ("candidate", 0, None),
+                                ("baseline", 1, "slow_response")):
+        creator_feedback.vote(*ballots[side][index], reason)
+        expected[side][reason or "unclassified"] += 1
+        until(lambda: projection() == expected, "one projected rating per run", seconds=30)
+    # The final write equalizes the totals at two votes each. The new
+    # category is the only regression. Rollback can precede the next GET.
+    creator_feedback.vote(*ballots["candidate"][1], "wrong_tool")
+    return per_side
+
+
+def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None, compare_categories=False):
     agent = env.agent_id
     schema = agent == creator_schema.AGENT
     studio = env.bff + "/agents/" + agent
@@ -351,6 +402,8 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
             check(current["rollout_status"] not in ("PROMOTED", "ROLLED_BACK") or
                   current["rollout_status"] == want, "unexpected rollout decision " + current["rollout_status"])
             if current["rollout_status"] == want:
+                if want == "CANARY_ACTIVE":
+                    check_live_feedback(current["trial"])
                 if min_projected:
                     trial = current.get("trial", {})
                     if not (trial.get("business_traffic") and trial["baseline_runs"] and trial["candidate_runs"]):
@@ -434,9 +487,11 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
         return version, run, room, headers
 
     runs = {}
+    observed = {1: 0, winner: 0}
     for i in range(36):
         version, run, room, headers = turn(i)
         check(version in (1, winner), "unexpected cohort revision")
+        observed[version] += 1
         runs[version] = (run, room, headers, i)
         if len(runs) == 2:
             break
@@ -444,11 +499,16 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     active = campaign("CANARY_ACTIVE", min_projected=i + 1)
     check(active["trial"]["candidate_runs"] + active["trial"]["baseline_runs"] == i + 1,
           "traffic counted twice or omitted")
+    check(active["trial"]["baseline_runs"] == observed[1] and active["trial"]["candidate_runs"] == observed[winner]
+          and not any(sum(arm.values()) for arm in active["trial"]["feedback"].values()),
+          "unrated traffic entered the wrong arm or contributed feedback")
     run, room, headers, identifier = runs[winner]
     # Feedback for this failed candidate must never train the next baseline.
     if events:
         inventory = creator_briefings.Inventory(env, model, private)
         inventory.reject(campaign, i + 1, runs[1], runs[winner])
+    elif compare_categories:
+        per_side = category_regression(turn, campaign, runs, observed, winner, policy["min_canary_runs"])
     else:
         creator_feedback.vote(run, headers, "incorrect_answer" if schema else "slow_response")
     manual = campaign("ROLLED_BACK")
@@ -458,6 +518,11 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     check(version == 1 and restored_room == room, "existing customer did not return to baseline behavior")
     check("private customer message" not in json.dumps(call(evolution + "/campaigns", token=owner)),
           "customer text reached creator report")
+    if compare_categories:
+        check("wrong_tool" in manual.get("reason", "") and "trial" not in manual,
+              "category rollback did not name the regression or retained a live trial")
+        print(f"Canary · 2/{per_side} negative ratings on each arm · new wrong_tool rolled back", flush=True)
+        return
     signal = "reviewed false positive" if events else "negative feedback"
     print(f"{agent} v1 · suite v1 · {len(cases)} failed cases · 2 generations · winner v{winner} · "
           f"{i+1} app turns · {signal} rolled back", flush=True)
@@ -567,6 +632,10 @@ if __name__ == "__main__":
         companion(env)
     with creator_tools.tool_stack() as (env, model, orders):
         scenario(env, model, orders)
+    # A baseline rating can open a later campaign. Keep it independent of
+    # the existing single-vote admission and promotion tests.
+    with creator_tools.tool_stack() as (env, model, orders):
+        scenario(env, model, orders, compare_categories=True)
     # Each automatic campaign consumes its feedback and starts a 24-hour cooldown.
     for gap in creator_feedback.ORDER_GAPS:
         with creator_tools.tool_stack() as (env, model, orders):

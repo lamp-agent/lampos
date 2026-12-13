@@ -254,6 +254,14 @@ export type FeedbackReason = typeof feedbackReasons[number];
 export const businessFeedbackReasons = Object.freeze([...feedbackReasons, "false_positive", "false_negative"] as const);
 export type BusinessFeedbackReason = typeof businessFeedbackReasons[number];
 
+export type TrialFeedbackCounts = Record<FeedbackReason | "unclassified", number>;
+
+/** Live negative conversation ratings in an active business canary. */
+export interface TrialFeedback {
+  baseline: TrialFeedbackCounts;
+  candidate: TrialFeedbackCounts;
+}
+
 export interface TrialBriefingCounts {
   pending: number;
   failed: number;
@@ -270,6 +278,18 @@ export interface TrialBriefings {
   candidate: TrialBriefingCounts;
 }
 
+export interface EvolutionTrial {
+  feedback?: TrialFeedback;
+  briefings?: TrialBriefings;
+  business_traffic?: boolean;
+  deadline?: string;
+  archived?: boolean;
+  baseline_session_id?: string;
+  candidate_session_id?: string;
+  baseline_runs: number;
+  candidate_runs: number;
+}
+
 export interface EvolutionCampaign {
   agent_suite?: import("./creator.js").EvalSuiteRef;
   diagnosis_summary?: string;
@@ -283,16 +303,7 @@ export interface EvolutionCampaign {
   winning_version?: number;
   rollout_status: string;
   policy: import("./creator.js").EvolutionPolicy;
-  trial?: {
-    briefings?: TrialBriefings;
-    business_traffic?: boolean;
-    deadline?: string;
-    archived?: boolean;
-    baseline_session_id?: string;
-    candidate_session_id?: string;
-    baseline_runs: number;
-    candidate_runs: number;
-  };
+  trial?: EvolutionTrial;
   reason?: string;
   candidates?: Record<string, unknown>[];
   created_at: string;

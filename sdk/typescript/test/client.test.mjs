@@ -112,6 +112,42 @@ test("inconsistent feedback counts cannot become a campaign report", async () =>
   }
 });
 
+test("live trial feedback is bounded per arm independently of admission", async () => {
+  const [campaign] = fixture.campaigns;
+  const empty = Object.fromEntries([...feedbackReasons, "unclassified"].map(key => [key, 0]));
+  const feedback = {
+    baseline: { ...empty, wrong_tool: 2, unclassified: 1 },
+    candidate: { ...empty, missed_context: 3, slow_response: 1 },
+  };
+  const trial = { ...campaign.trial, feedback };
+  const noVotes = {
+    business_traffic: true, baseline_runs: 0, candidate_runs: 0, feedback: { baseline: empty, candidate: empty },
+  };
+  const client = body => new LamposClient({ baseUrl: "https://example.test", fetchImpl: async () => Response.json(body) });
+  // Seven live ratings are valid even with five frozen at admission.
+  for (const valid of [trial, noVotes, campaign.trial, fixture.trial]) {
+    const rows = [{ ...campaign, trial: valid }];
+    assert.deepEqual(await client(rows).listEvolutionCampaigns("writer"), rows);
+  }
+  const invalidFeedback = [
+    null, [], { baseline: empty }, { candidate: empty }, { ...feedback, extra: empty },
+    { ...feedback, baseline: { ...empty, false_positive: 1 } },
+    { ...feedback, candidate: { ...empty, unclassified: undefined } },
+    ...[-1, true, 1.5, "0", null].map(n => ({ ...feedback, baseline: { ...empty, incorrect_answer: n } })),
+  ];
+  const expected = { status: 502, code: "invalid_response" };
+  for (const invalid of [
+    { ...trial, baseline_runs: 2, candidate_runs: 5 }, { ...trial, baseline_runs: 4, candidate_runs: 3 },
+    { ...trial, candidate_runs: 4.5 }, { ...noVotes, baseline_runs: true },
+    { ...trial, business_traffic: false }, { ...fixture.trial, feedback: noVotes.feedback },
+    ...invalidFeedback.map(value => ({ ...trial, feedback: value })),
+  ]) {
+    await assert.rejects(client([{ ...campaign, trial: invalid }]).listEvolutionCampaigns("writer"), expected);
+  }
+  const decided = { ...campaign, trial, rollout_status: "PROMOTED" };
+  await assert.rejects(client(decided).decideEvolution("writer", campaign.campaign_id, "approve"), expected);
+});
+
 test("invalid legacy payloads fail before submission", async () => {
   const client = new LamposClient({ baseUrl: "http://localhost", fetchImpl() { assert.fail(); } });
   await assert.rejects(client.approveHitl("r", "i", "APPROVE"), /callId/);

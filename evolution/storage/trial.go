@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	wire "github.com/lamp-agent/lampos/api/evolution"
+	"github.com/lamp-agent/lampos/evolution/rollout"
 )
 
 // The dashboard and the watchdog must count the very same enrollment receipts.
@@ -21,6 +22,9 @@ const cohortOutcomes = `
  JOIN agent_runs r ON r.id=o.run_id AND r.user_id=o.user_id AND r.session_id=o.session_id
  JOIN sessions assigned ON assigned.id=o.session_id AND assigned.agent_id=o.agent_id
  JOIN users member ON member.id=o.user_id JOIN users author ON author.id=c.user_id
+ LEFT JOIN evolution_business_runs v ON v.run_id=o.run_id AND v.business_app_id=c.business_app_id
+      AND v.agent_version=o.agent_version AND v.negative_at IS NOT NULL
+ LEFT JOIN run_stream_events vote ON vote.run_id=v.run_id AND vote.event_type='agent.feedback.negative'
  WHERE c.id=$1 AND o.agent_id=c.agent_id AND o.agent_version IN (c.baseline_version,c.winner)
  AND CASE WHEN c.business_app_id IS NULL THEN
       enrollment.business_app_id IS NULL AND assigned.app_id IS NULL
@@ -29,6 +33,71 @@ const cohortOutcomes = `
       AND o.agent_version=assigned.evolution_version
       AND r.agent_version=o.agent_version AND lamp_business_session_authorized(assigned.id)
  END`
+
+// The enrollment, business projection and evolution_feedback_once index
+// admit at most one row per run. Count only projected votes, including a
+// legacy vote with no reason. Neither event bodies nor actor IDs leave SQL.
+// The definition lock fences new inbox references during a decision. A
+// scheduler can still replace an inbox row with its projection, so read the
+// backlog and both cohorts together, even when no chat has finished yet.
+func readConversations(ctx context.Context, tx *sql.Tx, c wire.Campaign, business bool) (rollout.Conversations, error) {
+	var result rollout.Conversations
+	if business {
+		result.Feedback = &wire.ConversationFeedbackTrial{}
+	}
+	rows, err := tx.QueryContext(ctx, `WITH chats AS (
+		SELECT o.agent_version,count(*) AS runs,count(*) FILTER(WHERE o.failed) AS failed,
+		count(*) FILTER(WHERE o.had_friction OR v.run_id IS NOT NULL OR EXISTS(SELECT FROM friction_signals f
+		 WHERE f.user_id=o.user_id AND f.agent_id=o.agent_id AND f.agent_version=o.agent_version
+		 AND f.run_id=o.run_id AND f.kind<>'BROWSER_WORKFLOW_READY')) AS friction,
+		count(v.run_id) AS negatives,
+		count(*) FILTER(WHERE vote.data->>'reason'='incorrect_answer') AS incorrect,
+		count(*) FILTER(WHERE vote.data->>'reason'='wrong_tool') AS tool,
+		count(*) FILTER(WHERE vote.data->>'reason'='missed_context') AS missed,
+		count(*) FILTER(WHERE vote.data->>'reason'='incomplete_task') AS incomplete,
+		count(*) FILTER(WHERE vote.data->>'reason'='slow_response') AS slow
+		`+cohortOutcomes+` GROUP BY o.agent_version)
+		SELECT coalesce(agent_version,0),coalesce(runs,0),coalesce(failed,0),coalesce(friction,0),
+		  coalesce(negatives,0),coalesce(incorrect,0),coalesce(tool,0),coalesce(missed,0),
+		  coalesce(incomplete,0),coalesce(slow,0),pending
+		FROM (SELECT EXISTS(SELECT FROM evolution_observation_inbox inbox
+		  JOIN evolution_canary_enrollments e ON e.run_id=inbox.run_id AND e.campaign_id=$1
+		  JOIN evolution_campaigns campaign ON campaign.id=e.campaign_id AND campaign.agent_id=inbox.agent_id
+		  WHERE e.business_app_id IS NOT DISTINCT FROM campaign.business_app_id) AS pending) backlog
+		LEFT JOIN chats ON true`, c.ID)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version int
+		var cohort rollout.Cohort
+		var votes wire.ConversationFeedbackCohort
+		var negatives int64
+		if err := rows.Scan(&version, &cohort.Runs, &cohort.FailedRuns, &cohort.FrictionRuns,
+			&negatives, &votes.IncorrectAnswer, &votes.WrongTool, &votes.MissedContext,
+			&votes.IncompleteTask, &votes.SlowResponse, &result.Pending); err != nil {
+			return result, err
+		}
+		votes.Unclassified = negatives - votes.IncorrectAnswer - votes.WrongTool - votes.MissedContext - votes.IncompleteTask - votes.SlowResponse
+		switch version {
+		case 0: // Empty cohorts still carry the pending flag.
+		case c.BaselineVersion:
+			result.Baseline = cohort
+			if business {
+				result.Feedback.Baseline = votes
+			}
+		case c.Winner:
+			result.Candidate = cohort
+			if business {
+				result.Feedback.Candidate = votes
+			}
+		default:
+			return result, api.ErrConflict
+		}
+	}
+	return result, rows.Err()
+}
 
 func trialDeadline(ctx context.Context, tx *sql.Tx, c wire.Campaign) (*time.Time, bool, error) {
 	if c.Policy.MaxCanaryDays == 0 {
@@ -87,13 +156,15 @@ func trialProgress(ctx context.Context, tx *sql.Tx, o api.Scope, user string, c 
 	if err != nil {
 		return nil, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE o.agent_version=c.baseline_version),count(*) FILTER(WHERE o.agent_version=c.winner)`+cohortOutcomes, c.ID).Scan(&t.BaselineRuns, &t.CandidateRuns); err != nil {
-		return nil, err
-	}
 	req, err := trialRequirementsFor(ctx, tx, c)
 	if err != nil {
 		return nil, err
 	}
+	chat, err := readConversations(ctx, tx, c, req.business)
+	if err != nil {
+		return nil, err
+	}
+	t.BaselineRuns, t.CandidateRuns, t.Feedback = chat.Baseline.Runs, chat.Candidate.Runs, chat.Feedback
 	t.BusinessTraffic, t.Briefings = req.business, req.briefings
 	if t.BusinessTraffic {
 		return &t, nil

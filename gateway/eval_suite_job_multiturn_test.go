@@ -113,7 +113,7 @@ func testCreatorTrialFollowups(t *testing.T, base quota.Ledger) {
 		conversation("limited", "answer-turn-2", 0))
 	// Use the deployed wire adapter against a deterministic local endpoint.
 	// Two cumulative usage snapshots for a single inference must be counted once.
-	var calls atomic.Int32
+	var calls, caseCalls atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages json.RawMessage   `json:"messages"`
@@ -125,7 +125,8 @@ func testCreatorTrialFollowups(t *testing.T, base quota.Ledger) {
 			http.Error(w, "bad request", 400)
 			return
 		}
-		turn := int(calls.Add(1)-1)%4 + 1
+		calls.Add(1)
+		turn := int(caseCalls.Add(1))
 		messages := string(req.Messages)
 		for n := 1; n <= 4; n++ {
 			if strings.Contains(messages, fmt.Sprintf("question-turn-%d", n)) != (n <= turn) ||
@@ -165,7 +166,7 @@ data: [DONE]
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 4 {
+	for i, want := range []int{4, 4, 4, 2} {
 		if i == 3 {
 			s.config.Quota.MaxRunSteps = 2
 		}
@@ -173,8 +174,19 @@ data: [DONE]
 		if err != nil || lease == nil || lease.index != i {
 			t.Fatal("missing conversation", i, err)
 		}
+		// A short trial must not offset the next conversation's answers and
+		// turn a missing request into a cascade of false isolation failures.
+		caseCalls.Store(0)
+		reserved, settled := len(ledger.reservations), len(ledger.settled)
+		ledger.reserveErr, ledger.settleErr = nil, nil
 		if err := s.executeEvalCase(ctx, c, *lease); err != nil {
 			t.Fatal(err)
+		}
+		gotCalls := int(caseCalls.Load())
+		gotReserved, gotSettled := len(ledger.reservations)-reserved, len(ledger.settled)-settled
+		if gotCalls != want || gotReserved != want || gotSettled != want {
+			t.Fatalf("case %d: want %d steps, got calls=%d reserved=%d settled=%d reserve_error=%T settle_error=%T",
+				i, want, gotCalls, gotReserved, gotSettled, ledger.reserveErr, ledger.settleErr)
 		}
 	}
 	got, err := s.getAgentEvalJob(ctx, o, agent, job.ID)

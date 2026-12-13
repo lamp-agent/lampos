@@ -12,7 +12,6 @@ import (
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/api/evolution/controlrpc"
 	"github.com/lamp-agent/lampos/evolution/arena"
-	"github.com/lamp-agent/lampos/evolution/rollout"
 )
 
 // Only this pre-write failure permits falling back to a rollback in the
@@ -382,45 +381,6 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 		}
 		return true, tx.Commit()
 	}
-	// The definition lock fences new inbox references via the agent_id FK.
-	// A scheduler can still atomically update an outcome and remove its inbox
-	// row. Read both from one snapshot so a vote cannot disappear between
-	// counting the cohort and checking for unprojected receipts. Preserve
-	// the pending flag even when neither arm has a projected chat outcome:
-	// an event-only suite can otherwise promote before the first projection.
-	rows, err := tx.QueryContext(ctx, `WITH chats AS (
-		SELECT o.agent_version,count(*) AS runs,count(*) FILTER(WHERE o.failed) AS failed,
-		count(*) FILTER(WHERE o.had_friction OR EXISTS(SELECT FROM friction_signals f
-		 WHERE f.user_id=o.user_id AND f.agent_id=o.agent_id AND f.agent_version=o.agent_version
-		 AND f.run_id=o.run_id AND f.kind<>'BROWSER_WORKFLOW_READY')) AS friction
-		`+cohortOutcomes+` GROUP BY o.agent_version)
-		SELECT coalesce(agent_version,0),coalesce(runs,0),coalesce(failed,0),coalesce(friction,0),pending
-		FROM (SELECT EXISTS(SELECT FROM evolution_observation_inbox inbox
-		  JOIN evolution_canary_enrollments e ON e.run_id=inbox.run_id AND e.campaign_id=$1
-		  JOIN evolution_campaigns campaign ON campaign.id=e.campaign_id AND campaign.agent_id=inbox.agent_id
-		  WHERE e.business_app_id IS NOT DISTINCT FROM campaign.business_app_id) AS pending) backlog
-		LEFT JOIN chats ON true`, c.ID)
-	if err != nil {
-		return false, err
-	}
-	var base, canary rollout.Cohort
-	var pending bool
-	for rows.Next() {
-		var version int
-		var cohort rollout.Cohort
-		if err := rows.Scan(&version, &cohort.Runs, &cohort.FailedRuns, &cohort.FrictionRuns, &pending); err != nil {
-			rows.Close()
-			return false, err
-		}
-		if version == c.Winner {
-			canary = cohort
-		} else {
-			base = cohort
-		}
-	}
-	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
-		return false, err
-	}
 	var req trialRequirements
 	if c.AgentSuite != nil {
 		req, err = trialRequirementsFor(ctx, tx, c)
@@ -428,13 +388,15 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 			return false, err
 		}
 	}
-	state, err := rollout.DecisionWithBriefings(c.Policy, base, canary, req.briefings, req.chat)
+	conversations, err := readConversations(ctx, tx, c, req.business)
 	if err != nil {
 		return false, err
 	}
-	if state == wire.Promoted && pending {
-		state = wire.CanaryActive
+	verdict, err := conversations.Decide(c.Policy, req.briefings, req.chat)
+	if err != nil {
+		return false, err
 	}
+	state := verdict.Status
 	if state == wire.CanaryActive {
 		// Rotate the bounded watch window fairly when there are many active Agents.
 		_, err = tx.ExecContext(ctx, "UPDATE evolution_campaigns SET updated_at=clock_timestamp() WHERE id=$1", c.ID)
@@ -462,6 +424,9 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 		if state == wire.Promoted {
 			reason = "required briefing and conversation cohorts met rollout policy"
 		}
+	}
+	if verdict.Regression != "" {
+		reason = "canary feedback rate exceeded policy: " + string(verdict.Regression)
 	}
 	if _, err = s.switchRollout(ctx, tx, c, action); errors.Is(err, errPromotionEvidence) {
 		reason = "promotion evidence could not be verified"

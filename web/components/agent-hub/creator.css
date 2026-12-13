@@ -166,13 +166,19 @@
 }
 .evolution-lab .studio-trigger-help { margin: 0; font-size: 13px; line-height: 1.55; }
 .studio-trigger-help p { margin: 8px 0 0; color: var(--sub); }
-.canary-briefings {
+.canary-feedback, .canary-briefings {
   display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); padding-top: 12px;
   border-top: 1px solid var(--line-strong); overflow-wrap: anywhere; font-size: 13px;
 }
+.canary-feedback table { table-layout: fixed; width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.canary-feedback :is(th,td) { padding-block: 6px; text-align: end; border-bottom: 1px solid var(--line); }
+.canary-feedback th:first-child { text-align: start; }
+.canary-feedback tbody th { font-weight: 500; }
+.canary-feedback tbody tr:first-child > * { font-weight: 650; }
+.canary-feedback td small { display: inline-block; max-width: 100%; font-weight: 400; }
 .canary-briefings .review-paused { color: var(--warning); }
-.canary-briefings small { font-size: 12px; line-height: 1.5; }
-.canary-briefings > p + p[lang] { margin-top: -6px; color: var(--sub); }
+.canary-feedback small, .canary-briefings small { font-size: 12px; line-height: 1.5; }
+.canary-feedback > p + p[lang], .canary-briefings > p + p[lang] { margin-top: -6px; color: var(--sub); }
 .evolution-lab .trial-arms progress {
   appearance: none; background: var(--line-strong); color: var(--accent); height: 6px;
 }

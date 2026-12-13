@@ -280,6 +280,37 @@ For [rolling upgrades](RSI_ITERATION.md#upgrade-the-feedback-gate), update
 all campaign readers, workers and rollout verifiers before the scheduler
 can admit v2 campaigns. Existing campaigns keep their original rules.
 
+## Compare negative ratings during a trial
+
+In Evolution Lab, open **Live negative ratings**. The creator's campaign
+response includes `trial.feedback` while a business canary is active.
+Both `baseline` and `candidate` contain six counts. Divide each by the
+corresponding `trial.baseline_runs` or `trial.candidate_runs`. An arm with
+no eligible runs has no measured rate. A run without a rating contributes
+only to the denominator. A retry of a rating adds no observation.
+
+| Example with 100 eligible runs per version | Baseline | Candidate |
+| --- | ---: | ---: |
+| All negative ratings | 20 | 20 |
+| `slow_response` | 20 | 0 |
+| `wrong_tool` | 0 | 20 |
+
+With a five percentage point margin and the default nonstatistical rule,
+this candidate rolls back. The increase in wrong-tool ratings alone
+exceeds the margin. The campaign's `reason` names `wrong_tool`. Each
+observed reason gets the same comparison independently, including
+`incorrect_answer`, `incomplete_task` and `missed_context`. A slow-response
+vote measures the participant's assessment. It cannot replace a measured
+latency objective.
+
+Unclassified votes contribute to overall friction and appear under
+`unclassified`. A missing label has no separate behavioral threshold.
+The watchdog also counts other sources of friction, so the sum of these
+ratings can be smaller than the number of runs with friction.
+An omitted feedback object on an older server means counts are unavailable.
+Personal comparisons omit it. The campaign's fixed admission counts remain
+unchanged when a new rating arrives.
+
 ## Decisions and recovery
 
 The [scheduler](../scheduler/evolution.go) projects only eligible receipts
@@ -291,7 +322,7 @@ Agent and campaign. A vote committed after a promotion cannot undo it.
 
 The default [decision rule](../evolution/rollout) requires enough samples
 in **both** arms for every required comparison and no increase in friction
-or failure rate. A regression beyond the configured margin can trigger
+rate, failure rate or any observed reason's rate. A regression beyond the configured margin can trigger
 rollback once both arms have observations. The optional `statistical_gate`
 also requires statistical evidence.
 

@@ -161,6 +161,8 @@ for campaign in client.list_evolution_campaigns(agent):
     print(campaign["campaign_id"], reasons, "unclassified", unclassified)
 ```
 
+During an active business canary, read `campaign.get("trial", {}).get("feedback")` for live negative conversation ratings. Each of `baseline` and `candidate` reports all five reasons plus `unclassified` for votes without a reason. Divide each count by that arm's `baseline_runs` or `candidate_runs` only when the denominator is positive. An absent report means unavailable. A measured zero means no votes in that category. Briefing reviews remain in `trial["briefings"]`.
+
 For a published business tool, add a synthetic `EvalToolCall` fixture. Both JSON objects are passed as strings. See the [order lookup suite](../../examples/business-sdk#test-tool-selection-without-contacting-the-order-service) and [matching rules](../README.md#tool-replay-rules).
 
 ```python

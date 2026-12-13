@@ -80,7 +80,8 @@ func TestCreatorCanComparePinnedCompanionWithoutMovingPrimary(t *testing.T) {
 		t.Fatal("premature promotion", n, err)
 	}
 	rows, err := repo.List(ctx, a.scope, a.agent)
-	if err != nil || len(rows) != 1 || rows[0].Trial == nil || rows[0].Trial.CandidateSessionID != pair.CandidateSessionID || rows[0].Trial.BaselineRuns != 1 || rows[0].Trial.CandidateRuns != 2 {
+	if err != nil || len(rows) != 1 || rows[0].Trial == nil || rows[0].Trial.Feedback != nil ||
+		rows[0].Trial.CandidateSessionID != pair.CandidateSessionID || rows[0].Trial.BaselineRuns != 1 || rows[0].Trial.CandidateRuns != 2 {
 		t.Fatalf("missing receipts %+v %v", rows, err)
 	}
 	outcome(t, db, a, pair.BaselineSessionID, 1, false)
