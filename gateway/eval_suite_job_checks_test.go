@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -8,7 +9,61 @@ import (
 
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
+	"github.com/lamp-agent/lampos/providers"
 )
+
+func TestCreatorRestraintRequiresEveryOffer(t *testing.T) {
+	request := providers.ChatRequest{Tools: []providers.ToolDefinition{{Name: "lookup"}, {Name: "refund"}}}
+	for _, edit := range []string{"unchanged", "none", "duplicate", "subset", "substitution", "absent", "disabled"} {
+		t.Run(edit, func(t *testing.T) {
+			trial := &nativeEpisode{}
+			f := &fixtureReplay{ep: trial, turn: 1, catalog: fixtureCatalog{names: []string{"lookup", "refund"}}}
+			first := request
+			switch edit {
+			case "none":
+				first.Tools = nil
+			case "duplicate":
+				first.Tools = []providers.ToolDefinition{{Name: "lookup"}, {Name: "lookup"}}
+			case "subset":
+				first.Tools = first.Tools[:1]
+			case "substitution":
+				first.Tools = []providers.ToolDefinition{{Name: "lookup"}, {Name: "other"}}
+			case "disabled":
+				first.ToolChoice = &providers.ToolChoice{Mode: "none"}
+			}
+			if edit != "absent" {
+				f.observeOffer(first)
+			}
+			f.nextTurn()
+			f.observeOffer(request)
+			f.finish()
+			var counts eval.ToolFixtureObservation
+			if len(trial.trace) != 1 || json.Unmarshal(trial.trace[0].Data, &counts) != nil ||
+				(counts.Offered == 2) != (edit == "unchanged") {
+				t.Fatal("catalog evidence did not match both actual model requests")
+			}
+		})
+	}
+}
+
+func TestCreatorRestraintRejectsIncompleteCounts(t *testing.T) {
+	test := wire.AgentSuiteCase{ID: "wait", Prompt: "Wait", ExpectNoToolCalls: true, Answer: "OK"}
+	zero, one := 0, 1
+	for _, row := range []wire.AgentEvalCaseResult{
+		{Status: "PASSED"},
+		{Status: "PASSED", ToolCallsExpected: &one, ToolCallsObserved: 1, ToolCallsMatched: 1},
+		{Status: "PASSED", ToolCallsExpected: &zero, ToolCallsObserved: 1},
+		{Status: "FAILED", ToolCallsExpected: &zero, ErrorCode: "tool_calls_mismatch"},
+		{Status: "FAILED", ToolCallsExpected: &zero, ToolCallsObserved: 1, ErrorCode: "answer_mismatch"},
+		{Status: "ERROR", ToolCallsExpected: &zero, ErrorCode: "trial_failed"},
+	} {
+		row.ID = test.ID
+		job, raw := metricJob(t, []wire.AgentSuiteCase{test}, row)
+		if !errors.Is(projectEvalEventMetrics(&job, raw), errEvalUnavailable) {
+			t.Fatal("accepted inconsistent tool report", row.Status, row.ErrorCode)
+		}
+	}
+}
 
 func sparseCreatorChecks() wire.AgentSuiteCase {
 	return wire.AgentSuiteCase{

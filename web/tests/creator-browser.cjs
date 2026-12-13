@@ -86,6 +86,11 @@ async function fixture(page) {
       assert.deepEqual(body.cases[0].turn_checks,turnChecks);
       assert(!Object.hasOwn(body.cases[1],"turn_checks"));
       assert.deepEqual(body.cases[0].tool_calls,toolCalls);
+      assert(body.cases.slice(0,2).every(row=>!Object.hasOwn(row,"expect_no_tool_calls")));
+      assert.equal(body.cases[2].expect_no_tool_calls,true);
+      assert(!Object.hasOwn(body.cases[2],"tool_calls"));
+      assert.deepEqual(body.cases[2].turn_checks,[{turn:1,grader:"exact",answer:"OTHER"}]);
+      assert.equal(body.cases[2].grader,"contains");
       assert(!Object.hasOwn(body.cases[1],"tool_calls"));
       assert(!Object.hasOwn(body.cases[1],"followups"));
       assert(!Object.hasOwn(body.cases[1],"correction"));
@@ -100,7 +105,7 @@ async function fixture(page) {
       if (method==="GET") {
         const items=jobs.map(({cases,...rest})=>rest);
         // Completion can commit between requests for the list and the report.
-        if (items.length===4) Object.assign(items[0],{status:"RUNNING",completed:2,passed:2});
+        if (items.length===6) Object.assign(items[0],{status:"RUNNING",completed:2,passed:2});
         return send({items});
       }
       const body=data();
@@ -116,8 +121,9 @@ async function fixture(page) {
         Object.assign(job.cases[0],{tool_calls_expected:2,tool_calls_observed:2,tool_calls_matched:2,checked_turns:[1,2],
           continuation_mode:"checkpoint",replayed_batches:4});
         job.cases[1].reasoning_effort="high";
+        Object.assign(job.cases[2],{tool_calls_expected:0,checked_turns:[1],continuation_mode:"checkpoint",replayed_batches:0});
         const previous=structuredClone(job);
-        previous.job_id=randomUUID(); previous.agent_version=1; previous.passed=1; previous.failed=2;
+        previous.job_id=randomUUID(); previous.agent_version=1; previous.passed=0; previous.failed=3;
         Object.assign(previous.cases[0],{status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:1,failed_turns:[2],replayed_batches:0});
         delete previous.cases[0].tool_calls_matched;
         previous.cases[1].status="FAILED"; previous.cases[1].output="OTHER";
@@ -125,11 +131,18 @@ async function fixture(page) {
         previous.cases[1].error_code="answer_mismatch";
         previous.cases[1].cost_micros=0;
         delete previous.cases[2].cost_micros;
+        Object.assign(previous.cases[2],{status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:1});
         previous.cases[2].model="<img alt='not rendered' />";
         const disabled = structuredClone(previous);
         disabled.job_id=randomUUID();
         disabled.cases[0].continuation_mode="disabled";
-        jobs.push(previous,disabled,{...job,job_id:randomUUID(),suite_sha256:sha("different dataset")});
+        const missing=structuredClone(job);
+        missing.job_id=randomUUID();
+        delete missing.cases[2].tool_calls_expected; // Simulate an intermediary dropping a measured zero.
+        const unmeasured=structuredClone(job);
+        Object.assign(unmeasured,{job_id:randomUUID(),passed:2,errors:1});
+        unmeasured.cases[2]={id:"feedback",status:"ERROR",steps:0,elapsed_ms:1,error_code:"tool_configuration_invalid"};
+        jobs.push(previous,disabled,missing,unmeasured,{...job,job_id:randomUUID(),suite_sha256:sha("different dataset")});
       } else {
         assert.notEqual(operation,body.operation_id);
         Object.assign(job,{status:"RUNNING",passed:0,completed:0,cases:[]});
@@ -285,7 +298,7 @@ async function eventBriefings(page,button,field,checkWidth) {
     assert.equal(cases.length,2);
     for (const row of cases) {
       assert.equal(typeof row.event_payload,"string");
-      assert(!["turn_checks","followups","tool_calls","savedEvent"].some(key=>Object.hasOwn(row,key)));
+      assert(!["turn_checks","followups","tool_calls","expect_no_tool_calls","savedEvent"].some(key=>Object.hasOwn(row,key)));
     }
     assert.equal(cases[0].expect_suppressed,undefined);
     assert.equal(cases[0].grader,"contains");
@@ -351,6 +364,7 @@ async function eventBriefings(page,button,field,checkWidth) {
   assert.match(await coverage.textContent(),/2 distinct conversations/);
   assert.equal(await button("Add follow-up").count(),0);
   assert.equal(await button("Add tool call").count(),0);
+  assert.equal(await field("Expect no tool calls").count(),0);
   await field("Case type").selectOption("conversation");
   await button("Add follow-up").click();
   assert(!await field("Case type").isEnabled());
@@ -512,6 +526,7 @@ async function main() {
     await button("Remove follow-up 3").click();
     if (!live) {
       await button("Add tool call").click();
+      assert(!await field("Expect no tool calls").isEnabled());
       await field("Business tool 1").selectOption(toolCalls[1].name);
       await field("Expected arguments 1").fill(toolCalls[1].arguments);
       await field("Simulated result 1").fill("[]");
@@ -558,6 +573,24 @@ async function main() {
     await button("Check reply to turn 1").click();
     await field("Turn 1 scoring rule").selectOption(turnChecks[0].grader);
     await field("Expected reply for turn 1").fill(turnChecks[0].answer);
+    if (!live) {
+      await button("login").click();
+      await field("Expect no tool calls").check();
+      await field("Expect no tool calls").uncheck();
+      assert(await field("Case type").isEnabled());
+      await button("feedback").click();
+      await button("Add tool call").click();
+      await button("Remove tool call 1").click();
+      await field("Expect no tool calls").check();
+      assert(!await field("Case type").isEnabled());
+      assert.equal(await button("Add tool call").count(),0);
+      await page.getByText(/Any proposed call on any turn fails/).waitFor();
+      await button("Add follow-up").click();
+      await field("Follow-up 1").fill("Can you also support keyboard navigation?");
+      await button("Check reply to turn 1").click();
+      await field("Expected reply for turn 1").fill("OTHER");
+      await field("Scoring rule").selectOption("contains");
+    }
     await checkWidth(320);
     const savedRequest=page.waitForRequest(req=>new URL(req.url()).pathname===base+"/eval-suites" && req.method()==="POST");
     await button("Publish test set").click();
@@ -577,6 +610,10 @@ async function main() {
         assert.equal(await field("Expected arguments "+(i+1)).inputValue(),call.arguments);
         assert.equal(await field("Simulated result "+(i+1)).inputValue(),call.result);
       }
+      await button("feedback").click();
+      assert(await field("Expect no tool calls").isChecked());
+      assert.equal(await field("Expected reply for turn 1").inputValue(),"OTHER");
+      assert.equal(await field("Scoring rule").inputValue(),"contains");
     }
     await button("Cancel edit").click();
     await button("Run evaluation").click();
@@ -591,7 +628,7 @@ async function main() {
     await invoice.waitFor({timeout:90000});
     await invoice.click();
     await page.getByText(/All 3 turns count toward billing/).waitFor();
-    assert.deepEqual(await page.locator(".studio-followup-list > li > pre").allTextContents(),followups);
+    assert.deepEqual(await page.locator(".studio-result[open] .studio-followup-list > li > pre").allTextContents(),followups);
     for (const check of turnChecks) {
       const evidence=page.getByRole("region",{name:"Turn "+check.turn+" check"});
       assert.equal(await evidence.locator("pre").textContent(),check.answer);
@@ -602,12 +639,30 @@ async function main() {
       assert.deepEqual(await page.locator(".studio-expected pre").allTextContents(),toolCalls.flatMap(c=>[c.arguments,c.result]));
       await page.getByText("2 of 2 matched · 2 observed",{exact:true}).waitFor();
       await page.getByText("Continuation · Checkpoint · 4 batches replayed",{exact:true}).waitFor();
-      await page.getByText(/A batch can count again on later requests/).waitFor();
+      await page.locator(".studio-result[open]").getByText(/A batch can count again on later requests/).waitFor();
     }
     if (!live) {
       await invoice.click();
       await page.getByText("100% passed",{exact:true}).waitFor();
       assert.equal(await button("Cancel evaluation").count(),0);
+      const restraint=page.locator(".studio-result").filter({has:page.locator("summary").filter({hasText:"feedback"})});
+      const invalid=page.getByRole("alert").filter({hasText:"Tool counts unavailable or inconsistent"});
+      await field("Compare with").selectOption({index:3});
+      await invalid.waitFor();
+      assert.equal(await page.getByRole("note",{name:"Paired outcomes"}).count(),0);
+      assert.equal(await page.locator(".studio-orbit").count(),0);
+      await field("Evaluation run").selectOption({index:3});
+      await invalid.waitFor();
+      assert.equal(await page.locator(".studio-result").count(),0);
+      assert.equal(await page.locator(".studio-orbit").count(),0);
+      await field("Evaluation run").selectOption({index:4});
+      await restraint.locator("summary").click();
+      await restraint.getByText("Tool counts unavailable",{exact:true}).waitFor();
+      await restraint.getByText(/runtime profile allows every published business tool/).waitFor();
+      assert.equal(await restraint.getByRole("note",{name:"Output · v2 tool calls"}).count(),0);
+      assert(!await field("Compare with").isEnabled());
+      await field("Evaluation run").selectOption({index:0});
+      await page.getByText("100% passed",{exact:true}).waitFor();
       await field("Compare with").selectOption({index:2});
       await invoice.getByText(/Continuation mode differs/).waitFor();
       assert.equal(await page.getByText("Fixed",{exact:true}).count(),0);
@@ -623,15 +678,27 @@ async function main() {
       assert.match(await pairs.textContent(), /Reply checks changed on 1 turn/);
       assert.match(await pairs.textContent(), /model, reasoning effort or continuation mode differs or is unavailable in 2 of 3 cases/);
       assert.equal(await page.locator(".studio-delta").count(), 0);
-      assert.equal(await field("Compare with").locator("option").count(),3);
-      await page.locator(".studio-result summary").filter({hasText:"feedback"}).click();
+      assert.equal(await field("Compare with").locator("option").count(),4);
+      await restraint.locator("summary").click();
+      await restraint.getByText(/Expected no tool calls on any turn/).waitFor();
+      const current=restraint.getByRole("note",{name:"Output · v2 tool calls"});
+      const previous=restraint.getByRole("note",{name:"Reference · v1 tool calls"});
+      assert.equal(await current.textContent(),"0 expected · 0 proposed");
+      assert.equal(await previous.textContent(),"0 expected · 1 proposed");
+      assert.equal(await current.getAttribute("data-complete"),"true");
+      assert.equal(await previous.getAttribute("data-complete"),"false");
+      assert.equal(await restraint.getByRole("progressbar").count(),0);
+      await restraint.getByText(/proposed a tool call when none was expected/).waitFor();
+      assert.equal(await restraint.getByText(/Continuation · Checkpoint/).count(),2);
       await page.getByText("Cost estimate unavailable",{exact:true}).waitFor();
       await page.getByText(/<img alt='not rendered' \/>/).waitFor();
       assert.equal(await page.locator(".studio-result img").count(),0);
+      await checkWidth(320);
+      await restraint.locator("summary").click();
       await button("Changed").click();
       await invoice.click();
       await page.getByText("0 of 2 matched · 1 observed",{exact:true}).waitFor();
-      await page.getByText("Continuation · Checkpoint · 0 batches replayed",{exact:true}).waitFor();
+      await page.locator(".studio-result[open]").getByText("Continuation · Checkpoint · 0 batches replayed",{exact:true}).waitFor();
       const turnTwo=page.getByRole("region",{name:"Turn 2 check"});
       assert.match(await turnTwo.textContent(),/Current v2 · Passed/);
       assert.match(await turnTwo.textContent(),/Reference v1 · Failed/);
@@ -652,7 +719,7 @@ async function main() {
       assert.equal(await login.getByText(/Continuation ·/).count(),0);
       await login.getByText(/fixture · Reasoning effort high/).waitFor();
       await login.getByText(/fixture · Reasoning effort low/).waitFor();
-      await page.getByText("OTHER",{exact:true}).waitFor();
+      await login.getByText("OTHER",{exact:true}).waitFor();
       await page.getByText("The answer did not match the expected result.",{exact:true}).waitFor();
       await login.getByText("112 input · 32 cached · 6 output tokens",{exact:true}).first().waitFor();
       await login.getByText("Estimated cost · $0.000307 USD",{exact:true}).waitFor();
@@ -692,6 +759,8 @@ async function main() {
       await page.getByText(/one such campaign per 24 hours/).waitFor();
       await page.getByText(/Slow responses and unclassified reports count toward the trigger/).waitFor();
       await page.getByText(/响应慢和未分类反馈计入触发次数/).waitFor();
+      await page.getByText(/All three attempts must pass the full case/).waitFor();
+      await page.getByText(/分别验证误报和漏报.*三次评测均整题通过/).waitFor();
       const gap=page.getByRole("note",{name:"Business feedback diagnosis",exact:true});
       assert.match(await gap.textContent(),/Baseline v2 did not reproduce missed context.*No candidate was generated/);
       assert.match(await gap.textContent(),/最终答案.*工具调用.*多轮追问.*里程碑.*输出结构.*合成事件.*发布新版测试集/);

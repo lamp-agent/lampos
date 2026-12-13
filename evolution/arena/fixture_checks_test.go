@@ -146,7 +146,19 @@ func fixtureEngine(miss string, omitSummary bool) *Engine {
 			r.Output = json.RawMessage(`"sealed-label"`)
 			step := eval.ModelStepObservation{Step: 1}
 			summary := eval.ToolFixtureObservation{Expected: 1}
-			if target.AgentVersion != 1 {
+			var input struct {
+				OfferTools bool `json:"offer_tools"`
+			}
+			if err := json.Unmarshal(job.Input, &input); err != nil {
+				return eval.EpisodeResult{}, err
+			}
+			if input.OfferTools {
+				summary.Expected, summary.Offered = 0, 1
+				if target.AgentVersion == 1 || job.CaseID == miss && job.Trial == 3 {
+					step.ToolCalls = []eval.ProposedTool{{Name: "orders", ID: "id"}}
+					summary.Observed = 1
+				}
+			} else if target.AgentVersion != 1 {
 				step.ToolCalls = []eval.ProposedTool{{Name: "orders", ID: "id"}}
 				summary.Observed = 1
 				if job.CaseID != miss || job.Trial != 2 {

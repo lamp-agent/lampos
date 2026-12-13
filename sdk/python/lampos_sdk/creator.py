@@ -59,6 +59,8 @@ class _CaseOptions(_GradingOptions, total=False):
     expect_suppressed: bool
     followups: list[str]
     tool_calls: list[EvalToolCall]
+    # Offer the pinned remote tools and fail the tool check on any proposal.
+    expect_no_tool_calls: Literal[True]
     turn_checks: list[EvalTurnCheck]
     max_steps: int
     priority: Literal[1, 2, 3, 4, 5]
@@ -105,6 +107,7 @@ class _CaseDetails(TypedDict, total=False):
     # This observation is independent of other constraints and the overall grade.
     json_schema_matched: bool
     event_decision: EvalEventDecision
+    # Explicit zero measures tool restraint. An absent count is unmeasured.
     tool_calls_expected: int
     tool_calls_observed: int
     tool_calls_matched: int
@@ -247,6 +250,10 @@ def _check_answer(answer: object, grader: object) -> None:
 
 
 def _check_case(case: EvalCase) -> None:
+    if "expect_no_tool_calls" in case and (
+        case["expect_no_tool_calls"] is not True or "tool_calls" in case or "event_payload" in case
+    ):
+        raise ValueError("expect_no_tool_calls requires true and excludes tool_calls and event_payload")
     suppressed = case.get("expect_suppressed", False)
     if type(suppressed) is not bool or (suppressed and "event_payload" not in case):
         raise ValueError("Only event cases may expect suppression")

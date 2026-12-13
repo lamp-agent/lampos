@@ -93,7 +93,8 @@ corresponding optional state on resume.
 
 For standalone `lamp-evolved`, set the same mode in the Runtime and
 offline worker configurations before running evolution on a suite with
-tool fixtures. Merge this field into the existing `durable` mapping.
+tool checks, including `expect_no_tool_calls: true`. Merge this field
+into the existing `durable` mapping.
 
 ```yaml
 durable:

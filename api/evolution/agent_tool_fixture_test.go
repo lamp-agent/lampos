@@ -147,6 +147,13 @@ func TestToolFixtureWireAndLegacySuiteDigest(t *testing.T) {
 	raw, _ := json.Marshal(f)
 	for _, suffix := range []string{
 		`"tool_calls":null`,
+		`"expect_no_tool_calls":false`,
+		`"expect_no_tool_calls":null`,
+		`"expect_no_tool_calls":"true"`,
+		`"expect_no_tool_calls":true,"EXPECT_NO_TOOL_CALLS":false`,
+		`"expect_no_tool_calls":true,"expect_no_tool_calls":true`,
+		`"expect_no_tool_calls":true,"tool_calls":[` + string(raw) + `]`,
+		`"expect_no_tool_calls":true,"event_payload":"{}"`,
 		`"tool_calls":[]`,
 		`"tool_calls":[` + string(raw) + `],"tool_calls":[` + string(raw) + `]`,
 		`"tool_calls":[{"name":"b",` + string(raw[1:]) + `]`,
@@ -194,6 +201,62 @@ func TestToolFixtureWireAndLegacySuiteDigest(t *testing.T) {
 	}
 }
 
+func TestToolRestraintPublication(t *testing.T) {
+	var in AgentSuiteInput
+	if err := json.Unmarshal([]byte(`{"operation_id":"x","expected_version":0,"cases":[
+		{"id":"a","prompt":"Policy?","answer":"private-answer","expect_no_tool_calls":true},
+		{"id":"b","prompt":" POLICY? ","answer":"ok"}]}`), &in); err != nil {
+		t.Fatal(err)
+	}
+	s, err := in.Normalized()
+	if err != nil || !s.HasToolFixtures() || !s.DiagnosticOnly || !s.Cases[0].ExpectNoToolCalls || s.Cases[1].ChecksTools() {
+		t.Fatal("lost assertion or used it to manufacture a holdout", err)
+	}
+	rows, err := s.TargetedCases()
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err)
+	}
+	var trial struct {
+		Input    map[string]json.RawMessage
+		Expected struct{ Invariants map[string]json.RawMessage }
+		Grader   string
+	}
+	if json.Unmarshal(rows[0], &trial) != nil || trial.Grader != "trajectory" || len(trial.Input) != 3 ||
+		string(trial.Input["offer_tools"]) != "true" || string(trial.Expected.Invariants["fixture_calls"]) != "0" ||
+		strings.Contains(string(rows[1]), "offer_tools") || strings.Contains(string(rows[1]), "fixture_calls") {
+		t.Fatal("restraint must compile into separate catalog and judge instructions")
+	}
+	in.Cases[0].ExpectNoToolCalls = false
+	if plain, err := in.Normalized(); err != nil || plain.Digest == s.Digest || plain.HasToolFixtures() {
+		t.Fatal("omission changed into a tool check or lost the suite identity")
+	}
+	s.Cases[0].ExpectNoToolCalls = false
+	if s.Validate() == nil {
+		t.Fatal("deleted tool assertion accepted against frozen digest")
+	}
+	for _, c := range []AgentSuiteCase{
+		{ExpectNoToolCalls: true, ToolCalls: []AgentToolFixture{orderToolFixture()}},
+		{ExpectNoToolCalls: true, ToolCalls: []AgentToolFixture{}},
+		{ExpectNoToolCalls: true, EventPayload: `{"n":1}`},
+	} {
+		c.ID, c.Prompt, c.Answer = "a", "Policy?", "ok"
+		in.Cases[0] = c
+		if _, err := in.Normalized(); err == nil {
+			t.Fatal("accepted conflicting direct publication")
+		}
+	}
+}
+
+func TestToolRestraintCounterRoundTrip(t *testing.T) {
+	zero := 0
+	body, err := json.Marshal([]AgentEvalCaseResult{{ToolCallsExpected: &zero}, {}})
+	var rows []AgentEvalCaseResult
+	if err != nil || json.Unmarshal(body, &rows) != nil || len(rows) != 2 || rows[0].ToolCallsExpected == nil ||
+		*rows[0].ToolCallsExpected != 0 || rows[1].ToolCallsExpected != nil {
+		t.Fatal("measured zero and unmeasured case no longer distinguishable")
+	}
+}
+
 func TestToolFixtureTrajectoryAndReport(t *testing.T) {
 	for _, grader := range []string{"exact", "contains", "json_equal"} {
 		for _, steps := range []int{0, 16} {
@@ -233,7 +296,8 @@ func TestToolFixtureTrajectoryAndReport(t *testing.T) {
 			}
 		}
 	}
-	raw, _ := json.Marshal(AgentEvalCaseResult{ToolCallsExpected: 2, ToolCallsObserved: 3, ToolCallsMatched: 1})
+	expected := 2
+	raw, _ := json.Marshal(AgentEvalCaseResult{ToolCallsExpected: &expected, ToolCallsObserved: 3, ToolCallsMatched: 1})
 	var counts map[string]any
 	if json.Unmarshal(raw, &counts) != nil || counts["tool_calls_expected"] != 2.0 || counts["tool_calls_observed"] != 3.0 || counts["tool_calls_matched"] != 1.0 {
 		t.Fatal("missing report counters")

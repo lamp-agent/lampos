@@ -87,7 +87,7 @@ def index_cases(job: EvalJob, agent: str) -> dict[str, EvalCaseResult]:
             raise Incomparable("Invalid reasoning effort in a case result.")
         if "continuation_mode" in row and (
                 row["continuation_mode"] not in CONTINUATION_MODES or "tool_calls_expected" not in row):
-            raise Incomparable("Invalid continuation mode or missing tool fixture count.")
+            raise Incomparable("Invalid continuation mode or missing tool call expectation.")
         if "replayed_batches" in row and (
                 "continuation_mode" not in row or not count(row["replayed_batches"])
                 or (row["continuation_mode"] == "disabled" and row["replayed_batches"] != 0)):
@@ -113,12 +113,15 @@ def index_cases(job: EvalJob, agent: str) -> dict[str, EvalCaseResult]:
         elif row.get("error_code") == "event_decision_mismatch" and not (
                 isinstance(job.get("event_metrics"), dict) and job["event_metrics"].get("unknown")):
             raise Incomparable("Missing event decision for a mismatched case.")
-        if any(k in row for k in REPLAY_COUNTERS):
-            # A graded fixture always has a positive expectation. The API
-            # omits zero observations and matches, including a skipped call.
-            expected, observed, matched = (row.get(k, 0) for k in REPLAY_COUNTERS)
-            if (not all(count(n) for n in (expected, observed, matched)) or not 1 <= expected <= 8
+        tool_mismatch = row.get("error_code") in ("tool_calls_mismatch", "tool_and_answer_mismatch")
+        if tool_mismatch or any(k in row for k in REPLAY_COUNTERS):
+            # Explicit zero grades restraint. Only the two measurement
+            # counters can omit zero once an expectation is present.
+            expected = row.get("tool_calls_expected", -1)
+            observed, matched = row.get("tool_calls_observed", 0), row.get("tool_calls_matched", 0)
+            if (not all(count(n) for n in (expected, observed, matched)) or expected > 8
                     or matched > min(expected, observed)
+                    or (expected == 0 and tool_mismatch != (observed != 0))
                     or (row["status"] == "PASSED" and not expected == observed == matched)):
                 raise Incomparable("Inconsistent tool replay counters.")
         indexed[key] = row
@@ -248,6 +251,18 @@ def compare(agent: str, baseline: EvalJob, candidate: EvalJob) -> dict:
         if matched < len(fixtures):
             report["interpretation"] += " Missing continuation modes remain unverified."
         report["interpretation"] += " Batch counts describe request reconstruction only. Model use is unknown."
+    # A single proposal violates the constraint, regardless of the final
+    # text grade. An ordinary case with no measurement contributes nothing.
+    restraint = {key for key, row in before.items() if row.get("tool_calls_expected") == 0}
+    if restraint:
+        old = {key for key in restraint if before[key].get("tool_calls_observed", 0)}
+        new = {key for key in restraint if after[key].get("tool_calls_observed", 0)}
+        for side, violations in (("baseline", old), ("candidate", new)):
+            report[side].update(no_tool_calls_checked=len(restraint), no_tool_calls_violated=len(violations))
+        report["no_tool_calls"] = {
+            "total": len(restraint), "fixed": len(old - new), "regressed": len(new - old),
+            "unchanged": len(restraint) - len(old ^ new),
+        }
     # A turn can improve while the overall grade stays unchanged. Never emit
     # any pairs, case IDs, reply indices or answer text.
     total = report["baseline"].get("checked_turn_count", 0)

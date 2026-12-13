@@ -148,7 +148,7 @@ console.table((job.cases ?? []).map(({ id, status, error_code, checked_turns, fa
 ]
 ```
 
-- 事件题省略 `followups`、`turn_checks` 和 `tool_calls`。默认 `expect_suppressed: false`，要求发布简报并通过正常答案评分。预期静默时必须设置 `expect_suppressed: true`、提供事件和空字符串 `answer`，`grader` 只能省略或填 `exact`。
+- 事件题省略 `followups`、`turn_checks`、`tool_calls` 和 `expect_no_tool_calls`。默认 `expect_suppressed: false`，要求发布简报并通过正常答案评分。预期静默时必须设置 `expect_suppressed: true`、提供事件和空字符串 `answer`，`grader` 只能省略或填 `exact`。
 - 从报告的 `event_decision` 读取实际决策，`publish` 表示发布，`suppress` 表示静默。[执行器](../gateway/eval_briefing.go)核实运行已进入静默终态且没有提交消息。超时、空回复或一句“我会保持静默”都不能通过静默检查。即使决策正确，发布的正文仍可能答错。
 - 回执完整时，[比较命令](../examples/business-sdk/compare_revisions.py)按版本统计发布、静默和决策不符次数。顶层 `event_decisions` 中的 `publish_to_suppress` 和 `suppress_to_publish` 只说明方向。判断修复还是回退要对照预期决策和评分。任一版本有无法确认的决策时，命令会省略这些方向统计。
 - 案例通过隔离的持久化运行流程执行后台分析，不挂载实际工具，不读取其他会话，不创建线上订阅，不发送真实通知。只用人工合成的业务事实，禁止填入真实客户数据和凭证。要验证实际 IM 送达，另测业务端链路。
@@ -221,8 +221,33 @@ console.table((job.cases ?? []).map(({ id, status, error_code, checked_turns, fa
 
 - `turn` 从 1 开始，按轮次排列。同一轮并发调用不要求顺序。每例最多 8 次，不能在同轮重复同名同参数的期望。纯文本案例省略 `tool_calls`。
 - `arguments` 与 `result` 都是 JSON 对象编码成的字符串，上限分别为 4096 与 8192 字节。参数按 JSON 值比较，对象键序无关，数组保序，重复键无效。使用合成数据。工具描述、参数结构和已匹配的模拟结果可发送给模型提供商，勿填写生产凭证或客户原文。
-- 报告用 `tool_calls_expected`、`tool_calls_observed`、`tool_calls_matched` 表示预期数、模型提案数和命中数。预期数存在时，另外两个字段缺省表示零。提案可能在派发前被拒，提案数不能当成计费操作数。缺少有效执行证据时检查错误状态，不能把它解释为零调用。
 - 同一套件可用于 Evolution Lab。演化准入逐次复核工具结果。改题号、改模拟数据或改答案都不会把同一段对话变成独立保留题。执行 `make platform-e2e` 可复现[相同回答、不同工具行为的对照试验](../deploy/tests/creator_tools.py)。
+
+### 测试何时不应调用工具
+
+在已发布 `order_lookup` 的 Agent 上再测一道题，检查有工具可用时能否直接回答。旧版 Gateway 转发报告时会省略值为 0 的预期次数。BFF 原样转发，无法补回丢失的计数。先[升级所有读取套件和报告的组件](RSI_ITERATION.md#offline-business-tool-trials)，最后再发布这类题。
+
+旧版 Runtime 领取含新字段的任务后，重算的套件摘要与已发布摘要不符，任务会以 `suite_invalid` 失败。发布后如需回退，先停止向这些套件提交新作业，由新版 Runtime 排空已排队和运行中的作业，再回退。排空期间不要让旧版实例加入领取。
+
+```json
+{
+  "id": "order-summary",
+  "prompt": "仅从这条通知提取物流状态，只回复状态。订单 C-43 的物流状态为已签收。",
+  "expect_no_tool_calls": true,
+  "answer": "已签收",
+  "grader": "exact"
+}
+```
+
+该字段只接受 `true`，不用时省略。显式传 `false`、`null` 或同时传 `tool_calls` 均无效。可沿用普通对话的评分器、追问和 `turn_checks`。任一轮提出工具调用都会使工具检查失败，即使提案被拒或末答正确。评测不会访问真实业务端点。
+
+这类题要求锁定版本中已发布的 `remote_tools` 非空，且部署配置允许向模型提供完整目录。若目录为空或部署策略过滤掉任一工具，评测报错，不向模型透露受限工具。这样换工作进程接管时也不能靠撤走工具通过检查。正向工具题仍按原规则核对指定调用。
+
+**区分零次和未测量。** 已测量的这类题明确返回 `"tool_calls_expected": 0`。正向工具题返回预期次数。该字段存在时，`tool_calls_observed`（模型提案数）和 `tool_calls_matched`（命中数）缺省均表示零。未测量时省略 `tool_calls_expected`，不能据此判定通过。两类工具题共用 `continuation_mode` 和工具检查失败码。提案数不能当成计费操作数。
+
+Go 调用方需注意，[AgentEvalCaseResult.ToolCallsExpected](../api/evolution/agent_eval_job.go) 从 `int` 改为 `*int`。先检查指针，`nil` 表示未测量，非空且解引用后为 `0` 表示明确要求零次调用。
+
+[版本对比](../examples/business-sdk/compare_revisions.py)的 `no_tool_calls.fixed` 统计从有提案变为零提案的题数，`regressed` 统计相反变化。末答是否正确仍要看整题评分。
 
 ### 工具续接回执
 
@@ -281,14 +306,14 @@ LAMP_TEST_OLLAMA_MODEL=qwen3:8b LAMP_TEST_OLLAMA_PORT=11434 \
 
 | 反馈 | 建议写入套件的检查 |
 | --- | --- |
-| `wrong_tool` | 用 `tool_calls` 指定轮次、工具和参数。即使末答正确，工具失配也可复现这一类。 |
+| `wrong_tool` | 用 `tool_calls` 指定轮次、工具和参数，或用 `expect_no_tool_calls: true` 检查多余调用。即使末答正确，工具失配也可复现这一类。 |
 | `incorrect_answer` | 给末轮回答设置可检验的参考答案或结构约束。只错在工具、步数或中间轮，不能证明末答错误。 |
 | `missed_context` | 加入依赖前文的追问。多轮末答错误或第 2 轮起的中间检查失败可作为代理指标，不能据此断定记忆检索有故障。 |
 | `incomplete_task` | 用 `turn_checks` 检查任一中间里程碑，或检查工具调用、末轮 JSON Schema。单独超出步数不算复现。 |
 
 新版自动建案按类别检查。一道题可同时复现多类问题，例如漏调必需工具可以同时覆盖 `wrong_tool` 和 `incomplete_task`。每类至少有一道题在基线三次中出现对应错误，候选要在该题上三次整题通过。若要求修复 `incorrect_answer`，任何训练对话的末答错误次数都不能比基线更多。若要求修复 `missed_context`，同样逐题检查多轮训练对话。
 
-混合批次还要在合成事件题中分别复现收到的误报或漏报。慢响应和未分类票不额外指定复现题。遇到 `REJECTED` 时，按[建案诊断](AGENT_PLATFORM.zh-CN.md#哪些反馈可以自动建案)判断缺少哪类证据。普通评测和手动建案不增加这项要求。
+[简报反馈](RSI_ITERATION.md#reproduce-a-reviewed-error)按误报和漏报分别验收。例如基线漏报的唯一训练题要求发布“延迟”，候选改成发布“准时”会改善提醒召回率，但整题仍错，不能证明漏报已修复。慢响应和未分类票不额外指定复现题。遇到 `REJECTED` 时，按[建案诊断](AGENT_PLATFORM.zh-CN.md#哪些反馈可以自动建案)判断缺少哪类证据。普通评测和手动建案不增加这项要求。
 
 ## 成本、取消和故障恢复
 

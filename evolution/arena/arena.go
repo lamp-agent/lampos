@@ -88,6 +88,8 @@ func targetedCases(rows []json.RawMessage) (suite, error) {
 			Scenario         string          `json:"scenario"`
 			Prompt           string          `json:"prompt"`
 			Fixtures         json.RawMessage `json:"tool_fixtures"`
+			OfferTools       json.RawMessage `json:"offer_tools"`
+			ExpectNoCalls    json.RawMessage `json:"expect_no_tool_calls"`
 			CaptureTurns     json.RawMessage `json:"capture_turns"`
 			TurnChecks       json.RawMessage `json:"turn_checks"`
 			JSONSchema       json.RawMessage `json:"json_schema"`
@@ -98,7 +100,8 @@ func targetedCases(rows []json.RawMessage) (suite, error) {
 		}
 		// Only the pinned creator suite may supply private replay data.
 		if json.Unmarshal(c.Input, &input) != nil || input.Scenario != "harvested" || strings.TrimSpace(input.Prompt) == "" ||
-			input.Fixtures != nil || input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+			input.Fixtures != nil || input.OfferTools != nil || input.ExpectNoCalls != nil ||
+			input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
 			input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
 			return nil, errors.New("invalid harvested scenario")
 		}

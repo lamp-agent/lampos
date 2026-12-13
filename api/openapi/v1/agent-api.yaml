@@ -466,8 +466,9 @@ paths:
       description: >
         Evaluate one published revision with a pinned suite. No production conversation
         history or live tools are attached. Tool fixtures use the published remote tool
-        definitions and local synthetic results. Evaluation never invokes those business
-        endpoints. Event cases exercise isolated background analysis with synthetic inputs.
+        definitions and local synthetic results. Cases with expect_no_tool_calls offer a
+        nonempty tool catalog and fail the tool check on any proposal. Evaluation never invokes
+        business endpoints. Event cases exercise isolated background analysis with synthetic inputs.
         No subscription is created and no notification is delivered.
       requestBody:
         required: true
@@ -2528,6 +2529,8 @@ components:
                 - {required: [followups]}
                 - {required: [turn_checks]}
                 - {required: [tool_calls]}
+                - {required: [expect_no_tool_calls]}
+        - not: {required: [tool_calls, expect_no_tool_calls]}
         - if:
             required: [expect_suppressed]
             properties: {expect_suppressed: {const: true}}
@@ -2555,7 +2558,7 @@ components:
             Synthetic business event encoded as a JSON object string of 1 to 4096 UTF-8 bytes.
             The server rejects duplicate keys, invalid Unicode and nesting beyond 32 levels.
             The normalized object must also fit the byte limit.
-            Omit followups, turn_checks and tool_calls. The configured model receives event
+            Omit followups, turn_checks, tool_calls and expect_no_tool_calls. The configured model receives event
             data as untrusted input. Never include real customer data or credentials.
           example: '{"status":"delayed"}'
         expect_suppressed:
@@ -2581,13 +2584,23 @@ components:
             The first reply is turn 1. Each selected turn must precede the final reply.
             All selected checks must pass in addition to the final answer and any tool or step constraints.
           items: {$ref: '#/components/schemas/AgentSuiteTurnCheck'}
+        expect_no_tool_calls:
+          type: boolean
+          const: true
+          description: >
+            Show the pinned Agent version's nonempty remote tool catalog with no replay results.
+            A deployment profile that excludes any of those tools causes a configuration error.
+            Any tool proposal on any turn fails the tool check. No business endpoint is contacted.
+            Omit tool_calls and event_payload. Answer grading, turn checks and step limits still apply.
+            Omit this flag to disable the check.
         tool_calls:
           type: array
           minItems: 1
           maxItems: 8
           uniqueItems: true
           description: >
-            Omit for an answer-only case. List calls in nondecreasing turn order.
+            Omit both tool_calls and expect_no_tool_calls for an answer-only case.
+            List calls in nondecreasing turn order.
             Calls within a turn may arrive in any order. The same turn, name and
             equivalent arguments may appear only once, regardless of result.
             Results are released once per matched call. No request is sent to
@@ -2676,6 +2689,8 @@ components:
             dependentRequired:
               reasoning_effort: [model]
               replayed_batches: [continuation_mode]
+              tool_calls_observed: [tool_calls_expected]
+              tool_calls_matched: [tool_calls_expected]
             allOf:
               - if: {required: [json_schema_matched]}
                 then:
@@ -2692,7 +2707,27 @@ components:
                   properties: {status: {enum: [PASSED, FAILED]}}
                 then:
                   required: [tool_calls_expected]
-                  properties: {tool_calls_expected: {minimum: 1}}
+              - if:
+                  required: [error_code]
+                  properties: {error_code: {enum: [tool_calls_mismatch, tool_and_answer_mismatch]}}
+                then:
+                  required: [tool_calls_expected]
+                  properties: {status: {const: FAILED}}
+              - if:
+                  required: [tool_calls_expected]
+                  properties: {tool_calls_expected: {const: 0}}
+                then:
+                  properties:
+                    status: {enum: [PASSED, FAILED]}
+                    tool_calls_matched: {const: 0}
+                  if:
+                    required: [error_code]
+                    properties: {error_code: {enum: [tool_calls_mismatch, tool_and_answer_mismatch]}}
+                  then:
+                    required: [tool_calls_observed]
+                    properties: {tool_calls_observed: {minimum: 1}}
+                  else:
+                    properties: {tool_calls_observed: {const: 0}}
               - if: {required: [event_decision]}
                 then:
                   not:
@@ -2742,14 +2777,20 @@ components:
                 uniqueItems: true
                 items: {type: integer, minimum: 1, maximum: 3}
                 description: Subset of checked_turns with incorrect replies. Omitted if no intermediate checks failed.
-              tool_calls_expected: {type: integer, minimum: 0, maximum: 8, description: Fixtures in a graded tool replay. Omitted on answer-only cases.}
+              tool_calls_expected:
+                type: integer
+                minimum: 0
+                maximum: 8
+                description: >
+                  Expected calls in a measured tool trial. Zero explicitly identifies an
+                  expect_no_tool_calls check. Omitted on answer-only or unmeasured cases.
               tool_calls_observed: {type: integer, minimum: 0, description: All model tool proposals across turns. Omitted when zero.}
               tool_calls_matched: {type: integer, minimum: 0, maximum: 8, description: Consumed fixtures across turns. Omitted when zero.}
               continuation_mode:
                 type: string
                 readOnly: true
                 enum: [checkpoint, disabled]
-                description: Continuation setting for a tool fixture case. May be present without a batch measurement.
+                description: Continuation setting for a tool trial including expect_no_tool_calls. May be present without a batch measurement.
               replayed_batches:
                 type: integer
                 format: int64

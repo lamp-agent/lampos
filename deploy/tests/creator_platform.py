@@ -18,6 +18,7 @@ import creator_briefings
 import creator_event_cases
 import creator_events
 import creator_feedback
+import creator_restraint
 import creator_schema
 import creator_tools
 import creator_turns
@@ -160,7 +161,8 @@ def check_job(env, suite, cases, version=1):
                   row.get("error_code", "") == ("" if matched else "tool_calls_mismatch"),
                   "tool evidence did not distinguish a correct guess from verified behavior")
     else:
-        check(all("continuation_mode" not in row and "replayed_batches" not in row for row in job["cases"]),
+        check(all("continuation_mode" not in row and "replayed_batches" not in row and
+                  "tool_calls_expected" not in row for row in job["cases"]),
               "text trial reported tool replay")
     index = call(endpoint, token=env.token)["items"]
     if turns:
@@ -174,6 +176,16 @@ def check_job(env, suite, cases, version=1):
 def sdk_environment(env):
     return {**os.environ, "LAMP_GATEWAY": env.gateway, "LAMP_CREATOR_TOKEN": env.token,
             "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+
+def compare_jobs(env, baseline_job, promoted_job):
+    compare = ROOT / "examples" / "business-sdk" / "compare_revisions.py"
+    raw = subprocess.check_output([sys.executable, str(compare), env.agent_id, baseline_job, promoted_job],
+                                  env=sdk_environment(env), timeout=60)
+    check(env.token.encode() not in raw and ORACLE.encode() not in raw and b"review-queue-ticket" not in raw
+          and b"fulfillment-order-" not in raw and creator_tools.MARKER.encode() not in raw,
+          "aggregate comparison revealed private case or identity data")
+    return raw
 
 
 def companion(env):
@@ -300,7 +312,8 @@ def category_regression(turn, campaign, runs, observed, winner, minimum):
     return per_side
 
 
-def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None, compare_categories=False):
+def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None, compare_categories=False,
+             restraint=False):
     agent = env.agent_id
     schema = agent == creator_schema.AGENT
     studio = env.bff + "/agents/" + agent
@@ -324,6 +337,8 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
         cases = orders.cases()
         if order_gap:
             creator_feedback.prepare_orders(order_gap, cases)
+        if restraint:
+            creator_restraint.prepare(suites, owner, cases)
     elif turns:
         cases = creator_turns.cases()
     elif events:
@@ -348,7 +363,7 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     check(status(public + "/agents/" + agent + "/eval-suites/1", headers=business) in (401, 403, 404),
           "runtime key reached creator controls")
     gap = events and getattr(model, "unrelated_failure", False)
-    if not gap and not order_gap:
+    if not gap and not order_gap and not restraint:
         baseline_job = check_job(env, ref, cases)
     if events or schema:
         model.trials.clear()
@@ -369,6 +384,11 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
                                      headers={"Authorization": "Bearer " + owner, "Content-Type": "application/json"})
         with HTTP.open(req, timeout=10) as res:
             check(json.load(res)["enabled"], "policy refused")
+    if restraint:
+        policy.update(signal_threshold=1, min_canary_runs=2)
+        set_policy()
+        creator_restraint.verify(env, model, orders, business, evolution, ref, cases, run_job, compare_jobs)
+        return
     if order_gap:
         reasons, missing = creator_feedback.ORDER_GAPS[order_gap]
         policy["signal_threshold"] = len(reasons)
@@ -581,12 +601,7 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     if orders:
         orders.check_offline()
         creator_events.verify(env, model, orders, promoted_room, promoted_headers)
-    compare = ROOT / "examples" / "business-sdk" / "compare_revisions.py"
-    raw = subprocess.check_output([sys.executable, str(compare), agent, baseline_job, promoted_job],
-                                  env=sdk_environment(env), timeout=60)
-    check(owner.encode() not in raw and ORACLE.encode() not in raw and b"review-queue-ticket" not in raw
-          and b"fulfillment-order-" not in raw and creator_tools.MARKER.encode() not in raw,
-          "aggregate comparison revealed private case or identity data")
+    raw = compare_jobs(env, baseline_job, promoted_job)
     report = json.loads(raw)
     if schema:
         creator_schema.check_comparison(report)
@@ -636,6 +651,8 @@ if __name__ == "__main__":
     # the existing single-vote admission and promotion tests.
     with creator_tools.tool_stack() as (env, model, orders):
         scenario(env, model, orders, compare_categories=True)
+    with creator_tools.tool_stack(creator_restraint.RestraintModel) as (env, model, orders):
+        scenario(env, model, orders, restraint=True)
     # Each automatic campaign consumes its feedback and starts a 24-hour cooldown.
     for gap in creator_feedback.ORDER_GAPS:
         with creator_tools.tool_stack() as (env, model, orders):

@@ -124,6 +124,8 @@ function PolicyForm({ policy, busy, save }: { policy: Policy; busy: boolean; sav
         <p>Install this agent and publish at least two distinct conversations in the latest test set. Evolution must be enabled and other campaigns must finish first. Each app can trigger one such campaign per 24 hours.</p>
         <p>Before generating candidates, new automatic campaigns check each reported issue against the baseline training cases. Incorrect answers, wrong tools, missed context, incomplete tasks and reviewed briefing errors must each be reproduced. Slow responses and unclassified reports count toward the trigger without requiring a matching failure.</p>
         <p lang="zh-CN">新建的自动演化任务会先用训练题验证基线。反馈涉及的答案错误、工具选择错误、遗漏上下文、任务未完成及经复核的误报或漏报都要逐类复现，才会生成候选版本。响应慢和未分类反馈计入触发次数，作为改进提示，无需单独复现。</p>
+        <p>New automatic campaigns check false alarms and missed briefings separately. For each reported type, the candidate must pass at least one training case where the baseline made the wrong decision to send or stay silent. All three attempts must pass the full case.</p>
+        <p lang="zh-CN">新建的自动演化任务分别验证误报和漏报。每个被反馈的方向都要求候选版本在至少一道基线发送决策错误的训练题上，三次评测均整题通过（3/3）。</p>
         <p>Only counts of reports and reasons reach the campaign. Customer messages and identities stay out of the test set.</p>
       </details>
     </>}

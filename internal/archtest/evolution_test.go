@@ -61,7 +61,7 @@ var evaluator = boundary{
 		"fmt":                    {"Sprintf"},
 		"io":                     {"EOF"},
 		module + "api":           nil,
-		module + "api/evolution": strings.Fields("AgentSuiteCase ArenaRequest FeedbackGate Candidate ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask Scorecard ValidAnswerSchema ValidEventDecision"),
+		module + "api/evolution": strings.Fields("AgentSuiteCase ArenaRequest FeedbackGate Candidate ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask RequireBriefingRepair Scorecard ValidAnswerJSON ValidAnswerSchema ValidEventDecision"),
 		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver RunResult SecurityCounts TrialError TrialFailed TrialPassed TrialStatus"),
 		module + "eval/runner":   {"DatasetHash", "Options", "Run"},
 		module + "eval/graders":  {"LLMJudgeGrader", "Pipeline", "ValidRubricCase"},
@@ -232,8 +232,9 @@ func TestArenaReceivesDecisionRequirementsOnly(t *testing.T) {
 	for expr, allowed := range map[string]bool{
 		"FeedbackGate(0)": true, "RequireMissedAlert": true, "RequireUnwantedAlert": true,
 		"RequireWrongTool": true, "RequireIncorrectAnswer": true, "RequireMissedContext": true, "RequireIncompleteTask": true,
-		"FeedbackRequirements": false,
-		"ReviewedDecisions":    false, "Campaign{}": false, "BriefingTrial{}": false, "Lease{}": false,
+		"RequireBriefingRepair": true, "ValidAnswerJSON": true,
+		"FeedbackRequirements": false, "FeedbackRepairs": false,
+		"ReviewedDecisions": false, "Campaign{}": false, "BriefingTrial{}": false, "Lease{}": false,
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "arena.go", header+expr, 0)
 		if err != nil {

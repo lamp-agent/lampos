@@ -25,7 +25,10 @@ func (s *Postgres) RecordFeedbackGap(ctx context.Context, l wire.Lease, missing 
 		return err
 	}
 	defer w.Rollback()
-	if !w.current() || len(w.c.Candidates) != 0 || missing == 0 || missing&^w.c.FeedbackGate != 0 {
+	// The repair flag selects a proof version. It cannot be observed as
+	// a missed issue and cannot justify retiring a campaign.
+	directions := w.c.FeedbackGate &^ wire.RequireBriefingRepair
+	if !w.current() || len(w.c.Candidates) != 0 || missing == 0 || missing&^directions != 0 {
 		return api.ErrConflict
 	}
 	reason, summary := feedbackGapDiagnosis(w.c.BaselineVersion, missing)
@@ -144,7 +147,7 @@ func (s *Postgres) verifyAgentSuite(ctx context.Context, tx *sql.Tx, c wire.Camp
 	}
 	q := wire.ArenaRequest{CampaignID: c.ID, AgentID: c.AgentID, Owner: owner, Baseline: blueprint, BaselineVersion: c.BaselineVersion, CandidateVersion: version, Policy: c.Policy, AgentSuite: &suite, TrainingPartition: partition}
 	q.FeedbackGate = c.FeedbackGate
-	if suite.Digest != c.AgentSuite.Digest {
+	if suite.Digest != c.AgentSuite.Digest || json.Unmarshal(raw, &q.Cases) != nil {
 		return api.ErrConflict
 	}
 	if suite.HasToolFixtures() {
@@ -161,7 +164,7 @@ func (s *Postgres) verifyAgentSuite(ctx context.Context, tx *sql.Tx, c wire.Camp
 		}
 		return nil
 	}
-	if json.Unmarshal(raw, &q.Cases) != nil || !arena.VerifyAgentSuite(ctx, q, card, c.Candidates...) {
+	if !arena.VerifyAgentSuite(ctx, q, card, c.Candidates...) {
 		return api.ErrConflict
 	}
 	return nil
@@ -177,6 +180,7 @@ func (s *Postgres) requiredToolReplay(ctx context.Context, tx *sql.Tx, user stri
 	}
 	var tools bool
 	if err := tx.QueryRowContext(ctx, `SELECT jsonb_path_exists(cases, '$[*].tool_calls[*]')
+ OR cases @> '[{"expect_no_tool_calls":true}]'::jsonb
  FROM evolution_agent_suites WHERE user_id=$1 AND agent_id=$2 AND version=$3 AND digest=$4`,
 		user, c.AgentID, c.AgentSuite.Version, c.AgentSuite.Digest).Scan(&tools); err != nil {
 		return "", err
@@ -238,10 +242,7 @@ func (s *Postgres) PublishAgentSuite(ctx context.Context, o api.Scope, agent str
 	}
 	// Check only new publications. A retry of an immutable operation must
 	// return its original result even after the Agent's catalog changes.
-	for _, row := range suite.Cases {
-		if len(row.ToolCalls) == 0 {
-			continue
-		}
+	if suite.HasToolFixtures() {
 		var catalog []byte
 		if err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object('remote_tools', remote_tools)
  FROM agent_versions WHERE agent_id=$1 AND version=$2`, agent, d.active).Scan(&catalog); err != nil {
@@ -250,7 +251,6 @@ func (s *Postgres) PublishAgentSuite(ctx context.Context, o api.Scope, agent str
 		if !arena.DeclaresFixtureTools(suite.Cases, catalog) {
 			return none, api.ErrInvalid
 		}
-		break
 	}
 	data, err := json.Marshal(suite.Cases)
 	if err != nil {

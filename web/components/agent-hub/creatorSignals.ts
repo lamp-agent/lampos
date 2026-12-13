@@ -12,8 +12,8 @@ export function feedbackDiagnosis({rollout_status, reason, diagnosis_summary}: {
     label: "Business feedback diagnosis",
     title: "Business feedback review",
     translation: "业务反馈复核",
-    en: "The training cases did not reproduce every required issue on the baseline. No candidate was generated. Add independent cases for the gaps, then publish the updated test set. Check final answers, required tool calls, replies to follow-ups, task milestones, output structure or synthetic events as needed.",
-    zh: "基线在训练题中未能逐类复现需要验证的反馈，因此未生成候选版本。请按缺项补充独立用例，检查最终答案、必需的工具调用、多轮追问中的回复、任务里程碑或输出结构。涉及简报时，补充应提醒和应静默的合成事件，然后发布新版测试集。",
+    en: "The training cases did not reproduce every required issue on the baseline. No candidate was generated. Add independent cases for the gaps, then publish the updated test set. Check final answers, required or unwanted tool calls, replies to follow-ups, task milestones, output structure or synthetic events as needed.",
+    zh: "基线在训练题中未能逐类复现需要验证的反馈，因此未生成候选版本。请按缺项补充独立用例，检查最终答案、必要或多余的工具调用、多轮追问中的回复、任务里程碑或输出结构。涉及简报时，补充应提醒和应静默的合成事件，然后发布新版测试集。",
   };
   if (reason !== "briefing_feedback_not_reproduced") return null;
   return {
@@ -195,7 +195,7 @@ export function feedbackBreakdown(total: number, raw: unknown) {
   return rows;
 }
 
-export function explainOutcome(reason: string, decision?: EventDecision) {
+export function explainOutcome(reason: string, decision?: EventDecision, expectNoCalls = false) {
   switch (reason) {
     case diagnosisReason: return distinctConversationHelp;
     case "step_limit_exceeded": return "The run exceeded the step limit.";
@@ -205,9 +205,12 @@ export function explainOutcome(reason: string, decision?: EventDecision) {
     case "json_schema_mismatch": return "The reply did not match the JSON Schema. 回答不符合预期结构。";
     case "required_text_missing": return "The reply was missing the required phrase.";
     case "incomplete_trajectory": return "The run did not record enough steps to verify the result.";
-    case "tool_calls_mismatch": return "The tool calls did not match the expected turns, names or arguments.";
-    case "tool_and_answer_mismatch": return "Both the tool calls and the final answer missed their checks.";
-    case "tool_configuration_invalid": return "Review the published tools and parameters for this agent version before rerunning.";
+    case "tool_calls_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected." :
+      "The tool calls did not match the expected turns, names or arguments.";
+    case "tool_and_answer_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected and the final answer failed its check." :
+      "Both the tool calls and the final answer missed their checks.";
+    case "tool_configuration_invalid": return expectNoCalls ? "Check that the runtime profile allows every published business tool before rerunning." :
+      "Review the published tools and parameters for this agent version before rerunning.";
     case "turn_checks_mismatch": return "An earlier reply failed its check. Review the marked turns above.";
     case "event_decision_mismatch":
       if (decision === "publish") return "The agent drafted a briefing when it should have stayed silent.";

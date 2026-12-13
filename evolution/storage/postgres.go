@@ -210,6 +210,13 @@ func readCampaignCheckpoint(c *wire.Campaign, policy []byte, business bool) erro
 			if gate&chatFeedbackChecks == 0 {
 				return errFeedbackCheckpoint
 			}
+		case "training_repairs_v3":
+			// The version bit changes the proof, not the feedback counts.
+			// Mixed batches retain every classified conversation check.
+			gate = wire.FeedbackRepairs(reasons)
+			if gate == 0 {
+				return errFeedbackCheckpoint
+			}
 		default:
 			return errFeedbackCheckpoint
 		}

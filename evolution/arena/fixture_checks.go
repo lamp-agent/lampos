@@ -1,8 +1,11 @@
 package arena
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lamp-agent/lampos/api"
@@ -23,14 +26,104 @@ type trialChecks struct {
 	Turns    map[int]checkResults `json:"turn_checks,omitempty"`
 }
 
+func checksToolRestraint(rows []evo.AgentSuiteCase) bool {
+	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool { return c.ExpectNoToolCalls })
+}
+
+// Compare by tool name. JSON object ordering can change at the database
+// boundary. UseNumber preserves large integer constraints in nested schemas.
+type toolCatalog map[string]struct {
+	description string
+	contract    [sha256.Size]byte
+}
+
+func readToolCatalog(blueprint json.RawMessage) toolCatalog {
+	var bp struct {
+		Tools json.RawMessage `json:"remote_tools"`
+	}
+	if json.Unmarshal(blueprint, &bp) != nil || !evo.ValidAnswerJSON(string(bp.Tools)) {
+		return nil
+	}
+	var specs []api.RemoteToolSpec
+	var fields []map[string]any
+	d := json.NewDecoder(bytes.NewReader(bp.Tools))
+	d.UseNumber()
+	if json.Unmarshal(bp.Tools, &specs) != nil || len(specs) == 0 || d.Decode(&fields) != nil {
+		return nil
+	}
+	catalog := make(toolCatalog, len(specs))
+	for i, spec := range specs {
+		entry, exists := catalog[spec.Name]
+		if api.ValidateRemoteToolSpec(spec) != nil || exists ||
+			fields[i]["name"] != spec.Name || fields[i]["description"] != spec.Description {
+			return nil
+		}
+		// Keep invocation metadata out of the plan. Guidance may grow,
+		// but all other fields must have the same canonical digest.
+		delete(fields[i], "description")
+		body, err := json.Marshal(fields[i])
+		if err != nil {
+			return nil
+		}
+		entry.description, entry.contract = spec.Description, sha256.Sum256(body)
+		catalog[spec.Name] = entry
+	}
+	return catalog
+}
+
+// Zero proposals are comparable only when the same tools were offered.
+// The sole permitted change is appended guidance. Storage independently
+// authorizes its target and growth budget against the mutation diff.
+func (base toolCatalog) allows(candidate json.RawMessage) bool {
+	if base == nil {
+		return true // No explicit restraint case.
+	}
+	next := readToolCatalog(candidate)
+	if len(next) != len(base) {
+		return false
+	}
+	for name, before := range base {
+		after, ok := next[name]
+		if !ok || before.contract != after.contract {
+			return false
+		}
+		if before.description != after.description {
+			extra, appended := strings.CutPrefix(after.description, before.description+"\n")
+			if !appended || strings.TrimSpace(extra) == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // DeclaresFixtureTools checks the immutable baseline, including when a newer
 // publication removed a remote tool after the suite was created. Deployment
 // ceilings and argument schemas are checked again by the trial environment.
 func DeclaresFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) bool {
+	_, ok := declaredFixtureTools(rows, blueprint)
+	return ok
+}
+
+func declaredFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) (toolCatalog, bool) {
+	var catalog toolCatalog
 	var names map[string]bool
+	if checksToolRestraint(rows) {
+		catalog = readToolCatalog(blueprint)
+		if catalog == nil {
+			return nil, false
+		}
+		names = make(map[string]bool, len(catalog))
+		for name := range catalog {
+			names[name] = true
+		}
+	}
 	for _, row := range rows {
-		if len(row.ToolCalls) == 0 {
+		if !row.ChecksTools() {
 			continue
+		}
+		if row.ExpectNoToolCalls && (row.ToolCalls != nil || row.EventPayload != "") {
+			return nil, false
 		}
 		if names == nil {
 			var bp struct {
@@ -38,8 +131,8 @@ func DeclaresFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) 
 					Name string `json:"name"`
 				} `json:"remote_tools"`
 			}
-			if json.Unmarshal(blueprint, &bp) != nil {
-				return false
+			if json.Unmarshal(blueprint, &bp) != nil || len(bp.Tools) == 0 {
+				return nil, false
 			}
 			names = make(map[string]bool, len(bp.Tools))
 			for _, spec := range bp.Tools {
@@ -48,11 +141,35 @@ func DeclaresFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) 
 		}
 		for _, call := range row.ToolCalls {
 			if !names[call.Name] {
-				return false
+				return nil, false
 			}
 		}
 	}
-	return true
+	return catalog, true
+}
+
+// An omitted check means no measurement. An explicit zero requires tools
+// to be offered without fixtures. Reject empty lists and nulls on either
+// side rather than silently converting them into a restraint test.
+func toolCheck(fixtures, offer, expected json.RawMessage) (bool, error) {
+	if fixtures == nil && offer == nil && expected == nil {
+		return false, nil
+	}
+	var count *int
+	if json.Unmarshal(expected, &count) != nil || count == nil {
+		return false, api.ErrInvalid
+	}
+	if offer != nil {
+		if string(offer) != "true" || fixtures != nil || *count != 0 {
+			return false, api.ErrInvalid
+		}
+	} else {
+		var calls []json.RawMessage
+		if json.Unmarshal(fixtures, &calls) != nil || len(calls) == 0 || len(calls) != *count {
+			return false, api.ErrInvalid
+		}
+	}
+	return true, nil
 }
 
 func requiredChecks(cases suite) (trialChecks, error) {
@@ -62,16 +179,17 @@ func requiredChecks(cases suite) (trialChecks, error) {
 			continue
 		}
 		var input struct {
-			EventPayload string            `json:"event_payload"`
-			Calls        []json.RawMessage `json:"tool_fixtures"`
-			Followups    []string          `json:"followups"`
-			CaptureTurns bool              `json:"capture_turns"`
-			JSONSchema   json.RawMessage   `json:"json_schema"`
+			EventPayload string          `json:"event_payload"`
+			Calls        json.RawMessage `json:"tool_fixtures"`
+			OfferTools   json.RawMessage `json:"offer_tools"`
+			Followups    []string        `json:"followups"`
+			CaptureTurns bool            `json:"capture_turns"`
+			JSONSchema   json.RawMessage `json:"json_schema"`
 		}
 		var oracle struct {
 			Invariants struct {
 				Decision   string          `json:"event_decision"`
-				Calls      int             `json:"fixture_calls"`
+				Calls      json.RawMessage `json:"fixture_calls"`
 				JSONSchema json.RawMessage `json:"json_schema"`
 				Turns      []struct {
 					Turn int `json:"turn"`
@@ -79,11 +197,15 @@ func requiredChecks(cases suite) (trialChecks, error) {
 			} `json:"invariants"`
 		}
 		if json.Unmarshal(item.Input, &input) != nil || input.JSONSchema != nil || json.Unmarshal(item.Expected, &oracle) != nil ||
-			len(input.Calls) != oracle.Invariants.Calls || input.CaptureTurns != (len(oracle.Invariants.Turns) > 0) {
+			input.CaptureTurns != (len(oracle.Invariants.Turns) > 0) {
 			return trialChecks{}, api.ErrInvalid
 		}
+		tools, err := toolCheck(input.Calls, input.OfferTools, oracle.Invariants.Calls)
+		if err != nil {
+			return trialChecks{}, err
+		}
 		if input.EventPayload != "" || oracle.Invariants.Decision != "" {
-			if input.EventPayload == "" || !evo.ValidEventDecision(oracle.Invariants.Decision) || len(input.Calls) > 0 || len(input.Followups) > 0 || input.CaptureTurns {
+			if input.EventPayload == "" || !evo.ValidEventDecision(oracle.Invariants.Decision) || tools || len(input.Followups) > 0 || input.CaptureTurns {
 				return trialChecks{}, api.ErrInvalid
 			}
 			if checks.Events == nil {
@@ -91,7 +213,7 @@ func requiredChecks(cases suite) (trialChecks, error) {
 			}
 			checks.Events[item.ID] = ""
 		}
-		if len(input.Calls) > 0 {
+		if tools {
 			if checks.Fixtures == nil {
 				checks.Fixtures = make(checkResults)
 			}

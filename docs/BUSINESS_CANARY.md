@@ -84,7 +84,7 @@ The [feedback contract](../api/feedback.go) accepts one optional reason.
 | Value | Participant's assessment |
 | --- | --- |
 | `incorrect_answer` | The answer was wrong. |
-| `wrong_tool` | The Agent chose the wrong tool. |
+| `wrong_tool` | The Agent chose the wrong tool or called one unnecessarily. |
 | `missed_context` | The Agent overlooked relevant context. |
 | `incomplete_task` | The Agent left the task unfinished. |
 | `slow_response` | The reply took too long. |
@@ -266,11 +266,15 @@ that failure. Because the batch includes `incorrect_answer`, final-answer
 failures also cannot increase on any training conversation. A tool-only
 fix with an unchanged wrong answer cannot satisfy this batch.
 
-The [same rule](RSI_ITERATION.md#reproduce-a-reviewed-error) covers
-`missed_context` and `incomplete_task`, plus any reviewed briefing
-errors in the batch. A briefing-only requirement keeps
-`training_decisions_v1`. Slow responses and unclassified votes add no
-reproduction requirement. If any conversation category is missing, the
+Any reviewed briefing error in a new automatic campaign selects
+[`training_repairs_v3`](RSI_ITERATION.md#reproduce-a-reviewed-error).
+Mixed batches retain all required conversation checks. For each briefing
+direction, the candidate must pass all three trials on a training case
+where the baseline made that decision error. A newly published alert
+with the wrong body fails that case. Slow responses and unclassified
+votes add no reproduction requirement.
+
+If any required conversation category is missing, the
 campaign stops before synthesis with `business_feedback_not_reproduced`.
 If only briefing directions are missing, it stops with
 `briefing_feedback_not_reproduced`. Check `diagnosis_summary` and
@@ -278,7 +282,7 @@ publish new synthetic cases. The original votes stay consumed.
 
 For [rolling upgrades](RSI_ITERATION.md#upgrade-the-feedback-gate), update
 all campaign readers, workers and rollout verifiers before the scheduler
-can admit v2 campaigns. Existing campaigns keep their original rules.
+can admit v3 campaigns. Existing campaigns keep their original rules.
 
 ## Compare negative ratings during a trial
 

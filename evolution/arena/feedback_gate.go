@@ -7,7 +7,15 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 )
 
-const chatChecks = evo.RequireWrongTool | evo.RequireIncorrectAnswer | evo.RequireMissedContext | evo.RequireIncompleteTask
+const (
+	chatChecks     = evo.RequireWrongTool | evo.RequireIncorrectAnswer | evo.RequireMissedContext | evo.RequireIncompleteTask
+	briefingChecks = evo.RequireMissedAlert | evo.RequireUnwantedAlert
+)
+
+func validFeedbackGate(g evo.FeedbackGate) bool {
+	return g&^(chatChecks|briefingChecks|evo.RequireBriefingRepair) == 0 &&
+		(g&evo.RequireBriefingRepair == 0 || g&briefingChecks != 0)
+}
 
 // FeedbackGap contains only the unmet categories. It deliberately carries no
 // example, actor, customer input or grade from the hidden partition.
@@ -101,6 +109,8 @@ func (p trialPlan) observedFailures(id string, r receipt) (got evo.FeedbackGate)
 }
 
 func (p trialPlan) unreproduced(required evo.FeedbackGate, base receipt) FeedbackGap {
+	// The version marker is never a feedback category or a diagnostic.
+	required &^= evo.RequireBriefingRepair
 	for _, item := range p.targeted {
 		if required == 0 {
 			break
@@ -110,12 +120,20 @@ func (p trialPlan) unreproduced(required evo.FeedbackGate, base receipt) Feedbac
 	return FeedbackGap(required)
 }
 
+func allTrialsPassed(results string) bool {
+	return len(results) == trials && strings.Count(results, "P") == trials
+}
+
 // Decision, fixture, schema and intermediate-turn checks already require
 // perfect candidates. Additionally require an all-trials repair on the same
-// training case for each reported chat category. A new answer regression
-// within the requested category vetoes a gain elsewhere.
+// training case for each reported chat category and, starting in v3,
+// briefing direction. A new answer regression within the requested chat
+// category vetoes a gain elsewhere.
 func (p trialPlan) unrepaired(required evo.FeedbackGate, pair comparison) FeedbackGap {
 	missing := required & chatChecks
+	if required&evo.RequireBriefingRepair != 0 {
+		missing |= required & briefingChecks
+	}
 	if missing == 0 {
 		return 0
 	}
@@ -123,10 +141,21 @@ func (p trialPlan) unrepaired(required evo.FeedbackGate, pair comparison) Feedba
 	for _, issue := range pair.Candidate.Issues {
 		failed[issue.Case] = true
 	}
+	if missing&briefingChecks != 0 {
+		// A publish decision alone says nothing about its text. Any
+		// failed trial (including outcome or budget) disqualifies the
+		// entire case as evidence of a repair in this direction.
+		for _, item := range p.targeted {
+			id := item.ID
+			if !failed[id] && allTrialsPassed(pair.Candidate.Events[id]) {
+				missing &^= p.observedFailures(id, pair.Baseline) & briefingChecks
+			}
+		}
+	}
 	var regressed evo.FeedbackGate
 	for id := range p.answers {
 		base, candidate := pair.Baseline.Answers[id], pair.Candidate.Answers[id]
-		if !failed[id] && len(candidate) == trials && strings.Count(candidate, "P") == trials {
+		if !failed[id] && allTrialsPassed(candidate) {
 			missing &^= p.observedFailures(id, pair.Baseline)
 		}
 		if strings.Count(candidate, "F") > strings.Count(base, "F") {

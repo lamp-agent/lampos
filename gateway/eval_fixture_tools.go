@@ -25,9 +25,9 @@ type fixtureCatalog struct {
 	defs  []providers.ToolDefinition
 }
 
-func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.AgentToolFixture, turns int) (fixtureCatalog, error) {
+func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.AgentToolFixture, turns int, offerOnly bool) (fixtureCatalog, error) {
 	var out fixtureCatalog
-	if len(cases) == 0 || wire.ValidateToolFixtures(cases, turns) != nil || api.IsSystemAgentID(s.Definition.ID) {
+	if offerOnly != (cases == nil) || wire.ValidateToolFixtures(cases, turns) != nil || api.IsSystemAgentID(s.Definition.ID) {
 		return out, api.ErrInvalid
 	}
 	ceiling := profiles.Primary.Tools
@@ -37,9 +37,14 @@ func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.Agen
 	var schemas tools.SchemaCache
 	for _, spec := range s.Version.RemoteTools {
 		if ceiling != nil && !slices.Contains(ceiling, spec.Name) {
+			// A replacement worker may have a narrower profile. Never
+			// compare a refusal against a run with fewer choices.
+			if offerOnly {
+				return fixtureCatalog{}, api.ErrUnauthorizedForAgent
+			}
 			continue
 		}
-		if tools.ReservedName(spec.Name) || api.ValidateRemoteToolSpec(spec) != nil {
+		if tools.ReservedName(spec.Name) || slices.Contains(out.names, spec.Name) || api.ValidateRemoteToolSpec(spec) != nil {
 			return fixtureCatalog{}, api.ErrInvalid
 		}
 		def := providers.ToolDefinition{Name: spec.Name, Description: spec.Description, Parameters: slices.Clone(spec.ParametersSchema), UntrustedOutput: true}
@@ -50,6 +55,9 @@ func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.Agen
 				return fixtureCatalog{}, api.ErrInvalid
 			}
 		}
+	}
+	if len(out.names) == 0 {
+		return fixtureCatalog{}, api.ErrUnauthorizedForAgent
 	}
 	for _, f := range cases {
 		if !slices.Contains(out.names, f.Name) {
@@ -67,7 +75,7 @@ func (d *NativeEvalDriver) fixtureDriver(in *replayInput) (*NativeEvalDriver, er
 		return nil, api.ErrForbidden
 	}
 	snap := *d.opts.agent
-	catalog, err := fixtureTools(snap, d.opts.profiles, in.ToolFixtures, len(in.Followups)+1)
+	catalog, err := fixtureTools(snap, d.opts.profiles, in.ToolFixtures, len(in.Followups)+1, in.OfferTools)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +101,39 @@ func (d *NativeEvalDriver) isolatedTrial(names []string) *NativeEvalDriver {
 }
 
 type fixtureReplay struct {
-	ep      *nativeEpisode
-	catalog fixtureCatalog
-	calls   []wire.AgentToolFixture
-	mu      sync.Mutex
-	turn    int
-	used    []bool
+	ep                *nativeEpisode
+	catalog           fixtureCatalog
+	calls             []wire.AgentToolFixture
+	mu                sync.Mutex
+	turn              int
+	used              []bool
+	offeredThrough    int
+	incompleteCatalog bool
+}
+
+// Pin the actual choice at inference, not just the configured catalog. A
+// profile or harness that hides the tools must never earn restraint credit.
+// A compactor is a separate model call with no action surface.
+func (t *fixtureReplay) observeOffer(req providers.ChatRequest) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.incompleteCatalog {
+		return
+	}
+	if t.turn > t.offeredThrough+1 || len(req.Tools) != len(t.catalog.names) ||
+		(req.ToolChoice != nil && req.ToolChoice.Mode != "auto") {
+		t.incompleteCatalog = true
+		return
+	}
+	seen := make(map[string]bool, len(req.Tools))
+	for _, tool := range req.Tools {
+		if !slices.Contains(t.catalog.names, tool.Name) || seen[tool.Name] {
+			t.incompleteCatalog = true
+			return
+		}
+		seen[tool.Name] = true
+	}
+	t.offeredThrough = t.turn
 }
 
 // Let the production scheduler execute and renew each trial lease. Only
@@ -266,6 +301,9 @@ func (t *fixtureReplay) Invoke(ctx context.Context, owner api.Scope, c providers
 func (t *fixtureReplay) finish() {
 	count := eval.ToolFixtureObservation{Expected: len(t.calls)}
 	t.mu.Lock()
+	if len(t.calls) == 0 && !t.incompleteCatalog && t.turn == t.offeredThrough {
+		count.Offered = len(t.catalog.names)
+	}
 	for _, used := range t.used {
 		if used {
 			count.Matched++

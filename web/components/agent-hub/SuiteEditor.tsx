@@ -4,7 +4,7 @@ import { api, jsonBody, GatewayError } from "../../lib/gateway";
 import { briefingExamples, byteLength, creatorError, schemaExamples, triageCases, withOperation, type Suite, type TestCase } from "./quality";
 import { FollowupFields, ReplyRule } from "./FollowupFields";
 import { OfflineToolFields } from "./OfflineToolFields";
-import { draftConversationCount, eventBytes, eventIssue, orderedToolCalls, suiteTooLarge, toolCallIssue, type OfflineTool } from "./offlineTools";
+import { draftConversationCount, eventBytes, eventIssue, orderedToolCalls, suiteTooLarge, toolCheckIssue, type OfflineTool } from "./offlineTools";
 import { answerIssue, followupIssue, turnCheckIssue } from "./followups";
 import { distinctConversationHelp, eventDecisionLabel } from "./creatorSignals";
 
@@ -19,6 +19,7 @@ const normalize = (row: TestCase): TestCase => ({
   ...(row.followups?.length ? { followups: row.followups } : {}),
   ...(row.turn_checks?.length ? { turn_checks: row.turn_checks.map(check => ({...check, grader: check.grader || "exact"})) } : {}),
   ...(row.tool_calls?.length ? { tool_calls: row.tool_calls } : {}),
+  ...(row.expect_no_tool_calls !== undefined ? { expect_no_tool_calls:row.expect_no_tool_calls } : {}),
   ...(row.correction?.trim() ? { correction: row.correction } : {}),
   priority: row.priority ?? 1, must_pass: !!row.must_pass, max_steps: row.max_steps ?? 0,
 });
@@ -28,7 +29,7 @@ function problem(row: TestCase, rows: TestCase[], tools: OfflineTool[]) {
   if (rows.some(other => other !== row && other.id === row.id)) return "Give each case a unique ID.";
   const count = row.followups?.length || 0;
   const issue = eventIssue(row) || followupIssue(row.followups) || turnCheckIssue(row.turn_checks,count) ||
-    toolCallIssue(row.tool_calls,count + 1,tools) || (!row.expect_suppressed && answerIssue(row.answer,row.grader));
+    toolCheckIssue(row,tools) || (!row.expect_suppressed && answerIssue(row.answer,row.grader));
   if (issue) return issue;
   if (!row.prompt.trim() || row.prompt.includes("\0") || byteLength(row.prompt) > 4096) return "Enter a prompt within 4,096 bytes.";
   if (row.correction && (row.correction.includes("\0") || byteLength(row.correction) > 1024)) return "Keep correction guidance within 1,024 bytes.";
@@ -75,7 +76,7 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
   const [stale, setStale] = useState(false);
   const row = rows[index];
   const event = row.event_payload !== undefined;
-  const dialogOnly = !!(row.followups?.length || row.tool_calls?.length || row.turn_checks?.length);
+  const dialogOnly = !!(row.followups?.length || row.tool_calls?.length || row.expect_no_tool_calls || row.turn_checks?.length);
   const conversations = draftConversationCount(rows);
   function patch(partial: Partial<Draft>) {
     setRows(rows.map((value,i) => i === index ? { ...value, ...partial } : value));
@@ -157,7 +158,7 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
           <option value="event">Event briefing</option>
         </select></label>
       </div>
-      {dialogOnly && <small>Use a separate case for event briefings. They run without follow-ups or tool calls.</small>}
+      {dialogOnly && <small>Use a separate case for event briefings. They run without follow-ups or tool checks.</small>}
       <label>{event ? "Briefing instructions" : "Test prompt · Turn 1"}<textarea aria-label={event ? "Briefing instructions" : "Test prompt"} value={row.prompt} rows={3} maxLength={4096} onChange={e => patch({ prompt: e.target.value })}/>
         <small>{byteLength(row.prompt)} / 4,096 bytes</small></label>
       {event ? <EventFields row={row} update={patch}/> :
@@ -166,7 +167,9 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
         <strong>{event ? "Briefing content" : "Final reply · Turn " + (1 + (row.followups?.length || 0))}</strong>
         <ReplyRule grader={row.grader} answer={row.answer} update={patch}/>
       </div>}
-      {!event && <OfflineToolFields tools={tools} rows={row.tool_calls || []} turns={1 + (row.followups?.length || 0)} update={tool_calls => patch({tool_calls})}/>}
+      {!event && <OfflineToolFields tools={tools} rows={row.tool_calls || []} turns={1 + (row.followups?.length || 0)}
+        expectNone={!!row.expect_no_tool_calls} setExpectNone={checked => patch({expect_no_tool_calls:checked || undefined,tool_calls:undefined})}
+        update={tool_calls => patch({tool_calls})}/>}
       <label>Correction guidance (optional)<textarea aria-label="Correction guidance" value={row.correction ?? ""} rows={2}
         maxLength={1024} onChange={e => patch({ correction:e.target.value })}
         placeholder="Explain how the agent should approach this type of request."/>

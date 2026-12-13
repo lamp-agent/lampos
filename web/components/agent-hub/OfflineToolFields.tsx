@@ -22,14 +22,15 @@ function ObjectField({ label, value, limit, index, update }: {
   </label>;
 }
 
-export function OfflineToolFields({ tools, rows, turns, update }: {
+export function OfflineToolFields({ tools, rows, turns, update, expectNone, setExpectNone }: {
   tools: OfflineTool[]; rows: ToolCall[]; turns: number; update: (next: ToolCall[]) => void;
+  expectNone: boolean; setExpectNone: (checked: boolean) => void;
 }) {
   const group = useRef<HTMLDivElement>(null);
   const add = useRef<HTMLButtonElement>(null);
-  if (!tools.length && !rows.length) return <details className="studio-schema">
+  if (!tools.length && !rows.length && !expectNone) return <details className="studio-schema">
     <summary>Test business tools offline</summary>
-    <p>Publish a business tool in this agent’s <code>remote_tools</code> through the Agent API. Then reopen Quality Studio to set expected calls and simulated results.</p>
+    <p>Publish a business tool in this agent’s <code>remote_tools</code> through the Agent API. Then reopen Quality Studio to simulate calls or check that the agent avoids them.</p>
   </details>;
   function change(next: ToolCall[], index: number) {
     update(next);
@@ -39,8 +40,14 @@ export function OfflineToolFields({ tools, rows, turns, update }: {
     update(rows.map((row,i) => index === i ? { ...row, ...part } : row));
   }
   return <div className="studio-offline" role="group" aria-label="Offline business tools" ref={group}>
-    <div className="studio-line"><strong>Offline business tools</strong><small>{rows.length} / {maxToolCalls} calls</small></div>
-    <p>Only a matching tool, turn and arguments return your simulated result. Calls in the same turn can arrive in any order. No request reaches the business service.</p>
+    <div className="studio-line"><strong>Offline business tools</strong>{!expectNone && <small>{rows.length} / {maxToolCalls} calls</small>}</div>
+    <label className="studio-check"><input type="checkbox" checked={expectNone} disabled={!!rows.length}
+      onChange={e => setExpectNone(e.target.checked)}/> Expect no tool calls</label>
+    {expectNone ? <>
+      <p>The runtime profile must allow every published business tool. Any proposed call on any turn fails the tool check. No request reaches the business service.</p>
+      <p lang="zh-CN">运行配置须允许全部已发布的业务工具，缺少任何一项都会报错。任一轮提出调用工具，工具检查即失败。评测不会请求业务服务。</p>
+      {!tools.length && <p className="error">Publish a business tool or clear the no-call check.</p>}
+    </> : <p>Only a matching tool, turn and arguments return your simulated result. Calls in the same turn can arrive in any order. No request reaches the business service.</p>}
     {rows.map((row,i) => {
       const tool = tools.find(t => t.name === row.name);
       return <div key={i} role="group" aria-label={"Tool call "+(i+1)} className="studio-call">
@@ -67,12 +74,12 @@ export function OfflineToolFields({ tools, rows, turns, update }: {
         </div>
       </div>;
     })}
-    <div className="studio-example">
+    {!expectNone && <div className="studio-example">
       <button type="button" className="secondary" ref={add} disabled={!tools.length || rows.length >= maxToolCalls}
         onClick={() => change([...rows,{turn:turns,name:tools[0].name,arguments:"{}",result:"{}"}],rows.length)}>
         <CirclePlus size={14}/> Add tool call
       </button>
       <small>Saved in turn order. Use synthetic data and leave out credentials.</small>
-    </div>
+    </div>}
   </div>;
 }

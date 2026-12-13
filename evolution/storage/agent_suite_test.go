@@ -311,6 +311,10 @@ func (m *suiteReplay) Stream(ctx context.Context, req providers.ChatRequest, emi
 		return ctx.Err()
 	case <-time.After(25 * time.Millisecond):
 	}
+	if answer == "unchecked" && len(req.Tools) == 1 && req.Tools[0].Name == "suppress_proactive_output" {
+		return emit(providers.ChatDelta{ToolCalls: []providers.ToolCall{{ID: "silent", Name: "suppress_proactive_output", Arguments: `{"reason":"unverified"}`}},
+			Usage: &providers.Usage{InputTokens: 30, OutputTokens: 5, TotalTokens: 35}, FinishReason: "tool_calls"})
+	}
 	return emit(providers.ChatDelta{Text: answer, Usage: &providers.Usage{InputTokens: 30, OutputTokens: 5, TotalTokens: 35}, FinishReason: "stop"})
 }
 
@@ -349,7 +353,8 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 	t.Helper()
 	ctx := t.Context()
 	l, err := s.Claim(ctx, "worker", time.Minute)
-	if err != nil || l == nil || l.AgentSuite == nil || l.Campaign.ID != c.ID || l.Campaign.BusinessFeedbackCount != c.BusinessFeedbackCount || len(l.Cases) > 0 || len(l.Signals) > 0 {
+	if err != nil || l == nil || l.AgentSuite == nil || l.Campaign.ID != c.ID || l.Campaign.BusinessFeedbackCount != c.BusinessFeedbackCount ||
+		l.Campaign.FeedbackGate != c.FeedbackGate || len(l.Cases) > 0 || len(l.Signals) > 0 {
 		t.Fatal("suite-only admission", err)
 	}
 	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
@@ -361,6 +366,7 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 	engine := arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))
 	l.Campaign.TrainingPartition = arena.ConversationPartition
 	q := wire.ArenaRequest{CampaignID: c.ID, AgentID: a.agent, Owner: a.scope, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline, Policy: c.Policy, AgentSuite: l.AgentSuite, TrainingPartition: l.Campaign.TrainingPartition}
+	q.FeedbackGate = l.Campaign.FeedbackGate
 	failures, err := engine.TrainingFailures(ctx, q)
 	if err != nil || len(failures) != 1 || strings.Contains(string(failures[0]), "verified") {
 		t.Fatal("baseline diagnostics", err, len(failures))
@@ -381,6 +387,19 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 	if err != nil || rejected.Verdict != wire.Rejected {
 		t.Fatal("unimproved alternate", err, rejected.Reason)
 	}
+	if c.FeedbackGate&wire.RequireBriefingRepair != 0 {
+		// The rejected sibling will inform the replacement worker's next
+		// generation. Its missing repair cannot be relabelled as a success.
+		var forged []byte
+		if err := db.QueryRowContext(ctx, "SELECT $1::jsonb #- '{agent_suite,unrepaired}'", string(rejected.Evidence)).Scan(&forged); err != nil {
+			t.Fatal(err)
+		}
+		fake := rejected
+		fake.Evidence = forged
+		if err := s.Score(ctx, *l, 2, fake); !errors.Is(err, api.ErrConflict) {
+			t.Fatal("accepted a rejection with a forged repair measurement", err)
+		}
+	}
 	if err := s.Score(ctx, *l, 2, rejected); err != nil {
 		t.Fatal("first sample", err)
 	}
@@ -392,7 +411,8 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 	old := *l
 	s = NewPostgres(db)
 	l, err = s.Claim(ctx, "replacement", time.Minute)
-	if err != nil || l == nil || l.Epoch <= old.Epoch || l.Campaign.ID != c.ID || l.Campaign.TrainingPartition != "conversation-v1" || l.Campaign.BusinessFeedbackCount != c.BusinessFeedbackCount || len(l.Campaign.Candidates) != 2 || l.Campaign.Candidates[0].Score == nil {
+	if err != nil || l == nil || l.Epoch <= old.Epoch || l.Campaign.ID != c.ID || l.Campaign.TrainingPartition != "conversation-v1" || l.Campaign.BusinessFeedbackCount != c.BusinessFeedbackCount ||
+		l.Campaign.FeedbackGate != c.FeedbackGate || len(l.Campaign.Candidates) != 2 || l.Campaign.Candidates[0].Score == nil {
 		t.Fatal("lost persisted generation", err)
 	}
 	if raw, _ := json.Marshal(l.Campaign.Policy); strings.Contains(string(raw), "training_partition") {
@@ -400,6 +420,7 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 	}
 	engine = arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))
 	q = wire.ArenaRequest{CampaignID: c.ID, AgentID: a.agent, Owner: l.Owner, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline, Policy: c.Policy, AgentSuite: l.AgentSuite, Cases: l.Cases, TrainingPartition: l.Campaign.TrainingPartition}
+	q.FeedbackGate = l.Campaign.FeedbackGate
 	if err := engine.RestoreBaseline(ctx, &q, l.Campaign.Candidates); err != nil || len(q.BaselineProof) == 0 {
 		t.Fatal("missing recovered baseline", err)
 	}

@@ -174,7 +174,8 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 	// campaign accept only the complete mask for its pinned generation.
 	if !wire.ValidBusinessFeedbackReasons(c.BusinessFeedbackCount, c.BusinessFeedbackReasons) ||
 		c.FeedbackGate != 0 && c.FeedbackGate != wire.ReviewedDecisions(c.BusinessFeedbackReasons) &&
-			c.FeedbackGate != wire.FeedbackRequirements(c.BusinessFeedbackReasons) ||
+			c.FeedbackGate != wire.FeedbackRequirements(c.BusinessFeedbackReasons) &&
+			c.FeedbackGate != wire.FeedbackRepairs(c.BusinessFeedbackReasons) ||
 		c.BusinessFeedbackCount > 0 && (l.AgentSuite == nil || arena.DiagnosticOnly(request) || system) {
 		return w.fail(ctx, l, "invalid_business_feedback", api.ErrConflict)
 	}
@@ -330,16 +331,19 @@ func trainingInputs(request wire.ArenaRequest, system bool) (inputs []trainingEx
 			// Creator fixtures must never use the personal input path, even
 			// for a small set which would otherwise retain adjacent history.
 			var input struct {
-				Fixtures         json.RawMessage `json:"tool_fixtures"`
-				CaptureTurns     json.RawMessage `json:"capture_turns"`
-				TurnChecks       json.RawMessage `json:"turn_checks"`
-				JSONSchema       json.RawMessage `json:"json_schema"`
-				EventPayload     json.RawMessage `json:"event_payload"`
-				SyntheticEvent   json.RawMessage `json:"synthetic_event"`
-				EventDecision    json.RawMessage `json:"event_decision"`
-				ExpectSuppressed json.RawMessage `json:"expect_suppressed"`
+				Fixtures          json.RawMessage `json:"tool_fixtures"`
+				OfferTools        json.RawMessage `json:"offer_tools"`
+				ExpectNoToolCalls json.RawMessage `json:"expect_no_tool_calls"`
+				CaptureTurns      json.RawMessage `json:"capture_turns"`
+				TurnChecks        json.RawMessage `json:"turn_checks"`
+				JSONSchema        json.RawMessage `json:"json_schema"`
+				EventPayload      json.RawMessage `json:"event_payload"`
+				SyntheticEvent    json.RawMessage `json:"synthetic_event"`
+				EventDecision     json.RawMessage `json:"event_decision"`
+				ExpectSuppressed  json.RawMessage `json:"expect_suppressed"`
 			}
-			if json.Unmarshal(recorded.Input, &input) != nil || input.Fixtures != nil || input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+			if json.Unmarshal(recorded.Input, &input) != nil || input.Fixtures != nil || input.OfferTools != nil || input.ExpectNoToolCalls != nil ||
+				input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
 				input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
 				return nil, nil, api.ErrInvalid
 			}
@@ -348,10 +352,11 @@ func trainingInputs(request wire.ArenaRequest, system bool) (inputs []trainingEx
 			if recorded.Grader == "trajectory" {
 				var expected struct {
 					Invariants struct {
-						JSONSchema json.RawMessage `json:"json_schema"`
+						JSONSchema   json.RawMessage `json:"json_schema"`
+						FixtureCalls json.RawMessage `json:"fixture_calls"`
 					} `json:"invariants"`
 				}
-				if json.Unmarshal(recorded.Expected, &expected) != nil || expected.Invariants.JSONSchema != nil {
+				if json.Unmarshal(recorded.Expected, &expected) != nil || expected.Invariants.JSONSchema != nil || expected.Invariants.FixtureCalls != nil {
 					return nil, nil, api.ErrInvalid
 				}
 			}

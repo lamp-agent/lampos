@@ -139,10 +139,79 @@ func TestPostgresToolFixtureRecoveryAndApproval(t *testing.T) {
 	}
 }
 
+func orderFixtureTools() []api.RemoteToolSpec {
+	return []api.RemoteToolSpec{{Type: api.RemoteHTTP, Name: "order_lookup", Description: "Lookup an order",
+		EndpointURL: "https://reports.example/orders", SigningSecret: "REPORT_SIGNING", SideEffectClass: api.ReadOnly,
+		ParametersSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`)}}
+}
+
+func TestPostgresToolRestraintPinsReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tools []api.RemoteToolSpec
+	}{
+		{"empty-catalog", []api.RemoteToolSpec{}},
+		{"declared-tool", orderFixtureTools()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, db := t.Context(), privateDatabase(t)
+			s, a := NewPostgres(db), seedAgentWithTools(t, db, tc.tools)
+			p := wire.Policy{Enabled: true, Mode: wire.SuggestOnly, AllowedTargets: []string{wire.Prompt}}
+			if _, err := s.ConfigurePolicy(ctx, a.scope, a.agent, p); err != nil {
+				t.Fatal(err)
+			}
+			input := suiteInput()
+			input.Cases[1].ExpectNoToolCalls = true
+			ref, err := s.PublishAgentSuite(ctx, a.scope, a.agent, input)
+			if len(tc.tools) == 0 {
+				if !errors.Is(err, api.ErrInvalid) {
+					t.Fatal("published a meaningless restraint test without any tools", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("publish restraint", err)
+			}
+			suite, err := s.GetAgentSuite(ctx, a.scope, a.agent, ref.Version)
+			if err != nil || suite.Digest != ref.Digest || !suite.HasToolFixtures() || !suite.Cases[1].ExpectNoToolCalls || suite.Cases[1].ToolCalls != nil {
+				t.Fatal("lost restraint in immutable suite", err)
+			}
+			c, err := s.TriggerForSuite(ctx, a.scope, a.agent, "restraint", ref.Version, ref.Digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := s.Claim(ctx, "worker", time.Minute)
+			if err != nil || l == nil || l.Campaign.ID != c.ID {
+				t.Fatal("claim restraint", err)
+			}
+			l.Campaign.TrainingPartition = arena.ConversationPartition
+			ps := []wire.Proposal{appendGuidance(t, l, "Check formatting."), appendGuidance(t, l, "Check inputs.")}
+			if _, err := s.SaveProposals(ctx, *l, "Respect tool boundaries", ps); !errors.Is(err, errToolReplayUnavailable) {
+				t.Fatal("saved restraint proposals without a replay environment", err)
+			}
+			l.Campaign.ToolReplayPolicy = wire.ToolReplayDisabled
+			s = s.WithToolReplayPolicy(l.Campaign.ToolReplayPolicy)
+			cs, err := s.SaveProposals(ctx, *l, "Respect tool boundaries", ps)
+			if err != nil || len(cs) != 2 || cs[0].Version == 0 {
+				t.Fatal("failed to bind replay policy for restraint-only suite", err)
+			}
+			if err := s.Score(ctx, *l, cs[0].Version, wire.Scorecard{Verdict: wire.Rejected}); !errors.Is(err, api.ErrConflict) {
+				t.Fatal("saved unverified rejection for a restraint trial", err)
+			}
+			if _, err := db.ExecContext(ctx, "UPDATE evolution_campaigns SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", c.ID); err != nil {
+				t.Fatal(err)
+			}
+			next, err := NewPostgres(db).Claim(ctx, "replacement", time.Minute)
+			if err != nil || next == nil || next.Campaign.ToolReplayPolicy != wire.ToolReplayDisabled || !next.AgentSuite.HasToolFixtures() {
+				t.Fatal("replacement lost the replay policy for a restraint trial", err)
+			}
+		})
+	}
+}
+
 func checkToolReplayCampaign(t *testing.T, scenario string) {
 	ctx, db := t.Context(), privateDatabase(t)
-	tools := []api.RemoteToolSpec{{Type: api.RemoteHTTP, Name: "order_lookup", Description: "Lookup an order", EndpointURL: "https://reports.example/orders", SigningSecret: "REPORT_SIGNING", SideEffectClass: api.ReadOnly, ParametersSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`)}}
-	s, a := NewPostgres(db), seedAgentWithTools(t, db, tools)
+	s, a := NewPostgres(db), seedAgentWithTools(t, db, orderFixtureTools())
 	policy := wire.Policy{Enabled: true, Mode: wire.SuggestOnly, AllowedTargets: []string{wire.Prompt}, MaxTokenGrowthPct: 1000, MaxLatencyGrowthPct: 1000, MinCanaryRuns: 1, CanaryTrafficPct: 50}
 	if _, err := s.ConfigurePolicy(ctx, a.scope, a.agent, policy); err != nil {
 		t.Fatal(err)

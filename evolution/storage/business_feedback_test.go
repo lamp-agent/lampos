@@ -38,6 +38,10 @@ func TestBusinessFeedbackCheckpoint(t *testing.T) {
 		{`{"_briefing_gate":"training_checks_v2","_business_feedback_reasons":{"incorrect_answer":1,"slow_response":1}}`, wire.RequireIncorrectAnswer},
 		{`{"_briefing_gate":"training_checks_v2","_business_feedback_reasons":{"incomplete_task":1}}`, wire.RequireIncompleteTask},
 		{`{"_briefing_gate":"training_checks_v2","_business_feedback_reasons":{"wrong_tool":1,"missed_context":1}}`, wire.RequireWrongTool | wire.RequireMissedContext},
+		{`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_negative":1}}`, wire.RequireBriefingRepair | wire.RequireMissedAlert},
+		{`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_positive":1,"slow_response":1}}`, wire.RequireBriefingRepair | wire.RequireUnwantedAlert},
+		{`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_negative":1,"false_positive":1}}`, wire.RequireBriefingRepair | wire.RequireMissedAlert | wire.RequireUnwantedAlert},
+		{`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_negative":1,"wrong_tool":1}}`, wire.RequireBriefingRepair | wire.RequireMissedAlert | wire.RequireWrongTool},
 	} {
 		c := valid
 		if err := readCampaignCheckpoint(&c, []byte(tc.policy), true); err != nil || c.FeedbackGate != tc.want {
@@ -45,7 +49,8 @@ func TestBusinessFeedbackCheckpoint(t *testing.T) {
 		}
 		public, err := json.Marshal(c)
 		if err != nil || strings.Contains(string(public), "FeedbackGate") || strings.Contains(string(public), "feedback_gate") ||
-			strings.Contains(string(public), "briefing_gate") || strings.Contains(string(public), "training_checks_v2") {
+			strings.Contains(string(public), "briefing_gate") || strings.Contains(string(public), "training_checks_v2") ||
+			strings.Contains(string(public), "training_repairs_v3") {
 			t.Fatal("private policy marker escaped")
 		}
 	}
@@ -59,6 +64,11 @@ func TestBusinessFeedbackCheckpoint(t *testing.T) {
 		`{"_briefing_gate":"training_checks_v2","_business_feedback_reasons":{"slow_response":1}}`,
 		`{"_briefing_gate":"training_checks_v2","_business_feedback_reasons":{"wrong_tool":1,"private-customer":1}}`,
 		`{"_briefing_gate":"training_checks_v2","_Briefing_Gate":"training_decisions_v1","_business_feedback_reasons":{"false_negative":1,"wrong_tool":1}}`,
+		`{"_briefing_gate":"training_repairs_v3"}`,
+		`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"wrong_tool":1,"incorrect_answer":1}}`,
+		`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"slow_response":1}}`,
+		`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_positive":0}}`,
+		`{"_briefing_gate":"training_repairs_v3","_business_feedback_reasons":{"false_positive":1,"private-customer":1}}`,
 		`{"_briefing_gate":null,"_business_feedback_reasons":{"wrong_tool":1}}`,
 		`{"_briefing_gate":2,"_business_feedback_reasons":{"wrong_tool":1}}`,
 		`{"_briefing_gate":"unknown","_business_feedback_reasons":{"false_positive":1}}`,

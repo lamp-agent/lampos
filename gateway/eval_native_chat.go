@@ -78,6 +78,7 @@ type replayInput struct {
 	catalog        fixtureCatalog
 	EventPayload   json.RawMessage         `json:"event_payload,omitempty"`
 	ToolFixtures   []wire.AgentToolFixture `json:"tool_fixtures,omitempty"`
+	OfferTools     bool                    `json:"offer_tools,omitempty"`
 	harvester.State
 	PromptSpeaker *harvester.Speaker `json:"prompt_speaker,omitempty"`
 	Prompt        string             `json:"prompt"`
@@ -150,7 +151,7 @@ func (d *NativeEvalDriver) harvestEpisode(ctx context.Context, req eval.EpisodeR
 	if in.CaptureTurns && (len(in.Followups) < 1 || len(in.Followups) > 3 || (!d.opts.creatorTrial && !d.opts.arena)) {
 		return eval.EpisodeResult{}, api.ErrInvalid
 	}
-	if in.ToolFixtures != nil {
+	if in.ToolFixtures != nil || in.OfferTools {
 		trial, err := d.fixtureDriver(&in)
 		if err != nil {
 			return eval.EpisodeResult{}, err
@@ -224,7 +225,7 @@ func (d *NativeEvalDriver) runReplay(ctx context.Context, req eval.EpisodeReques
 	if err != nil {
 		return eval.EpisodeResult{}, err
 	}
-	if len(in.ToolFixtures) > 0 {
+	if in.ToolFixtures != nil || in.OfferTools {
 		ep.fixtures = &fixtureReplay{ep: ep, catalog: in.catalog, calls: in.ToolFixtures, turn: 1, used: make([]bool, len(in.ToolFixtures))}
 	}
 	o.DisabledMiddleware = v.DisabledMiddleware

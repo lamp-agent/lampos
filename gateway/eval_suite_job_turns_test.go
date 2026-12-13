@@ -167,7 +167,8 @@ func testCreatorEvalTurnChecks(t *testing.T, base quota.Ledger) {
 		}
 		steps += len(tc.steps)
 		if int(calls.Load()) != steps {
-			t.Fatalf("%s: expected %d cumulative model calls, got %d", tc.test.ID, steps, calls.Load())
+			t.Fatalf("%s: expected %d cumulative model calls, got %d, reserved=%d settled=%d reserve_error=%T settle_error=%T",
+				tc.test.ID, steps, calls.Load(), len(ledger.reservations), len(ledger.settled), ledger.reserveErr, ledger.settleErr)
 		}
 	}
 	raw := evalHTTP(t, server, "GET", path+"/"+job.ID, token, nil, 200)
@@ -186,7 +187,7 @@ func testCreatorEvalTurnChecks(t *testing.T, base quota.Ledger) {
 			!slices.Equal(r.CheckedTurns, checked) || !slices.Equal(r.FailedTurns, wantFailed[tc.test.ID]) {
 			t.Errorf("%s: got %s %s, checked %v, failed %v", tc.test.ID, r.Status, r.ErrorCode, r.CheckedTurns, r.FailedTurns)
 		}
-		if r.ToolCallsExpected != len(tc.test.ToolCalls) || r.ToolCallsObserved != tc.observed || r.ToolCallsMatched != tc.matched {
+		if !creatorToolExpectation(r, tc.test) || r.ToolCallsObserved != tc.observed || r.ToolCallsMatched != tc.matched {
 			t.Errorf("%s: turn checks changed tool attribution", tc.test.ID)
 		}
 		n := int64(len(tc.steps))

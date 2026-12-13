@@ -158,8 +158,10 @@ class OrderProbe:
                 check(EXACT in system and last["role"] == "tool" and MARKER in json.dumps(last["content"]),
                       "fixture result was visible without its matching tool call")
 
-    def check_delivery(self, env, ack, version, identifier):
-        if version != 1:
+    def check_delivery(self, env, ack, version, identifier, *, expect_lookup=None):
+        if expect_lookup is None:
+            expect_lookup = version != 1
+        if expect_lookup:
             token, idem, bearer, args = self.server.calls.get(timeout=5)
             expected = hashlib.sha256((ack["run_id"] + ":1:call-" + TOOL).encode()).hexdigest()
             check(idem == expected and not bearer and args == {"id": "live-" + str(identifier)},
@@ -175,10 +177,10 @@ class OrderProbe:
 
 
 @contextmanager
-def tool_stack():
+def tool_stack(model_class=OrderModel):
     with listen(ObservedOrders, key=secrets.token_hex(32).encode(), calls=queue.Queue(),
                 attempts=queue.Queue()) as receiver, listen(
-                    OrderModel, architect=[], prompts=[], confirmed=queue.Queue(), misses=queue.Queue(),
+                    model_class, architect=[], prompts=[], confirmed=queue.Queue(), misses=queue.Queue(),
                     briefs=queue.Queue()) as model:
         probe = OrderProbe(receiver)
         spec = {"type": "HTTP_WEBHOOK", "name": TOOL, "description": "Read an order by ID.",

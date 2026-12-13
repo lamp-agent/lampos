@@ -23,19 +23,26 @@ type AgentSuiteInput struct {
 }
 
 type AgentSuiteCase struct {
-	ID               string             `json:"id"`
-	Prompt           string             `json:"prompt"`
-	EventPayload     string             `json:"event_payload,omitempty"`
-	ExpectSuppressed bool               `json:"expect_suppressed,omitempty"`
-	Followups        []string           `json:"followups,omitempty"`
-	ToolCalls        []AgentToolFixture `json:"tool_calls,omitempty"`
-	TurnChecks       []AgentTurnCheck   `json:"turn_checks,omitempty"`
-	Answer           string             `json:"answer"`
-	Correction       string             `json:"correction,omitempty"`
-	Grader           string             `json:"grader,omitempty"`
-	MaxSteps         int                `json:"max_steps,omitempty"`
-	Priority         int                `json:"priority,omitempty"`
-	MustPass         bool               `json:"must_pass,omitempty"`
+	ID                string             `json:"id"`
+	Prompt            string             `json:"prompt"`
+	EventPayload      string             `json:"event_payload,omitempty"`
+	ExpectSuppressed  bool               `json:"expect_suppressed,omitempty"`
+	Followups         []string           `json:"followups,omitempty"`
+	ToolCalls         []AgentToolFixture `json:"tool_calls,omitempty"`
+	ExpectNoToolCalls bool               `json:"expect_no_tool_calls,omitempty"`
+	TurnChecks        []AgentTurnCheck   `json:"turn_checks,omitempty"`
+	Answer            string             `json:"answer"`
+	Correction        string             `json:"correction,omitempty"`
+	Grader            string             `json:"grader,omitempty"`
+	MaxSteps          int                `json:"max_steps,omitempty"`
+	Priority          int                `json:"priority,omitempty"`
+	MustPass          bool               `json:"must_pass,omitempty"`
+}
+
+// ChecksTools selects the isolated catalog and the mandatory proposal check.
+// An ordinary text case has neither, even when its Agent has remote tools.
+func (c AgentSuiteCase) ChecksTools() bool {
+	return c.ExpectNoToolCalls || len(c.ToolCalls) > 0
 }
 
 // AgentTurnCheck grades an intermediate assistant reply. The final turn
@@ -136,11 +143,12 @@ func (in AgentSuiteInput) Normalized() (AgentSuite, error) {
 			return AgentSuite{}, api.ErrInvalid
 		}
 		if len(c.Followups) > 3 || ValidateToolFixtures(c.ToolCalls, len(c.Followups)+1) != nil ||
+			c.ExpectNoToolCalls && c.ToolCalls != nil ||
 			c.TurnChecks != nil && (len(c.TurnChecks) == 0 || len(c.TurnChecks) > len(c.Followups)) {
 			return AgentSuite{}, api.ErrInvalid
 		}
 		if c.EventPayload != "" {
-			if c.Followups != nil || len(c.ToolCalls) > 0 || len(c.TurnChecks) > 0 {
+			if c.Followups != nil || c.ChecksTools() || len(c.TurnChecks) > 0 {
 				return AgentSuite{}, api.ErrInvalid
 			}
 			payload, err := CanonicalEventPayload(c.EventPayload)
@@ -232,7 +240,7 @@ func (s AgentSuite) TargetedCases() ([]json.RawMessage, error) {
 		if len(c.Followups) > 0 {
 			input["followups"] = c.Followups
 		}
-		if c.MaxSteps > 0 || len(c.ToolCalls) > 0 || len(c.TurnChecks) > 0 || c.EventPayload != "" || c.Grader == "json_schema" {
+		if c.MaxSteps > 0 || c.ChecksTools() || len(c.TurnChecks) > 0 || c.EventPayload != "" || c.Grader == "json_schema" {
 			grader = "trajectory"
 			invariants := make(map[string]any)
 			if c.Grader == "json_schema" {
@@ -253,8 +261,12 @@ func (s AgentSuite) TargetedCases() ([]json.RawMessage, error) {
 			if c.MaxSteps > 0 {
 				invariants["max_steps"] = c.MaxSteps
 			}
-			if len(c.ToolCalls) > 0 {
-				input["tool_fixtures"] = c.ToolCalls
+			if c.ChecksTools() {
+				if c.ExpectNoToolCalls {
+					input["offer_tools"] = true
+				} else {
+					input["tool_fixtures"] = c.ToolCalls
+				}
 				invariants["fixture_calls"] = len(c.ToolCalls)
 			}
 			oracle["invariants"] = invariants

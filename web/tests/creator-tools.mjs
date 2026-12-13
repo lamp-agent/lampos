@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  eventIssue, orderedToolCalls, suiteTooLarge, toolCallIssue, toolCountsChanged, toolReceipt,
+  eventIssue, orderedToolCalls, suiteTooLarge, toolCallIssue, toolCheckIssue, toolCountsChanged, toolReceipt, validToolReceipt,
 } from "../components/agent-hub/offlineTools.ts";
 import { changeFollowup } from "../components/agent-hub/followups.ts";
 import { explainOutcome } from "../components/agent-hub/creatorSignals.ts";
@@ -17,11 +17,23 @@ test("events stay separate from conversations and silence requires an explicit b
   for (const row of [legacy,{...legacy,expect_suppressed:false},publish,silent,{...silent,grader:undefined}]) {
     assert.equal(eventIssue(row),"");
   }
-  for (const extra of [{followups:[]},{followups:["Next"]},{turn_checks:[]},{tool_calls:[call]},
+  for (const extra of [{followups:[]},{followups:["Next"]},{turn_checks:[]},{tool_calls:[call]},{expect_no_tool_calls:true},
     {event_payload:undefined},{expect_suppressed:"true"},{expect_suppressed:null},{answer:undefined},
     {answer:" "},{answer:"Do not publish"},{grader:"contains"},{grader:"json_equal"}]) {
     assert.ok(eventIssue({...silent,...extra}));
   }
+});
+
+test("restraint is explicit, mutually exclusive with fixtures, and compatible with reply checks", () => {
+  const row={prompt:"Classify this",answer:"OTHER",grader:"contains",followups:["And this?"],
+    turn_checks:[{turn:1,answer:"OTHER"}],expect_no_tool_calls:true};
+  assert.equal(toolCheckIssue(row),"");
+  assert.equal(toolCheckIssue(row,tools),"");
+  assert.match(toolCheckIssue(row,[]),/Publish a business tool/);
+  for (const expect_no_tool_calls of [false,null,0,"true"]) assert.ok(toolCheckIssue({...row,expect_no_tool_calls}));
+  for (const tool_calls of [null,[],[call]]) assert.ok(toolCheckIssue({...row,tool_calls}));
+  assert.ok(toolCheckIssue({...row,event_payload:"{}"}));
+  assert.equal(toolCheckIssue({},[]),"");
 });
 
 test("event JSON checks both raw and canonical UTF-8 limits without rounding nested IDs", () => {
@@ -114,4 +126,55 @@ test("an omitted zero count differs from a missing receipt and extra calls affec
   assert.match(explainOutcome("tool_calls_mismatch"),/turns, names or arguments/);
   assert.match(explainOutcome("tool_and_answer_mismatch"),/final answer/);
   assert.match(explainOutcome("tool_configuration_invalid"),/published tools/);
+});
+
+test("zero expected calls measures proposals only on a restraint case", () => {
+  const testCase={expect_no_tool_calls:true};
+  const quiet={status:"PASSED",tool_calls_expected:0};
+  const unexpected={...quiet,status:"FAILED",tool_calls_observed:2,error_code:"tool_calls_mismatch"};
+  assert.deepEqual(toolReceipt(quiet),{expected:0,observed:0,matched:0});
+  assert.deepEqual(toolReceipt(unexpected),{expected:0,observed:2,matched:0});
+  assert.equal(toolCountsChanged(quiet,unexpected),true);
+  assert.equal(toolCountsChanged(quiet,{}),false);
+  assert.equal(validToolReceipt({status:"ERROR"},testCase),true);
+  assert.equal(validToolReceipt(quiet,testCase),true);
+  assert.equal(validToolReceipt(unexpected,testCase),true);
+  assert.equal(validToolReceipt(quiet,{}),false);
+  assert.equal(validToolReceipt(quiet,{tool_calls:[call]}),false);
+  for (const invalid of [{tool_calls_expected:null},{tool_calls_expected:false},{tool_calls_expected:1},
+    {tool_calls_matched:1},{tool_calls_observed:-1},{tool_calls_observed:null},{tool_calls_observed:1},
+    {tool_calls_expected:undefined,tool_calls_observed:1}]) {
+    assert.equal(validToolReceipt({...quiet,...invalid},testCase),false);
+  }
+  assert.match(explainOutcome("tool_calls_mismatch",undefined,true),/proposed a tool call/);
+  assert.match(explainOutcome("tool_and_answer_mismatch",undefined,true),/proposed a tool call.*final answer/);
+  assert.match(explainOutcome("tool_configuration_invalid",undefined,true),/allows every published business tool/);
+});
+
+test("a scored tool check requires measurement and a failure code consistent with the proposals", () => {
+  const restraint={expect_no_tool_calls:true};
+  const wrong={status:"FAILED",tool_calls_expected:0,tool_calls_observed:1};
+  const quiet={status:"FAILED",tool_calls_expected:0};
+  for (const status of ["PASSED","FAILED"]) {
+    assert.equal(validToolReceipt({status},restraint),false);
+    assert.equal(validToolReceipt({status},{tool_calls:[call]}),false);
+    assert.equal(validToolReceipt({status},{}),true);
+  }
+  assert.equal(validToolReceipt({status:"ERROR",tool_calls_expected:0},restraint),false);
+  assert.equal(validToolReceipt({status:"ERROR",error_code:"tool_configuration_invalid"},restraint),true);
+  for (const error_code of ["tool_calls_mismatch","tool_and_answer_mismatch"]) {
+    assert.equal(validToolReceipt({...wrong,error_code},restraint),true);
+    assert.equal(validToolReceipt({...quiet,error_code},restraint),false);
+    assert.equal(validToolReceipt({status:"FAILED",error_code},{}),false);
+    assert.equal(validToolReceipt({...wrong,error_code,status:"PASSED"},restraint),false);
+    const schema={...restraint,grader:"json_schema"};
+    const matched=error_code==="tool_calls_mismatch";
+    assert.equal(validToolReceipt({...wrong,error_code,json_schema_matched:matched},schema),true);
+    assert.equal(validToolReceipt({...wrong,error_code,json_schema_matched:!matched},schema),false);
+  }
+  for (const error_code of ["answer_mismatch","turn_checks_mismatch","step_limit_exceeded"]) {
+    assert.equal(validToolReceipt({...wrong,error_code},restraint),false);
+    assert.equal(validToolReceipt({...quiet,error_code},restraint),true);
+  }
+  assert.equal(validToolReceipt(wrong,restraint),false);
 });

@@ -138,6 +138,8 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("event_metrics", report)
         self.assertNotIn("event_decisions", report["baseline"])
         self.assertNotIn("continuation_mode", report)
+        self.assertNotIn("no_tool_calls", report)
+        self.assertNotIn("tool_calls_expected", report["candidate"])
         self.assertNotIn("replayed_batches", report["candidate"])
         self.assertEqual(report["reasoning_effort"], {"matched_pairs": 0, "unreported_pairs": 4})
         self.assertIn("unverified", report["interpretation"])
@@ -227,6 +229,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([report["candidate"][k] for k in cli.REPLAY_COUNTERS], [2, 2, 2])
         self.assertEqual(report["fixed"], 1)
         self.assertEqual(report["continuation_mode"], {"matched_pairs": 0, "unreported_pairs": 1})
+        self.assertNotIn("no_tool_calls", report)
+        self.assertNotIn("no_tool_calls_checked", report["baseline"])
         self.assertIsNone(report["candidate"]["replayed_batches"])
         self.assertNotIn("private-", json.dumps(report))
         for fields in ({"tool_calls_expected": 1}, {"tool_calls_observed": 1}, {"tool_calls_matched": 1},
@@ -237,6 +241,69 @@ class ReportTests(unittest.TestCase):
                 cli.compare(AGENT, baseline, changed)
         with self.assertRaises(cli.Incomparable):
             cli.compare(AGENT, baseline, job(2, [1, 1]))
+
+    def test_zero_expected_calls_are_measured_even_with_omitted_observations(self):
+        baseline, candidate = job(1, [1, 1]), job(2, [0, 1])
+        for value in (baseline, candidate):
+            value["cases"][0].update(tool_calls_expected=0, checked_turns=[1],
+                                     continuation_mode="disabled", replayed_batches=0)
+        candidate["cases"][0].update(tool_calls_observed=2, error_code="tool_calls_mismatch")
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertEqual(report["no_tool_calls"], {"total": 1, "fixed": 0, "regressed": 1, "unchanged": 0})
+        self.assertEqual([report["baseline"][k] for k in cli.REPLAY_COUNTERS], [0, 0, 0])
+        self.assertEqual([report["candidate"][k] for k in cli.REPLAY_COUNTERS], [0, 2, 0])
+        self.assertEqual(report["baseline"]["no_tool_calls_violated"], 0)
+        self.assertEqual(report["candidate"]["no_tool_calls_violated"], 1)
+        self.assertEqual(report["continuation_mode"], {"matched_pairs": 1, "unreported_pairs": 0})
+        self.assertEqual(report["turn_checks"]["unchanged"], 1)
+        self.assertEqual(report["regressed"], 1)
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_restraint_transitions_are_independent_of_answer_grades_and_positive_fixtures(self):
+        baseline, candidate = job(1, [0, 0, 1]), job(2, [1, 0, 1])
+        for value in (baseline, candidate):
+            for row in value["cases"][:2]:
+                row.update(tool_calls_expected=0, tool_calls_observed=0, tool_calls_matched=0)
+            value["cases"][2].update(tool_calls_expected=1, tool_calls_observed=1, tool_calls_matched=1)
+        baseline["cases"][0].update(tool_calls_observed=1, error_code="tool_and_answer_mismatch")
+        baseline["cases"][1].update(error_code="answer_mismatch")
+        candidate["cases"][1].update(tool_calls_observed=1, error_code="tool_and_answer_mismatch")
+        candidate["cases"].reverse()
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertEqual([report[k] for k in ("fixed", "regressed", "unchanged")], [1, 0, 2])
+        self.assertEqual(report["no_tool_calls"], {"total": 2, "fixed": 1, "regressed": 1, "unchanged": 0})
+        for side in ("baseline", "candidate"):
+            self.assertEqual(report[side]["no_tool_calls_checked"], 2)
+            self.assertEqual(report[side]["no_tool_calls_violated"], 1)
+            self.assertEqual([report[side][k] for k in cli.REPLAY_COUNTERS], [1, 2, 1])
+
+    def test_missing_expectation_cannot_stand_in_for_explicit_zero(self):
+        for other in ({}, {"tool_calls_expected": 1}):
+            baseline, candidate = job(1, [0]), job(2, [0])
+            baseline["cases"][0].update(tool_calls_expected=0)
+            candidate["cases"][0].update(other)
+            for left, right in ((baseline, candidate), (candidate, baseline)):
+                with self.subTest(other=other), self.assertRaisesRegex(cli.Incomparable, "expectations differ"):
+                    cli.compare(AGENT, left, right)
+        for fields in (
+            {"tool_calls_observed": 0}, {"tool_calls_matched": 0}, {"tool_calls_expected": None},
+            {"tool_calls_expected": False}, {"tool_calls_expected": 0.0}, {"tool_calls_expected": -1},
+            {"tool_calls_expected": 0, "tool_calls_matched": 1, "tool_calls_observed": 1},
+            {"tool_calls_expected": 0, "event_decision": "publish"},
+            {"tool_calls_expected": 0, "error_code": "tool_calls_mismatch"},
+            {"tool_calls_expected": 0, "error_code": "tool_and_answer_mismatch"},
+            {"tool_calls_expected": 0, "tool_calls_observed": 1, "error_code": "answer_mismatch"},
+            {"error_code": "tool_calls_mismatch"},
+        ):
+            baseline, candidate = job(1, [0]), job(2, [0])
+            for value in (baseline, candidate):
+                value["cases"][0].update(fields)
+            with self.subTest(fields=fields), self.assertRaises(cli.Incomparable):
+                cli.compare(AGENT, baseline, candidate)
+        passed = job(1, [1])
+        passed["cases"][0].update(tool_calls_expected=0, tool_calls_observed=1)
+        with self.assertRaises(cli.Incomparable):
+            cli.index_cases(passed, AGENT)
 
     def test_batch_counts_measure_reconstruction_without_constraining_comparison(self):
         baseline, candidate = paired_tool_jobs()
@@ -379,6 +446,8 @@ class ReportTests(unittest.TestCase):
     def test_cli_only_uses_authorized_job_detail_reads_and_hides_raw_data(self):
         reads = []
         first, second = job(1, [1, 0]), job(2, [1, 1])
+        first["cases"][1].update(tool_calls_expected=0, tool_calls_observed=1, error_code="tool_calls_mismatch")
+        second["cases"][1].update(tool_calls_expected=0)
         prefix = f"/v1/agent-api/agents/{AGENT}/eval-jobs/"
 
         class Fixture(BaseHTTPRequestHandler):
@@ -406,13 +475,15 @@ class ReportTests(unittest.TestCase):
                 env.update(LAMP_GATEWAY=f"http://127.0.0.1:{server.server_port}", LAMP_CREATOR_TOKEN="private-token",
                            NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
                 command = [sys.executable, str(Path(cli.__file__).resolve()), AGENT, FIRST, SECOND]
-                unmatched = job(2, [1, 1])
+                measured = deepcopy(second)
+                unmatched = deepcopy(second)
                 unmatched["cases"][0]["reasoning_effort"] = "high"
-                for change, expected_code in (({}, 0), (unmatched, 2), ({"suite_version": 7}, 2), ({"job_id": FIRST}, 2),
+                for change, expected_code in (({}, 0), (unmatched, 2), (job(2, [1, 1]), 2),
+                                              ({"suite_version": 7}, 2), ({"job_id": FIRST}, 2),
                                               ({"error": "private-upstream-error"}, 1)):
                     reads.clear()
                     second.clear()
-                    second.update({**job(2, [1, 1]), **change})
+                    second.update({**measured, **change})
                     result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=15, check=False)
                     self.assertEqual(result.returncode, expected_code)
                     self.assertEqual(reads, [prefix + FIRST, prefix + SECOND])
@@ -421,7 +492,9 @@ class ReportTests(unittest.TestCase):
                         self.assertEqual(result.stdout, "")
                         self.assertNotEqual(result.stderr, "")
                     else:
-                        self.assertEqual(json.loads(result.stdout)["fixed"], 1)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report["fixed"], 1)
+                        self.assertEqual(report["no_tool_calls"]["fixed"], 1)
             finally:
                 server.shutdown()
                 thread.join()

@@ -43,6 +43,9 @@ type ToolFixtureObservation struct {
 	Expected int `json:"expected"`
 	Observed int `json:"observed"`
 	Matched  int `json:"matched"`
+	// Offered counts the verified catalog shown on every Agent request.
+	// A zero-call trial must establish that tools were actually available.
+	Offered int `json:"offered,omitempty"`
 }
 
 // EventDecisionObservation records the terminal publication decision of an

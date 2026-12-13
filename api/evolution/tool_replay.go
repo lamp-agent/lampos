@@ -32,7 +32,7 @@ func (p ToolReplayPolicy) Valid() bool {
 func (s *AgentSuite) HasToolFixtures() bool {
 	if s != nil {
 		for _, c := range s.Cases {
-			if len(c.ToolCalls) > 0 {
+			if c.ChecksTools() {
 				return true
 			}
 		}

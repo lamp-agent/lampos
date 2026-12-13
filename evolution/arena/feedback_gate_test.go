@@ -185,3 +185,27 @@ func TestFeedbackFinalAnswerChecksFailClosed(t *testing.T) {
 		t.Fatal("incompatible schema and answer receipts")
 	}
 }
+
+func TestBriefingRepairUsesOnlyMatchingTrainingFailures(t *testing.T) {
+	p := trialPlan{
+		creator: map[string]evo.AgentSuiteCase{
+			"miss":   {EventPayload: "{}"},
+			"other":  {EventPayload: "{}"},
+			"excess": {EventPayload: "{}", ExpectSuppressed: true},
+			"hidden": {EventPayload: "{}"},
+		},
+		targeted: suite{{ID: "miss"}, {ID: "other"}, {ID: "excess"}},
+	}
+	var pair comparison
+	pair.Baseline.Events = checkResults{"miss": "PPF", "other": "PPP", "excess": "FPF", "hidden": "FFF"}
+	pair.Candidate.Events = checkResults{"miss": "PPP", "other": "PPP", "excess": "PPP", "hidden": "PPP"}
+	pair.Candidate.Issues = []trialIssue{{Case: "miss", Trial: 2}, {Case: "excess", Trial: 1}}
+	gate := briefingChecks | evo.RequireBriefingRepair
+	if p.unrepaired(gate, pair) != FeedbackGap(briefingChecks) || p.unrepaired(briefingChecks, pair) != 0 {
+		t.Fatal("an unrelated or hidden gain counted as a v3 repair, or changed legacy behavior")
+	}
+	pair.Baseline.Events["other"] = "FPP"
+	if p.unrepaired(gate, pair) != FeedbackGap(evo.RequireUnwantedAlert) {
+		t.Fatal("one complete repair must suffice for its direction only")
+	}
+}

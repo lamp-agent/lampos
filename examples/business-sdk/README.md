@@ -47,6 +47,27 @@ Save the operation UUIDs before dispatch for [retry and recovery](../../sdk/READ
 
 The first case also [checks the intermediate reply](../../sdk/README.md#grade-intermediate-replies). It must contain `B-23`, the shipped order. An Agent that answers only `A-17` first and then correctly answers `DELIVERED` still fails, even with all three lookups matched. The job records `checked_turns: [1]` and `failed_turns: [1]` for that failure. Only the final reply is included in `output`.
 
+### Check when the Agent should leave tools alone
+
+To test whether the Agent respects a request to use only the supplied information, insert this case immediately after loading `cases` in the Python example above. The same Agent must have a nonempty, authorized tool catalog. The model sees available tools. Any proposal on either turn fails the tool check, even if the final text is correct. No proposal reaches the order service.
+
+```python
+cases.append({
+    "id": "quoted-status",
+    "prompt": "My receipt says A-17 is PACKED. Use only this receipt throughout. "
+              "Do not look anything up. Reply with just the order ID.",
+    "followups": ["Now repeat only the state printed on my receipt."],
+    "turn_checks": [{"turn": 1, "answer": "A-17", "grader": "exact"}],
+    "answer": "PACKED",
+    "grader": "exact",
+    "expect_no_tool_calls": True,
+})
+```
+
+In JSON use `"expect_no_tool_calls": true`. Omit `tool_calls` entirely, including empty arrays. Reserve this option for conversational cases. For ordinary cases, omit the option. Explicit `false` and `null` are invalid.
+
+A measured case of this kind reports `"tool_calls_expected": 0`. One unexpected proposal yields `"tool_calls_observed": 1`. An absent expectation gives no evidence that restraint was tested. The same failure codes apply to required and forbidden calls.
+
 | Result | Meaning |
 | --- | --- |
 | `tool_calls_mismatch` | The proposed calls missed the fixture constraints. Check the turn, name, arguments and counts. |
@@ -75,7 +96,9 @@ The CLI uses the checkout's official Python SDK to issue two authorized job-deta
 | `baseline`, `candidate` | Each contains the Agent version, passed and failed case counts, `pass_rate` from 0 to 1, `p95_ms` and `total_steps`. P95 is the nearest rank at ceiling of 0.95 times the number of cases, including failures. |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Totals per revision. Cached tokens are part of input. A missing measurement on any case makes that meter's total `null`. |
 | `event_decisions` | For [event cases](../../sdk/README.md#grade-business-events), both jobs must report a decision on the same cases. Each revision counts `publish`, `suppress` and failures explicitly marked `event_decision_mismatch` (`mismatched`). Top-level `total`, `publish_to_suppress`, `suppress_to_publish` and `unchanged` describe paired decisions. The grade can improve with no change in decision if the brief becomes more accurate. |
-| `tool_calls_expected`, `tool_calls_observed`, `tool_calls_matched` | Included for suites with graded tool replays. The totals count fixtures, proposals and successful matches. Missing zero-valued counters count as zero. Each paired case must have the same number of fixtures. The final grade still determines whether a case was fixed. |
+| `tool_calls_expected`, `tool_calls_observed`, `tool_calls_matched` | Totals of required calls, proposals and successful matches across measured cases. Explicit zero expected calls means every proposal is forbidden. Only omitted observations and matches count as zero. Expectations must match for each pair, including the distinction between zero and absent. |
+| `no_tool_calls_checked`, `no_tool_calls_violated` | Per revision, count cases with an explicit zero expectation and those with at least one proposal. Multiple proposals in one case count as one violation. These fields are omitted when no case measured restraint. |
+| `no_tool_calls` | Across the paired zero-expectation cases, `fixed` counts transitions from any proposals to none, `regressed` counts the reverse, and `unchanged` counts the rest. They sum to `total`. A case can regress here while both versions fail the answer check. |
 | `checked_turn_count`, `failed_turn_count` | Optional totals per revision for intermediate replies. The checked indices must match within each paired case. The final reply is excluded. |
 | `turn_checks` | For suites with intermediate checks, a separate top-level object counts `total`, `fixed`, `regressed` and `unchanged` per case and turn. An intermediate reply can improve while the whole case still fails. No turn indices or text are printed. |
 | `json_schema_checked`, `json_schema_matched` | Per revision, count explicit [final schema verdicts](../../sdk/README.md#grade-structured-replies) and matches. A final reply can match while earlier replies, tool use or step limits fail. An error code alone does not establish a schema verdict. |

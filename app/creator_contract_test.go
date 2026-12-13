@@ -27,7 +27,8 @@ func TestCreatorControlThroughBFF(t *testing.T) {
 		 "answer":"Review pending"},
 		{"id":"e","prompt":"Check a shipment","followups":["Confirm"],
 		 "tool_calls":[{"turn":1,"name":"order_lookup","arguments":"{\"id\":42}","result":"{\"state\":\"ready\"}"}],
-		 "turn_checks":[{"turn":1,"answer":"Ready","grader":"exact"}],"answer":"Ready to ship"}
+		 "turn_checks":[{"turn":1,"answer":"Ready","grader":"exact"}],"answer":"Ready to ship"},
+		{"id":"f","prompt":"Explain the policy","expect_no_tool_calls":true,"answer":"Seven days"}
 	]`
 	const publish = `{"operation_id":"` + op + `","expected_version":0,"cases":` + fixture + `}`
 	pin := `{"suite_version":1,"suite_sha256":"` + strings.Repeat("a", 64) + `"}`
@@ -36,7 +37,8 @@ func TestCreatorControlThroughBFF(t *testing.T) {
 		{"id":"b","tool_calls_expected":1,"error_code":"tool_and_answer_mismatch"},
 		{"id":"c","error_code":"tool_configuration_invalid"},
 		{"id":"d","output":"Review pending","checked_turns":[1,3],"failed_turns":[3],"error_code":"turn_checks_mismatch"},
-		{"id":"e","tool_calls_expected":1,"tool_calls_observed":1,"tool_calls_matched":1,"checked_turns":[1]}
+		{"id":"e","tool_calls_expected":1,"tool_calls_observed":1,"tool_calls_matched":1,"checked_turns":[1]},
+		{"id":"f","status":"PASSED","tool_calls_expected":0,"continuation_mode":"checkpoint","replayed_batches":0}
 	],"extra_metric":42}`
 	// A campaign can include older, unclassified votes. Do not recompute the
 	// total, invent a sixth category or add a map where the gateway omitted it.

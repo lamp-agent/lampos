@@ -30,13 +30,14 @@ func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 		fields
 		Cases []struct {
 			AgentSuiteCase
-			EventPayload     suiteField[string]   `json:"event_payload"`
-			ExpectSuppressed suiteField[bool]     `json:"expect_suppressed"`
-			Answer           suiteField[string]   `json:"answer"`
-			Grader           suiteField[string]   `json:"grader"`
-			Followups        suiteField[[]string] `json:"followups"`
-			ToolCalls        fixtureList          `json:"tool_calls"`
-			TurnChecks       turnCheckList        `json:"turn_checks"`
+			EventPayload      suiteField[string]   `json:"event_payload"`
+			ExpectSuppressed  suiteField[bool]     `json:"expect_suppressed"`
+			Answer            suiteField[string]   `json:"answer"`
+			Grader            suiteField[string]   `json:"grader"`
+			Followups         suiteField[[]string] `json:"followups"`
+			ToolCalls         fixtureList          `json:"tool_calls"`
+			ExpectNoToolCalls suiteField[bool]     `json:"expect_no_tool_calls"`
+			TurnChecks        turnCheckList        `json:"turn_checks"`
 		} `json:"cases"`
 	}
 	wire.ExpectedVersion = -1 // absent or null is not an explicit first version
@@ -47,7 +48,8 @@ func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 	}
 	*in = AgentSuiteInput(wire.fields)
 	for _, row := range wire.Cases {
-		if row.EventPayload.set && (row.EventPayload.value == "" || row.Followups.set) || row.ExpectSuppressed.value && !row.Answer.set {
+		if row.EventPayload.set && (row.EventPayload.value == "" || row.Followups.set) || row.ExpectSuppressed.value && !row.Answer.set ||
+			row.ExpectNoToolCalls.set && (!row.ExpectNoToolCalls.value || row.ToolCalls != nil || row.EventPayload.set) {
 			return api.ErrInvalid
 		}
 		row.AgentSuiteCase.EventPayload = row.EventPayload.value
@@ -56,6 +58,7 @@ func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 		row.AgentSuiteCase.Grader = row.Grader.value
 		row.AgentSuiteCase.Followups = row.Followups.value
 		row.AgentSuiteCase.ToolCalls = row.ToolCalls
+		row.AgentSuiteCase.ExpectNoToolCalls = row.ExpectNoToolCalls.value
 		row.AgentSuiteCase.TurnChecks = row.TurnChecks
 		in.Cases = append(in.Cases, row.AgentSuiteCase)
 	}

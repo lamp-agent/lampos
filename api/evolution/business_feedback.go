@@ -43,6 +43,9 @@ const (
 	RequireIncorrectAnswer
 	RequireMissedContext
 	RequireIncompleteTask
+	// RequireBriefingRepair strengthens each selected decision direction.
+	// This modifier is never itself a feedback category or a diagnosis.
+	RequireBriefingRepair
 )
 
 // ReviewedDecisions reproduces the v1 contract, including for a mixed batch
@@ -75,6 +78,15 @@ func FeedbackRequirements(reasons map[string]int) FeedbackGate {
 		g |= RequireIncompleteTask
 	}
 	return g
+}
+
+// FeedbackRepairs is the v3 contract for batches with a reviewed briefing.
+// Zero means this version does not apply to the frozen feedback.
+func FeedbackRepairs(reasons map[string]int) FeedbackGate {
+	if ReviewedDecisions(reasons) == 0 {
+		return 0
+	}
+	return FeedbackRequirements(reasons) | RequireBriefingRepair
 }
 
 // Enforce the same boundary for direct and remote control implementations.

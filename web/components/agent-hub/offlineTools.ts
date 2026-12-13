@@ -29,8 +29,8 @@ function eventKey(payload: string) {
 export function eventIssue(row: TestCase) {
   if (row.expect_suppressed !== undefined && typeof row.expect_suppressed !== "boolean") return "Choose an expected decision.";
   if (row.event_payload === undefined) return row.expect_suppressed ? "Only an event briefing can expect silence." : "";
-  if (row.followups !== undefined || row.turn_checks !== undefined || row.tool_calls !== undefined) {
-    return "Use a separate case for follow-ups, reply checks and tool calls.";
+  if (row.followups !== undefined || row.turn_checks !== undefined || row.tool_calls !== undefined || row.expect_no_tool_calls !== undefined) {
+    return "Use a separate case for follow-ups, reply checks and tool checks.";
   }
   if (!eventKey(row.event_payload)) return "Use a JSON object within 4,096 bytes, with unique keys and at most 32 levels.";
   if (row.expect_suppressed && (row.answer !== "" || (row.grader !== undefined && row.grader !== "exact"))) {
@@ -54,6 +54,14 @@ export function draftConversationCount(rows: readonly { prompt: string; followup
     if (turns.every(Boolean) && event !== "") keys.add(JSON.stringify([turns,event]));
   }
   return keys.size;
+}
+
+export function toolCheckIssue(row: TestCase, tools?: readonly OfflineTool[]) {
+  if (row.expect_no_tool_calls === undefined) return toolCallIssue(row.tool_calls,1 + (row.followups?.length || 0),tools);
+  if (row.expect_no_tool_calls !== true || row.tool_calls !== undefined || row.event_payload !== undefined) {
+    return "Use the no-call check only on a conversation without expected tool calls.";
+  }
+  return tools && !tools.length ? "Publish a business tool or clear the no-call check." : "";
 }
 
 // A draft may be entered in any order. Publication sorts it by turn after
@@ -103,11 +111,27 @@ export function suiteTooLarge(normalized: readonly object[]) {
 
 export function toolReceipt(row: ToolCounts) {
   const expected = row.tool_calls_expected;
-  if (!expected || !Number.isSafeInteger(expected) || expected < 1 || expected > maxToolCalls) return null;
-  // Expected > 0 denotes a receipt. The service omits zero counters.
-  const observed = row.tool_calls_observed ?? 0, matched = row.tool_calls_matched ?? 0;
+  // An explicit zero measures restraint. Only the other two counters omit zeros.
+  if (expected === undefined || !Number.isSafeInteger(expected) || expected < 0 || expected > maxToolCalls) return null;
+  const { tool_calls_observed: observed = 0, tool_calls_matched: matched = 0 } = row;
   if (!Number.isSafeInteger(observed) || !Number.isSafeInteger(matched) || matched < 0 || matched > Math.min(observed,expected)) return null;
   return { expected, observed, matched };
+}
+
+export function validToolReceipt(row: ToolCounts & {status: string; error_code?: string; json_schema_matched?: boolean}, test: TestCase) {
+  const expected = test.expect_no_tool_calls ? 0 : test.tool_calls?.length;
+  const toolFailure = row.error_code === "tool_calls_mismatch" || row.error_code === "tool_and_answer_mismatch";
+  if (row.status === "ERROR" || expected === undefined) {
+    return !toolFailure && row.tool_calls_expected === undefined && row.tool_calls_observed === undefined && row.tool_calls_matched === undefined;
+  }
+  // A scored assertion requires its own measurement, including a zero that
+  // an older intermediary could have dropped. Never infer it from the suite.
+  const calls = toolReceipt(row);
+  if (!calls || calls.expected !== expected) return false;
+  const mismatch = calls.matched !== expected || calls.observed !== expected;
+  if (row.status === "PASSED") return !mismatch && !row.error_code;
+  if (row.status !== "FAILED" || mismatch !== toolFailure) return false;
+  return !toolFailure || test.grader !== "json_schema" || row.json_schema_matched === (row.error_code === "tool_calls_mismatch");
 }
 
 export function toolCountsChanged(current: ToolCounts, previous?: ToolCounts) {

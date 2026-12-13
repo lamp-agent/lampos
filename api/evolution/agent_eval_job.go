@@ -63,11 +63,13 @@ type AgentEvalCaseResult struct {
 	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
 	// Tool fixtures use the durable driver even when continuation is disabled.
 	// Count each restored assistant batch on each successful model request.
-	ContinuationMode  string `json:"continuation_mode,omitempty"`
-	ReplayedBatches   *int   `json:"replayed_batches,omitempty"`
-	ErrorCode         string `json:"error_code,omitempty"`
-	Steps             int64  `json:"steps"`
-	ToolCallsExpected int    `json:"tool_calls_expected,omitempty"`
+	ContinuationMode string `json:"continuation_mode,omitempty"`
+	ReplayedBatches  *int   `json:"replayed_batches,omitempty"`
+	ErrorCode        string `json:"error_code,omitempty"`
+	Steps            int64  `json:"steps"`
+	// A measured zero requires the model to decline every offered tool.
+	// A missing counter carries no tool assertion.
+	ToolCallsExpected *int   `json:"tool_calls_expected,omitempty"`
 	ToolCallsObserved int    `json:"tool_calls_observed,omitempty"`
 	ToolCallsMatched  int    `json:"tool_calls_matched,omitempty"`
 	CheckedTurns      []int  `json:"checked_turns,omitempty"`

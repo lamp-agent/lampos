@@ -174,7 +174,11 @@ state: EvalTurnCheck = {"turn": 1, "answer": "DELAYED"}
 case: EvalCase = {"id": "delayed", "prompt": "Look up R-78 and return only its state.",
                   "tool_calls": [lookup], "turn_checks": [state],
                   "followups": ["Now return just the order ID."], "answer": "R-78"}
+known: EvalCase = {"id": "known", "prompt": "My order is packed. Repeat its state in uppercase.",
+                   "expect_no_tool_calls": True, "answer": "PACKED"}
 ```
+
+The [second case](../README.md#test-when-the-agent-should-skip-tools) offers tools and fails on any proposal. Check `row.get("tool_calls_expected") == 0` to identify a measured no-call case. An absent count means no measurement.
 
 Read `row.get("failed_turns", [])` on a graded case to see if the first reply missed the [intermediate check](../README.md#grade-intermediate-replies). The final reply has its own reference.
 

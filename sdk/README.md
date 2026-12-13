@@ -68,6 +68,7 @@ Treat a missing requested state on a completed batch as a protocol error. Both S
 - `BUFFERED` has no run yet. `CANCELED` without a run means the events were discarded before dispatch. After dispatch, `run_id` and `batch_size` accompany the run status, including cancellation. Several receipts can refer to one run.
 - The operator must opt the developer app into business canaries and publish an eligible event suite. For an enrolled run ending in `COMPLETED` or `COMPLETED_SUPPRESSED`, collect the human's judgment for the **whole batch**. Submit `publish` if the Agent should have alerted, or `suppress` if it should have stayed quiet. Never infer the expected decision from the actual outcome. Deduplicate reviews by run ID. A retry with the same judgment returns 204. A change conflicts with 409.
 - The Gateway derives `false_positive` for an unwanted brief and `false_negative` for a missed alert. Outside a trial these mismatches can contribute to automatic campaign admission. Use `BUSINESS_FEEDBACK_REASONS` or `businessFeedbackReasons` for aggregate reporting. The five ordinary rating choices remain unchanged.
+- For each briefing error category that triggered an automatic campaign, the candidate must fix at least one matching suite case where the baseline made the wrong decision. A false positive requires a case expecting silence. A false negative requires a case expecting publication. The candidate must pass the entire case in all three attempts, including the answer check for a publication.
 - During a business canary the review belongs only to that trial. Optional `campaign.trial.briefings` reports separate `baseline` and `candidate` counts. Each arm separates `pending` reviews and `failed` executions from the four reviewed outcomes. Canceled runs are excluded. `requires_publish` and `requires_suppress` identify which expectations need evidence in both arms. These are live reviews, separate from synthetic evaluation metrics.
 
 ## Verify both clients
@@ -160,7 +161,7 @@ Before enabling a live subscription, use a creator evaluation suite to check bot
 ```
 
 - Put the fixed instruction in `prompt`. Encode the untrusted event in `event_payload` as a JSON object **string** of 1–4,096 UTF-8 bytes. The server rejects duplicate keys, invalid Unicode, nesting beyond 32 levels and normalized payloads exceeding the same limit. Keep sensitive data out of the examples. The model receives the payload during evaluation.
-- Omit `followups`, `turn_checks` and `tool_calls` on event cases. The default expectation is publication with the usual answer grader. Set `expect_suppressed: true` to require silence, pass `answer: ""` and either omit `grader` or set it to `exact`.
+- Omit `followups`, `turn_checks`, `tool_calls` and `expect_no_tool_calls` on event cases. The default expectation is publication with the usual answer grader. Set `expect_suppressed: true` to require silence, pass `answer: ""` and either omit `grader` or set it to `exact`.
 - On the completed job, `event_decision` records the observed `publish` or `suppress` action. A missing field does not establish silence. The wrong action can report `event_decision_mismatch`. A published brief can still fail its text check. The [comparison report](../examples/business-sdk#compare-two-published-revisions) measures these separately.
 
 ### Compare event metrics
@@ -229,11 +230,22 @@ All turns count toward usage and billing. A case's optional `cost_micros` estima
 
 ## Tool replay rules
 
-Attach an optional `tool_calls` list of 1–8 `EvalToolCall` objects to an `EvalCase`. Omit it for an answer-only trial. Use the [order replay example](../examples/business-sdk#test-tool-selection-without-contacting-the-order-service) to run two cases against an existing test Agent.
+Attach a `tool_calls` list of 1–8 `EvalToolCall` objects to test required calls. Use the [order replay example](../examples/business-sdk#test-tool-selection-without-contacting-the-order-service) to run two cases against an existing test Agent.
 
 - `turn` starts at 1 for the original prompt and runs through the actual follow-ups, at most 4. List fixtures in nondecreasing turn order. Within a turn the model can propose calls in any order. Each result is available once, only after a matching proposal.
 - Each `name` must appear in the current published Agent's `remote_tools` when publishing a new suite. An undeclared name returns HTTP 400. The trial rechecks the pinned Agent version, argument schema and deployment limits. Explicit `profiles.primary.tool_names` and `profiles.worker.tool_names` allowlists must include the tool. Offline trials have no live business transport.
 - `arguments` and `result` are **strings** encoding strict JSON objects, limited to 4,096 and 8,192 UTF-8 bytes respectively. The server limits nesting to 32 containers including the root. It rejects duplicate keys, invalid Unicode and duplicate calls with the same turn, name and equivalent arguments. Object key order and insignificant whitespace are ignored. Array order matters. Decimal comparison is exact. `1` and `1.0` match. Preserve large integers as original JSON text when working in JavaScript.
 - The SDK checks basic shape and size without rewriting the strings. The Gateway applies the complete rules. The exact published strings contribute to the suite digest, so preserve the original request for retries. The normalized cases together are limited to 900 KiB.
 
-For a graded replay, `tool_calls_expected` counts fixtures, `tool_calls_observed` counts proposed calls and `tool_calls_matched` counts consumed fixtures. These optional counters omit zero values. A successful case requires matching counts, all selected reply checks, the correct final answer and compliance with any step limit. The grade remains authoritative. A configuration error can leave all counters absent.
+### Test when the Agent should skip tools
+
+Pair a required lookup with a case where the user already supplied the answer.
+
+```json
+{"id": "known-status", "prompt": "The order is packed. Repeat its state in uppercase.",
+ "expect_no_tool_calls": true, "answer": "PACKED"}
+```
+
+The model sees all remote tools from the pinned Agent version. An empty catalog or a deployment profile that excludes any of those tools produces a configuration error. The trial supplies no replay results and makes no live business requests. Any proposal on any turn fails the tool check, even with a correct answer. The case can still use follow-ups, turn checks, answer graders and a step limit. Only `true` is valid. Omit `tool_calls` and `event_payload`. Omit both tool fields for an answer-only case.
+
+Read `tool_calls_expected` before interpreting the other counters. **Zero means the Agent was tested on skipping tools.** A positive count is the number of required replay fixtures. An absent field means there is no tool measurement, including when the pinned revision has no eligible tool and reports `tool_configuration_invalid`. With a measurement, missing `tool_calls_observed` (proposals) or `tool_calls_matched` (consumed fixtures) means zero. A wrong tool trajectory reports `tool_calls_mismatch` when the answer passes and `tool_and_answer_mismatch` when it fails. Check the overall status for turn and step failures too.

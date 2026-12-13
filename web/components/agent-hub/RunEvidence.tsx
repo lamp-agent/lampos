@@ -5,7 +5,7 @@ import { EventEvidence } from "./EventEvidence";
 import { SchemaFields } from "./SchemaFields";
 import { continuationLabel, eventDecisionChanged, eventDecisionLabel, explainOutcome, modelDifference, modelLabel, pairedGrades, schemaChanged, schemaGrade } from "./creatorSignals";
 import { changedTurns, graderLabels, turnOutcome, validTurnReceipt, type TurnCheck } from "./followups";
-import { toolCountsChanged, toolReceipt, type ToolCall } from "./offlineTools";
+import { toolCountsChanged, toolReceipt, validToolReceipt, type ToolCall } from "./offlineTools";
 import { active, creatorError, dateLabel, fingerprint, jobStates, loadSuite, scored, type Job, type PublishedSuite, type Result } from "./quality";
 
 const resultLabels = { PASSED: "Passed", FAILED: "Failed", ERROR: "Error" };
@@ -59,9 +59,9 @@ function ReplyEvidence({ check, row, version, previous, reference }: {
   </section>;
 }
 
-function CaseOutput({ label, row, hasTools, event, schema }: { label: string; row: Result; hasTools: boolean; event: boolean; schema: boolean }) {
+function CaseOutput({ label, row, expectedCalls, event, schema }: { label: string; row: Result; expectedCalls?: number; event: boolean; schema: boolean }) {
   const calls = toolReceipt(row);
-  const continuation = hasTools && continuationLabel(row);
+  const continuation = expectedCalls !== undefined && continuationLabel(row);
   const grade = schema && schemaGrade(row);
   return <div>
     <strong>{label}</strong>
@@ -73,12 +73,14 @@ function CaseOutput({ label, row, hasTools, event, schema }: { label: string; ro
     </div>}
     {calls ? <div className="studio-call-score" role="note" aria-label={label + " tool calls"}
       data-complete={calls.matched === calls.expected && calls.matched === calls.observed}>
-      <span>{calls.matched} of {calls.expected} matched · {calls.observed} observed</span>
-      <progress aria-label="Matched calls" max={calls.expected} value={calls.matched}/>
-      {calls.observed > calls.matched && <small>{calls.observed - calls.matched} unexpected</small>}
-    </div> : hasTools && <small>Tool counts unavailable</small>}
+      {calls.expected === 0 ? <span>0 expected · {calls.observed} proposed</span> : <>
+        <span>{calls.matched} of {calls.expected} matched · {calls.observed} observed</span>
+        <progress aria-label="Matched calls" max={calls.expected} value={calls.matched}/>
+        {calls.observed > calls.matched && <small>{calls.observed - calls.matched} unexpected</small>}
+      </>}
+    </div> : expectedCalls !== undefined && <small>Tool counts unavailable</small>}
     {continuation && <small className="studio-receipt">{continuation}</small>}
-    {row.error_code && <p className="studio-failure">{explainOutcome(row.error_code,row.event_decision)}</p>}
+    {row.error_code && <p className="studio-failure">{explainOutcome(row.error_code,row.event_decision,expectedCalls === 0)}</p>}
     <Receipt row={row}/>
   </div>;
 }
@@ -163,12 +165,22 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
         if (!data) continue;
         const rows = data.cases || [];
         if (rows.length !== data.completed || new Set(rows.map(row => row.id)).size !== rows.length ||
-            rows.some(row => !expected.has(row.id) || !Object.hasOwn(resultLabels,row.status) ||
-              (row.event_decision !== undefined && (!expected.get(row.id)?.event_payload ||
-                !["publish","suppress"].includes(row.event_decision))) ||
-              (row.json_schema_matched !== undefined && expected.get(row.id)?.grader !== "json_schema") ||
-              !validTurnReceipt(row,expected.get(row.id)?.turn_checks) || (row.status === "PASSED" && row.failed_turns?.length))) {
+            rows.filter(r => r.status === "PASSED").length !== data.passed ||
+            rows.filter(r => r.status === "FAILED").length !== data.failed ||
+            rows.filter(r => r.status === "ERROR").length !== data.errors || (previous && !scored(data))) {
           throw new Error("The case results do not match this test set.");
+        }
+        for (const row of rows) {
+          const test = expected.get(row.id);
+          if (!test || !Object.hasOwn(resultLabels,row.status) ||
+              (row.event_decision !== undefined && (!test.event_payload || !["publish","suppress"].includes(row.event_decision))) ||
+              (row.json_schema_matched !== undefined && test.grader !== "json_schema") ||
+              !validTurnReceipt(row,test.turn_checks) || (row.status === "PASSED" && row.failed_turns?.length)) {
+            throw new Error("The case results do not match this test set.");
+          }
+          if (!validToolReceipt(row,test)) {
+            throw new Error("Tool counts unavailable or inconsistent. This report cannot be scored or compared.");
+          }
         }
       }
       if (job.status !== report.status || job.completed !== report.completed) onProgress(report);
@@ -178,7 +190,9 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
   }, [path,job,selected,retry,onProgress]);
 
   const rows = current?.job_id === job.job_id ? current.cases || [] : [];
-  const changes = baseline && pairedGrades(rows, baseline.cases || []);
+  const ready = current && current.job_id === job.job_id && current.status === job.status &&
+    current.completed === job.completed && (!selected || !!baseline);
+  const changes = ready && baseline && pairedGrades(rows, baseline.cases || []);
   const compare = (item: Result) => baseline?.cases?.find(row => row.id === item.id);
   const comparable = baseline && rows.filter(row => {
     const previous = compare(row);
@@ -204,7 +218,7 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
         {choices.map(item => <option key={item.job_id} value={item.job_id}>{runLabel(item)}</option>)}
       </select></label>
     </div>
-    <ScoreOrbit job={job} reference={changes && !changes.uncertain ? baseline : undefined}/>
+    {ready && <ScoreOrbit job={current} reference={changes && !changes.uncertain ? baseline : undefined}/>}
     {changes && <div role="note" aria-label="Paired outcomes" className="studio-pairs">
       {changes.uncertain < rows.length && <p>Matching settings · {changes.fixed} fixed · {changes.regressed} regressed · {changes.unchanged} unchanged</p>}
       {!!changedReplies && <p>Reply checks changed on {changedReplies} {changedReplies === 1 ? "turn" : "turns"}.</p>}
@@ -217,7 +231,7 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
     {job.failure_code && <p role="alert" className="error">{job.failure_code === "agent_changed"
       ? "The agent changed during this run. Review its new version and start again." : "Run stopped · " + job.failure_code}</p>}
     {error ? <p role="alert" className="error">{error} <button className="text-btn" onClick={() => setRetry(n => n + 1)}>Retry report</button></p>
-    : !current || current.job_id !== job.job_id || current.status !== job.status || current.completed !== job.completed || (selected && !baseline)
+    : !ready
       ? <p role="status">Loading evidence…</p> : <>
       <EventEvidence count={suite?.cases.filter(test => !!test.event_payload).length ?? 0} current={current} previous={baseline}/>
       <div className="studio-line"><h3>Case results</h3>
@@ -231,6 +245,7 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
         const test = suite?.cases.find(item => item.id === row.id);
         const event = !!test?.event_payload;
         const schema = test?.grader === "json_schema";
+        const expectedCalls = test?.expect_no_tool_calls ? 0 : test?.tool_calls?.length;
         const previous = compare(row);
         const check = (turn: number) => <ReplyEvidence check={test?.turn_checks?.find(c => c.turn === turn)}
           row={row} version={job.agent_version} previous={previous} reference={baseline?.agent_version}/>;
@@ -260,8 +275,9 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
               </ol>
               <small>{!!test.turn_checks?.length && "Earlier replies show scores only. "}All {test.followups.length + 1} turns count toward billing.</small>
             </>}
-            {!!test?.tool_calls?.length && <>
-              <ExpectedCalls rows={test.tool_calls}/>
+            {expectedCalls !== undefined && <>
+              {test?.expect_no_tool_calls ? <strong>Expected no tool calls on any turn · <span lang="zh-CN">全程不调用工具</span></strong>
+                : test?.tool_calls && <ExpectedCalls rows={test.tool_calls}/>}
               {(row.replayed_batches != null || previous?.replayed_batches != null) && <small>
                 Replay counts include each prior tool batch reconstructed for a successful request. A batch can count again on later requests.
               </small>}
@@ -272,8 +288,8 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
               {schema && test ? <SchemaFields answer={test.answer} report/> : <pre>{test?.answer}</pre>}
             </>}
             <div className="studio-grid">
-              <CaseOutput label={"Output · v" + job.agent_version} row={row} hasTools={!!test?.tool_calls?.length} event={event} schema={schema}/>
-              {previous && baseline && <CaseOutput label={"Reference · v" + baseline.agent_version} row={previous} hasTools={!!test?.tool_calls?.length} event={event} schema={schema}/>}
+              <CaseOutput label={"Output · v" + job.agent_version} row={row} expectedCalls={expectedCalls} event={event} schema={schema}/>
+              {previous && baseline && <CaseOutput label={"Reference · v" + baseline.agent_version} row={previous} expectedCalls={expectedCalls} event={event} schema={schema}/>}
             </div>
           </div>
         </details>;

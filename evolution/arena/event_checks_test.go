@@ -44,6 +44,10 @@ func eventEngine(miss string, omit bool) *Engine {
 }
 
 func eventBaseline(miss string, omit bool, flip func(string, bool) bool) *Engine {
+	return eventTrial(miss, omit, flip, nil)
+}
+
+func eventTrial(miss string, omit bool, flip func(string, bool) bool, wrongBody func(string, int) bool) *Engine {
 	return New(func(_ context.Context, _ api.Scope, target eval.AgentTarget, _ json.RawMessage) (eval.EpisodeDriver, error) {
 		d := controlDriver(target, "")
 		return episodeFunc(func(ctx context.Context, job eval.EpisodeRequest) (eval.EpisodeResult, error) {
@@ -65,6 +69,9 @@ func eventBaseline(miss string, omit bool, flip func(string, bool) bool) *Engine
 			if publish {
 				decision = "publish"
 				r.Output = json.RawMessage(`"private-text"`)
+				if target.AgentVersion != 1 && wrongBody != nil && wrongBody(job.CaseID, job.Trial) {
+					r.Output = json.RawMessage(`"incorrect inventory"`)
+				}
 			}
 			r.Trace = append(r.Trace, eval.Observe(time.Time{}, eval.ModelStepEvent, eval.ModelStepObservation{Step: 1}))
 			if !omit {
@@ -73,6 +80,101 @@ func eventBaseline(miss string, omit bool, flip func(string, bool) bool) *Engine
 			return r, err
 		}), nil
 	})
+}
+
+func TestBriefingRepairRequiresWholeCaseInEachDirection(t *testing.T) {
+	ctx, q := t.Context(), eventRequest(t)
+	q.FeedbackGate = briefingChecks | evo.RequireBriefingRepair
+	plan, err := prepareTrials(ctx, q, false)
+	if err != nil || len(plan.holdout) != 1 {
+		t.Fatal("unexpected split", err)
+	}
+	hidden := plan.holdout[0].ID
+	// Both directions improve, the hidden case passes, and the candidate
+	// always makes the right decision. Its third published text is wrong
+	// on every training case that reproduced a missed alert.
+	engine := eventTrial("", false, func(string, bool) bool { return true }, func(id string, trial int) bool {
+		return id != hidden && trial == 3
+	})
+	legacy := q
+	legacy.FeedbackGate = briefingChecks
+	old, err := engine.Evaluate(ctx, legacy)
+	if err != nil || !VerifyAgentSuite(ctx, legacy, old) || VerifyAgentSuite(ctx, q, old) {
+		t.Fatal("decision-only gate was changed or reused", err, old.Reason)
+	}
+	if rows, err := engine.TrainingFailures(ctx, q); err != nil || len(rows) != len(plan.targeted) {
+		t.Fatal("version marker was interpreted as a feedback gap", err)
+	}
+	score, err := engine.Evaluate(ctx, q)
+	var ev evidence
+	if err != nil || score.Verdict != evo.Rejected || score.TargetedCandidate <= score.TargetedBaseline ||
+		!strings.Contains(score.Reason, "not repaired") || json.Unmarshal(score.Evidence, &ev) != nil ||
+		ev.AgentSuite.Unreproduced != 0 || ev.AgentSuite.Unrepaired != FeedbackGap(evo.RequireMissedAlert) ||
+		!ev.Targeted.Candidate.Events.allMatched(ev.Targeted.Baseline.Events) || !VerifyRejectedSubject(q, score) {
+		t.Fatal("unrepaired missed alert was masked by decision gains", err, score.Reason)
+	}
+	peers := []evo.Candidate{{Ordinal: 1, Version: q.CandidateVersion, Score: &score}}
+	replay := q
+	if len(TrainingFeedback(peers)) != 0 || engine.RestoreBaseline(ctx, &replay, peers) != nil || len(replay.BaselineProof) == 0 {
+		t.Fatal("rejection should preserve controls without becoming a teaching example")
+	}
+	replay.CandidateVersion++
+	fixed, err := eventEngine("", false).Evaluate(ctx, replay)
+	if err != nil || !VerifyAgentSuite(ctx, replay, fixed, peers...) {
+		t.Fatal("full repair after takeover rejected", err, fixed.Reason)
+	}
+	ev.Failures, ev.AgentSuite.Unrepaired = nil, 0
+	score.Evidence, _ = json.Marshal(ev)
+	if VerifyRejectedSubject(q, score) || VerifyAgentSuite(ctx, replay, fixed, peers...) ||
+		engine.RestoreBaseline(ctx, &replay, peers) == nil || replay.BaselineProof != nil {
+		t.Fatal("a forged repair survived subject, sibling or recovery verification")
+	}
+	replay.BaselineProof = score.Evidence
+	if _, err := engine.TrainingFailures(ctx, replay); err == nil {
+		t.Fatal("forged repair directly supplied baseline proof")
+	}
+	ev.AgentSuite.BaselineComplete = false
+	score.Evidence, _ = json.Marshal(ev)
+	if VerifyRejectedSubject(q, score) || engine.RestoreBaseline(ctx, &replay, peers) == nil ||
+		VerifyAgentSuite(ctx, replay, fixed, peers...) {
+		t.Fatal("clearing baseline_complete bypassed revalidation of a measured pair")
+	}
+	ev.AgentSuite.BaselineComplete = true
+	score.Evidence, _ = json.Marshal(ev)
+	score.Reason, score.Verdict = "", evo.Passed
+	if VerifyAgentSuite(ctx, q, score) {
+		t.Fatal("forged repair authorized rollout")
+	}
+}
+
+func TestBriefingRepairIsBoundToTrainingAndVersion(t *testing.T) {
+	ctx, q := t.Context(), eventRequest(t)
+	engine := eventEngine("", false)
+	for _, invalid := range []evo.FeedbackGate{evo.RequireBriefingRepair, evo.RequireBriefingRepair | evo.RequireWrongTool, 128} {
+		q.FeedbackGate = invalid
+		if _, err := engine.Evaluate(ctx, q); err == nil || baselineDigest(q) != "" || engine.RestoreBaseline(ctx, &q, nil) == nil {
+			t.Fatal("invalid feedback gate", invalid)
+		}
+	}
+	q.FeedbackGate = evo.RequireMissedAlert | evo.RequireBriefingRepair
+	unrelated := eventBaseline("", false, func(_ string, publish bool) bool { return !publish })
+	if _, err := unrelated.TrainingFailures(ctx, q); err != FeedbackGap(evo.RequireMissedAlert) {
+		t.Fatal("reported a version bit or accepted the opposite decision", err)
+	}
+	q.FeedbackGate |= evo.RequireWrongTool
+	if _, err := engine.TrainingFailures(ctx, q); err != FeedbackGap(evo.RequireWrongTool) {
+		t.Fatal("mixed gate lost the independent chat requirement", err)
+	}
+	legacy := q
+	legacy.FeedbackGate &^= evo.RequireBriefingRepair
+	old, err := engine.Evaluate(ctx, legacy)
+	if err != nil || !VerifyRejectedSubject(legacy, old) || VerifyRejectedSubject(q, old) || baselineDigest(q) == baselineDigest(legacy) {
+		t.Fatal("v2 controls were relabelled as v3", err)
+	}
+	q.BaselineProof = old.Evidence
+	if _, err := engine.TrainingFailures(ctx, q); err == nil || err == FeedbackGap(evo.RequireWrongTool) {
+		t.Fatal("v2 supplied v3 training controls")
+	}
 }
 
 func TestReviewedBriefingRequiresMatchingTrainingFailure(t *testing.T) {

@@ -91,6 +91,9 @@ func (e *nativeEpisode) modelName(role providers.Role, requested string) string 
 
 func (m *meteredEvalChat) begin(r providers.ChatRequest) int {
 	e := m.episode
+	if e.fixtures != nil && len(e.fixtures.calls) == 0 && m.role != providers.Compactor {
+		e.fixtures.observeOffer(r)
+	}
 	if e.onRequest != nil {
 		e.onRequest(r)
 	}

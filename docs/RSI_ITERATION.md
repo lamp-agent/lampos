@@ -133,7 +133,7 @@ Personal episodes, held-out cases and fixed controls cannot fill a gap.
 
 | Category in the admitted batch | Qualifying baseline failure |
 | --- | --- |
-| `wrong_tool` | A conversation's required tool calls fail the fixture check. |
+| `wrong_tool` | A required tool call fails the fixture check, or the Agent proposes a call when the case expects none. |
 | `incorrect_answer` | The conversation's final answer fails its own grader. |
 | `missed_context` | A multi-turn conversation fails the final answer check or an intermediate check at turn 2 or later. |
 | `incomplete_task` | A conversation fails a tool fixture, final JSON schema or any intermediate turn check. |
@@ -150,9 +150,15 @@ all three trials on at least one case where the baseline reproduced
 that failure. Every check on that case counts. With `incorrect_answer`,
 the final-answer failure count cannot increase on any creator training
 conversation. With `missed_context`, that per-case limit applies to every
-multi-turn training conversation. Every candidate event decision must
-still pass every training and holdout trial. A body-only correction
-cannot establish a decision gain. All original rollout checks remain.
+multi-turn training conversation.
+
+For **each reviewed briefing direction**, new automatic campaigns
+require all three trials to pass on at least one training case where the
+baseline made that decision error. If the baseline missed a required
+alert, publishing it with the wrong body fails the repair. A batch with
+both directions also needs a full repair on an unwanted-alert case.
+All event decisions must still be correct on every training and holdout
+trial. Other answer, step and rollout checks remain in force.
 
 A [missing reproduction](../evolution/storage/agent_suite.go) stops
 synthesis with `REJECTED`. The reason is `business_feedback_not_reproduced`
@@ -172,21 +178,23 @@ worker rechecks the decision against the saved per-trial results.
 
 ### Upgrade the feedback gate
 
-For a new automatic campaign, the scheduler pins one private rule
-alongside the counts. Any of the four conversation categories above
-selects `training_checks_v2`, including all reviewed briefing directions
-in the same batch. If only briefing decisions need checking, the rule
-remains `training_decisions_v1`. Slow responses and unclassified votes
-count toward admission without adding a reproduction requirement.
-Manual campaigns have no business feedback gate.
+The [scheduler](../scheduler/business_evolution.go) pins the rule when
+admitting a new automatic campaign. Any reviewed briefing error selects
+`training_repairs_v3`, retaining all conversation checks for mixed
+batches. When only conversation categories need checking, the rule stays
+`training_checks_v2`. Slow responses and unclassified votes count toward
+admission without adding a reproduction requirement. Manual campaigns
+have no business feedback gate.
 
-Upgrade all consumers of campaign checkpoints first, including
-`lamp-evolved` workers, control and rollout verifiers, and any embedded
-workers in `lampd`. Upgrade `lamp-scheduler` last, after retiring old
-consumers. A worker that only understands v1 can reject a v2
-checkpoint. Keep v2-capable readers while v2 campaigns exist. The
+Upgrade all consumers of campaign checkpoints first, including **every**
+`lamp-evolved` worker, control and rollout verifier, and any embedded
+workers in `lampd`. Retire old consumers before upgrading
+`lamp-scheduler` last. A v1/v2 worker that claims a v3 campaign treats
+the unknown marker as an invalid checkpoint and terminates the campaign.
+Keep v3-capable readers while v3 campaigns exist. The
 [checkpoint reader](../evolution/storage/postgres.go) preserves the
-original rule for unmarked and v1 campaigns, even older mixed batches.
+original rules for unmarked campaigns, `training_decisions_v1` and v2,
+including older mixed batches. They acquire no new briefing repair check.
 The [receipt verifier](../evolution/arena/baseline_restore.go) binds the
 rule to the frozen baseline across takeover, approval and promotion.
 
@@ -242,8 +250,9 @@ Use [paired synthetic events](CREATOR_EVAL.md#测试该不该提醒) to measure
 missed briefings and unnecessary interruptions. Put the subscription
 instruction in `prompt`. Encode one synthetic JSON object as the
 `event_payload` string (1 to 4096 UTF-8 bytes). Omit `followups`,
-`turn_checks` and `tool_calls` on that case. Never include customer
-data or credentials. The configured model processes the synthetic event.
+`turn_checks`, `tool_calls` and `expect_no_tool_calls` on that case.
+Never include customer data or credentials. The configured model
+processes the synthetic event.
 
 Upgrade to [schema 0040](UPGRADE_0040.md) before publishing event cases.
 Any stored suite version with an event case blocks a downgrade to 0038.
@@ -311,6 +320,18 @@ The trial never contacts the business service. It measures the Agent's
 choice of tool, turn and arguments as well as its final answer. Test
 production connectivity and service behavior separately.
 
+To [test restraint](CREATOR_EVAL.md#测试何时不应调用工具), set
+`"expect_no_tool_calls": true` on a conversation and omit `tool_calls`.
+Explicit `false` and `null` are invalid. Keep the usual answer grader
+and optional `turn_checks`. The entire published `remote_tools` catalog
+of the pinned revision must be available on every worker. An empty
+catalog or a deployment profile that filters out even one tool causes
+an error without exposing restricted tools to the model. This keeps a
+replacement worker from passing by removing choices. Positive fixtures
+still require only the specified tools. Any proposal on a zero-call trial
+fails the tool check, even if the call is denied or the final answer passes. The trial
+uses the same isolated driver and never dispatches to the live service.
+
 The Arena records one `P` or `F` per trial under the opaque case ID in
 `fixture_calls`. A missing, extra or mismatched call on any candidate trial
 blocks rollout, including an optional or held-out case. Missing execution
@@ -325,13 +346,23 @@ results or answer keys into synthesis or public campaign receipts.
 Removing a required tool in a later Agent revision stops an affected
 campaign with `tool_configuration_invalid`. Publish a matching suite for
 the new catalog. Changes to fixture data leave the conversation partition
-stable and invalidate previous measurements. Upgrade the gateway and
-offline workers together before publishing tool-backed suites.
+stable and invalidate previous measurements. Upgrade all suite and report
+consumers, including Runtime, offline workers, Gateway, BFF and report
+clients, before publishing cases with `expect_no_tool_calls`. Older
+Gateway versions omit a measured `tool_calls_expected` of zero when
+forwarding reports. The [BFF](../app/creator_contract_test.go) passes
+that response through unchanged. An older Runtime that claims such a job
+computes a different [suite digest](../api/evolution/agent_suite.go)
+and [fails the job](../gateway/eval_suite_job_worker.go) with `suite_invalid`.
+Before a downgrade, stop new submissions for these suites and let
+upgraded workers drain queued and running jobs. Keep older Runtime
+replicas out of the worker pool until the drain completes.
 
 ### Tool replay policy
 
-Any suite with a tool fixture, even one confined to the holdout, requires
-a replay policy. Set `durable.tool_continuation_mode` to `checkpoint` or
+Any suite with a tool check, including a zero-call case or a check
+confined to the holdout, requires a replay policy. Set
+`durable.tool_continuation_mode` to `checkpoint` or
 `disabled` on both Runtime and standalone `lamp-evolved` using the
 [writer and key matrix](RUN_CHECKPOINTS.md#align-tool-trials-with-runtime).
 Embedded `lampd` derives the effective mode. A standalone worker without

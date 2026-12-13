@@ -54,6 +54,8 @@ export interface EvalCase {
   /** Up to three additional user turns. All turns contribute to usage. */
   followups?: string[];
   tool_calls?: EvalToolCall[];
+  /** Offer the pinned remote tools and fail the tool check on any proposal. */
+  expect_no_tool_calls?: true;
   turn_checks?: EvalTurnCheck[];
   grader?: EvalGrader;
   max_steps?: number;
@@ -85,7 +87,7 @@ export interface EvalCaseResult {
   model?: string;
   /** Explicit effort common to successful model requests. Omission is distinct from "none". */
   reasoning_effort?: EvalReasoningEffort;
-  /** Only tool fixture cases report the continuation setting. */
+  /** Only tool trials, including expect_no_tool_calls, report the continuation setting. */
   continuation_mode?: EvalContinuationMode;
   /** Reconstructed batches across successful requests. Repeats count again. Zero is a measurement. */
   replayed_batches?: number;
@@ -95,6 +97,7 @@ export interface EvalCaseResult {
   json_schema_matched?: boolean;
   /** Observed action on a graded event. This is separate from the answer grade. */
   event_decision?: EvalEventDecision;
+  /** Explicit zero measures tool restraint. An absent count is unmeasured. */
   tool_calls_expected?: number;
   tool_calls_observed?: number;
   tool_calls_matched?: number;
@@ -218,6 +221,10 @@ function checkAnswer(answer: string, grader: EvalGrader) {
 }
 
 function checkCase(item: EvalCase) {
+  if (item.expect_no_tool_calls !== undefined &&
+      (item.expect_no_tool_calls !== true || item.tool_calls !== undefined || item.event_payload !== undefined)) {
+    throw new TypeError("expect_no_tool_calls requires true and excludes tool_calls and event_payload");
+  }
   const { expect_suppressed = false, event_payload, answer, grader = "exact" } = item;
   if (typeof expect_suppressed !== "boolean" || (expect_suppressed && event_payload === undefined)) {
     throw new TypeError("Only event cases may expect suppression");
@@ -302,10 +309,28 @@ function validTurns(turns: unknown): turns is number[] {
     turns.every((n, i) => Number.isInteger(n) && n > (i === 0 ? 0 : turns[i - 1]) && n <= 3);
 }
 
+function validToolEvidence(row: EvalCaseResult): boolean {
+  const { continuation_mode: mode, replayed_batches: batches, tool_calls_expected: expected,
+    tool_calls_observed: observed = 0, tool_calls_matched: matched = 0 } = row;
+  if (mode !== undefined && (!["disabled", "checkpoint"].includes(mode) || row.event_decision !== undefined)) return false;
+  if (batches !== undefined && (mode === undefined || !Number.isSafeInteger(batches) || batches < 0 ||
+      (mode === "disabled" && batches !== 0))) return false;
+  const mismatch = row.error_code === "tool_calls_mismatch" || row.error_code === "tool_and_answer_mismatch";
+  if (expected === undefined) {
+    return !mismatch && row.tool_calls_observed === undefined && row.tool_calls_matched === undefined &&
+      (mode === undefined || row.status === "ERROR");
+  }
+  if (row.event_decision !== undefined || [expected, observed, matched].some(n => !Number.isSafeInteger(n) || n < 0) ||
+      expected > 8 || matched > Math.min(observed, expected)) return false;
+  // Older servers could publish positive fixture counts on interrupted trials.
+  if (row.status === "ERROR") return expected > 0 && !mismatch;
+  return mismatch === (observed !== expected || matched !== expected);
+}
+
 function validCaseVerdict(row: EvalCaseResult): boolean {
   if (!row || typeof row !== "object" || Array.isArray(row) || !["PASSED", "FAILED", "ERROR"].includes(row.status)) return false;
   const { status, error_code: code = "", checked_turns: checked, failed_turns: failed, json_schema_matched: matched } = row;
-  if (typeof code !== "string" || (status === "PASSED" && code !== "")) return false;
+  if (typeof code !== "string" || (status === "PASSED" && code !== "") || !validToolEvidence(row)) return false;
   if (checked !== undefined && (status === "ERROR" || row.event_decision !== undefined || !validTurns(checked))) return false;
   if (failed !== undefined && (status !== "FAILED" || !validTurns(failed) || !failed.every(n => checked?.includes(n)))) return false;
   if (matched !== undefined && (typeof matched !== "boolean" || status === "ERROR" || (status === "PASSED" && !matched))) return false;

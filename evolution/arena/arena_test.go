@@ -178,11 +178,20 @@ func TestCandidateOrderingAndSealedTargetGraders(t *testing.T) {
 	if _, err := targetedCases([]json.RawMessage{row}); err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{`{"answer":"pass","invariants":{}}`, `{"answer":"pass","invariants":{"max_steps":2,"new_check":true}}`, `{"answer":"pass"}`} {
+	for _, raw := range []string{`{"answer":"pass","invariants":{}}`, `{"answer":"pass","invariants":{"max_steps":2,"new_check":true}}`,
+		`{"answer":"pass","invariants":{"max_steps":2,"fixture_calls":0}}`, `{"answer":"pass"}`} {
 		c.Expected = json.RawMessage(raw)
 		row, _ = json.Marshal(c)
 		if _, err := targetedCases([]json.RawMessage{row}); err == nil {
 			t.Fatal("accepted untrusted oracle")
+		}
+	}
+	c.Expected = json.RawMessage(`{"answer":"pass","invariants":{"max_steps":2}}`)
+	for _, key := range []string{"offer_tools", "expect_no_tool_calls", "tool_fixtures"} {
+		c.Input = json.RawMessage(`{"scenario":"harvested","prompt":"q","` + key + `":true}`)
+		row, _ = json.Marshal(c)
+		if _, err := targetedCases([]json.RawMessage{row}); err == nil {
+			t.Fatal("personal input selected creator tool replay", key)
 		}
 	}
 }

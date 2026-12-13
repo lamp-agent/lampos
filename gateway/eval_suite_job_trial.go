@@ -126,7 +126,7 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 	snap.Binding = registry.Binding{}
 	profiles := s.config.Profiles
 	test := c.suite.Cases[c.index]
-	hasTools := len(test.ToolCalls) > 0
+	hasTools := test.ChecksTools()
 	briefing := test.EventPayload != ""
 	var mode string
 	if hasTools {
@@ -134,7 +134,7 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 		if mode == "" {
 			mode = continuationDisabled
 		}
-		if _, err := fixtureTools(snap, profiles, test.ToolCalls, len(test.Followups)+1); err != nil {
+		if _, err := fixtureTools(snap, profiles, test.ToolCalls, len(test.Followups)+1, test.ExpectNoToolCalls); err != nil {
 			return bad("tool_configuration_invalid")
 		}
 	}
@@ -217,22 +217,6 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 			return r
 		}
 	}
-	if hasTools {
-		for _, event := range trial.Episode.Trace {
-			if event.Type == eval.ToolFixtureEvent {
-				var summary eval.ToolFixtureObservation
-				if json.Unmarshal(event.Data, &summary) == nil {
-					r.ToolCallsExpected = summary.Expected
-					r.ToolCallsObserved = summary.Observed
-					r.ToolCallsMatched = summary.Matched
-				}
-			}
-		}
-		if (trial.Status == eval.TrialPassed || trial.Status == eval.TrialFailed) && r.ToolCallsExpected != len(test.ToolCalls) {
-			r.Status, r.ErrorCode = "ERROR", "incomplete_trajectory"
-			return r
-		}
-	}
 	// An interrupted runner still returns measured steps. Preserve them,
 	// never the intermediate answer of an unfinished conversation.
 	if trial.Status != eval.TrialPassed && trial.Status != eval.TrialFailed {
@@ -252,8 +236,9 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 		r.Status, r.ErrorCode = "ERROR", "invalid_output"
 		return r
 	}
-	if !recordCreatorGrade(&r, test, trial.Grade, output) {
+	if hasTools && !recordFixtureCounts(&r, test, trial.Episode.Trace) || !recordCreatorGrade(&r, test, trial.Grade, output) {
 		r.Status, r.ErrorCode = "ERROR", "incomplete_trajectory"
+		r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched = nil, 0, 0
 		return r
 	}
 	// Grade the full response before redaction. Never persist the trajectory,
@@ -263,6 +248,27 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 	}
 	r.Output, r.Truncated = evalJobSnippet(output, 4096)
 	return r
+}
+
+// Extract counts only from an already graded trial. Missing observations
+// cannot stand for zero, even when every expected counter is zero.
+func recordFixtureCounts(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, trace eval.Trajectory) bool {
+	var raw json.RawMessage
+	for _, event := range trace {
+		if event.Type == eval.ToolFixtureEvent {
+			if raw != nil || event.Data == nil {
+				return false
+			}
+			raw = event.Data
+		}
+	}
+	s := eval.ToolFixtureObservation{Expected: -1, Observed: -1, Matched: -1}
+	if json.Unmarshal(raw, &s) != nil || s.Expected != len(test.ToolCalls) || s.Observed < 0 ||
+		s.Matched < 0 || s.Matched > min(s.Observed, s.Expected) || test.ExpectNoToolCalls && s.Offered <= 0 {
+		return false
+	}
+	r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched = &s.Expected, s.Observed, s.Matched
+	return true
 }
 
 // Keep model measurements on a broken trajectory, but publish the grading
@@ -278,14 +284,14 @@ func recordCreatorGrade(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, g
 	}
 	// The creator trajectory has a closed set of obligations. A failure
 	// needs at least one measured miss, including when the schema passed.
-	if len(test.TurnChecks) != 0 || test.Grader == "json_schema" {
+	if len(test.TurnChecks) != 0 || test.Grader == "json_schema" || test.ChecksTools() {
 		passed := len(next.FailedTurns) == 0
 		for _, check := range [...]struct {
 			name     string
 			required bool
 		}{
 			{"outcome", true},
-			{"fixture_calls", len(test.ToolCalls) > 0},
+			{"fixture_calls", test.ChecksTools()},
 			{"max_steps", test.MaxSteps > 0},
 			{"event_decision", test.EventPayload != ""},
 		} {
@@ -385,7 +391,7 @@ func creatorGradeFailure(test wire.AgentSuiteCase, grade *eval.Grade, output str
 			return "event_decision_mismatch"
 		}
 	}
-	if len(test.ToolCalls) > 0 {
+	if test.ChecksTools() {
 		if grade == nil {
 			return "incomplete_trajectory"
 		}

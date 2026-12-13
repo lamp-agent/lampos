@@ -1,6 +1,6 @@
 import { api, GatewayError, errorMessage } from "../../lib/gateway";
 import { answerIssue, followupIssue, turnCheckIssue, type Grader, type TurnCheck, type TurnReceipt } from "./followups";
-import { eventIssue, toolCallIssue, type ToolCall, type ToolCounts } from "./offlineTools";
+import { eventIssue, toolCheckIssue, type ToolCall, type ToolCounts } from "./offlineTools";
 import { diagnosticOnly, diagnosisReason, distinctConversationHelp, type EventDecision, type ModelSettings } from "./creatorSignals";
 import type { EventMetrics } from "./eventMetrics";
 export { byteLength } from "./followups";
@@ -20,6 +20,7 @@ export type TestCase = {
   followups?: string[];
   turn_checks?: TurnCheck[];
   tool_calls?: ToolCall[];
+  expect_no_tool_calls?: true;
   answer: string;
   correction?: string;
   grader?: Grader;
@@ -107,7 +108,7 @@ export async function loadSuite(path: string, expected: Suite, signal: AbortSign
       !Array.isArray(suite.cases) || suite.cases.length !== expected.case_count ||
       suite.cases.some(row => !row || !!eventIssue(row) || (!row.expect_suppressed && !!answerIssue(row.answer,row.grader)) ||
         !!followupIssue(row.followups) || !!turnCheckIssue(row.turn_checks,row.followups?.length || 0) ||
-        !!toolCallIssue(row.tool_calls, 1 + (row.followups?.length || 0)))) {
+        !!toolCheckIssue(row))) {
     throw new Error("This test set changed. Refresh to verify its fingerprint.");
   }
   return suite;

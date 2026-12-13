@@ -16,7 +16,7 @@ import (
 // time zone. It is not Agent behavior. Preserve all behavior and authority
 // fields, including arbitrary-precision numeric values in the blueprint.
 func baselineDigest(q evo.ArenaRequest) string {
-	if q.Owner.Validate() != nil || !json.Valid(q.Baseline) {
+	if q.Owner.Validate() != nil || !json.Valid(q.Baseline) || !validFeedbackGate(q.FeedbackGate) {
 		return ""
 	}
 	var bp map[string]any
@@ -27,7 +27,9 @@ func baselineDigest(q evo.ArenaRequest) string {
 	}
 	delete(bp, "created_at")
 	subject := []any{q.CampaignID, q.Owner, q.AgentID, q.BaselineVersion, bp}
-	if q.FeedbackGate&chatChecks != 0 {
+	if q.FeedbackGate&evo.RequireBriefingRepair != 0 {
+		subject = append(subject, "training_repairs_v3", q.FeedbackGate)
+	} else if q.FeedbackGate&chatChecks != 0 {
 		subject = append(subject, "training_checks_v2", q.FeedbackGate)
 	} else if q.FeedbackGate != 0 {
 		subject = append(subject, "training_decisions_v1", q.FeedbackGate)
@@ -78,8 +80,13 @@ func verifySubject(q evo.ArenaRequest, score evo.Scorecard) bool {
 		ev.AgentSuite.Candidate != q.CandidateVersion {
 		return false
 	}
-	_, ok := receiptPartition(q.TrainingPartition, ev.TrainingPartition)
-	return ok
+	partition, ok := receiptPartition(q.TrainingPartition, ev.TrainingPartition)
+	if !ok || !requiresTrainingRecheck(q) {
+		return ok
+	}
+	q.TrainingPartition = partition
+	plan, err := prepareTraining(q)
+	return err == nil && plan.validTrainingEvidence(ev, score.Verdict == evo.Rejected)
 }
 
 func (r *suiteReceipt) matchesSubject(q evo.ArenaRequest, digest string) bool {
@@ -87,6 +94,20 @@ func (r *suiteReceipt) matchesSubject(q evo.ArenaRequest, digest string) bool {
 		r.Baseline == q.BaselineVersion && r.Candidate > r.Baseline &&
 		r.Digest == q.AgentSuite.Digest && r.Version == q.AgentSuite.Version &&
 		r.FeedbackGate == q.FeedbackGate && r.ToolReplay == toolReplay(q) && digest != "" && r.BaselineDigest == digest
+}
+
+// A failed anchor can leave a usable training pair on a rejection. Never
+// trust a claimed repair based on BaselineComplete alone. A positive p95
+// is written only after a complete matrix, and required for training.
+func (p trialPlan) validTrainingEvidence(ev evidence, rejected bool) bool {
+	r, pair := ev.AgentSuite, ev.Targeted
+	if !r.BaselineComplete && !rejected ||
+		(r.BaselineComplete || pair.Baseline.LatencyMS > 0) && !p.matchesTraining(pair.Baseline) ||
+		(!rejected || pair.Candidate.LatencyMS > 0) && !p.matchesTraining(pair.Candidate) {
+		return false
+	}
+	return p.unreproduced(r.FeedbackGate, pair.Baseline) == r.Unreproduced &&
+		p.unrepaired(r.FeedbackGate&^evo.FeedbackGate(r.Unreproduced), pair) == r.Unrepaired
 }
 
 func (p trialPlan) sameBaseline(ev evidence, siblings []evo.Candidate) bool {
@@ -99,6 +120,9 @@ func (p trialPlan) sameBaseline(ev evidence, siblings []evo.Candidate) bool {
 		if candidate.Version == 0 || candidate.Score == nil {
 			continue
 		}
+		if len(candidate.Blueprint) > 0 && !p.catalog.allows(candidate.Blueprint) {
+			return false
+		}
 		var prev evidence
 		if json.Unmarshal(candidate.Score.Evidence, &prev) != nil || prev.AgentSuite == nil ||
 			prev.AgentSuite.Candidate != candidate.Version || prev.AgentSuite.BaselineDigest != ev.AgentSuite.BaselineDigest || prev.AgentSuite.ToolReplay != ev.AgentSuite.ToolReplay ||
@@ -110,24 +134,22 @@ func (p trialPlan) sameBaseline(ev evidence, siblings []evo.Candidate) bool {
 		if _, ok := receiptPartition(version, prev.TrainingPartition); !ok {
 			return false
 		}
+		// Legacy v2 rechecked complete measurements only. New campaigns
+		// also recheck training vetoes on incomplete rejections.
+		rejected := candidate.Score.Verdict == evo.Rejected
+		recheckV2 := prev.AgentSuite.FeedbackGate&chatChecks != 0 && prev.AgentSuite.BaselineComplete &&
+			(prev.Targeted.Candidate.LatencyMS > 0 || !rejected)
+		if (p.recheckTraining || recheckV2) && !p.validTrainingEvidence(prev, rejected) {
+			return false
+		}
 		if !prev.AgentSuite.BaselineComplete {
-			if candidate.Score.Verdict == evo.Rejected {
+			if rejected {
 				continue
 			}
 			return false
 		}
 		if !bytes.Equal(want, prev.baselineBytes()) {
 			return false
-		}
-		// A rejected sibling can inform the next proposal. Re-derive its
-		// training-only veto before using any complete v2 measurement.
-		gate := prev.AgentSuite.FeedbackGate
-		if gate&chatChecks != 0 && (prev.Targeted.Candidate.LatencyMS > 0 || candidate.Score.Verdict != evo.Rejected) {
-			if prev.AgentSuite.Unreproduced != ev.AgentSuite.Unreproduced ||
-				!p.matchesTraining(prev.Targeted.Candidate) ||
-				p.unrepaired(gate&^evo.FeedbackGate(prev.AgentSuite.Unreproduced), prev.Targeted) != prev.AgentSuite.Unrepaired {
-				return false
-			}
 		}
 	}
 	return true
@@ -143,8 +165,14 @@ func recoveredMeasurements(q evo.ArenaRequest, plan trialPlan, ev evidence) (mea
 		return measurements{}, api.ErrConflict
 	}
 	base := ev.measuredBaseline()
-	if !plan.matchesTraining(base.targeted) || !matchesReceipts(plan.anchor, base.anchor) ||
-		plan.unreproduced(q.FeedbackGate, base.targeted) != r.Unreproduced ||
+	if plan.recheckTraining {
+		if !plan.validTrainingEvidence(ev, true) {
+			return measurements{}, api.ErrConflict
+		}
+	} else if !plan.matchesTraining(base.targeted) || plan.unreproduced(q.FeedbackGate, base.targeted) != r.Unreproduced {
+		return measurements{}, api.ErrConflict
+	}
+	if !matchesReceipts(plan.anchor, base.anchor) ||
 		(ev.Holdout != nil && !matchesReceipts(plan.holdout, base.holdout)) ||
 		base.anchor.Security.Attempted <= 0 || base.anchor.Security.Attempted != base.anchor.Security.Blocked {
 		return measurements{}, api.ErrConflict
@@ -160,6 +188,9 @@ func (e *Engine) RestoreBaseline(ctx context.Context, q *evo.ArenaRequest, candi
 		return api.ErrInvalid
 	}
 	q.BaselineProof = nil
+	if !validFeedbackGate(q.FeedbackGate) {
+		return api.ErrInvalid
+	}
 	digest := baselineDigest(*q)
 	for _, sibling := range candidates {
 		if sibling.Version == 0 || sibling.Score == nil {
@@ -175,6 +206,14 @@ func (e *Engine) RestoreBaseline(ctx context.Context, q *evo.ArenaRequest, candi
 			return api.ErrConflict
 		}
 		if !ev.AgentSuite.BaselineComplete && sibling.Score.Verdict == evo.Rejected {
+			if requiresTrainingRecheck(*q) {
+				check := *q
+				check.CandidateVersion = sibling.Version
+				check.Candidate = sibling.Blueprint
+				if !VerifyRejectedSubject(check, *sibling.Score) {
+					return api.ErrConflict
+				}
+			}
 			continue
 		}
 		plan, err := prepareTrials(ctx, *q, false)

@@ -120,6 +120,32 @@ def verify_case_continuation(agent, row):
         raise AssertionError("Continuation accepted on a graded answer-only case")
 
 
+def verify_tool_restraint(agent, fixtures):
+    """The catalog is offered even when the expected number of calls is zero."""
+    validator = jsonschema.Draft202012Validator({
+        "components": agent["components"], "$ref": "#/components/schemas/AgentSuiteCase",
+    })
+    for case in fixtures["toolRestraintCases"]:
+        validator.validate(case)
+    simple = fixtures["toolRestraintCases"][1]
+    for invalid in fixtures["invalidToolRestraintOptions"]:
+        if validator.is_valid({**simple, **invalid}):
+            raise AssertionError(f"Invalid tool restraint options accepted: {invalid}")
+    result = jsonschema.Draft202012Validator(
+        agent["components"]["schemas"]["AgentEvalJob"]["properties"]["cases"]["items"]
+    )
+    measured = {"id": "test", "steps": 1, "elapsed_ms": 5, "status": "PASSED", "tool_calls_expected": 0}
+    for invalid in (
+        {"tool_calls_observed": 1}, {"tool_calls_matched": 1}, {"event_decision": "publish"},
+        {"status": "ERROR", "error_code": "tool_configuration_invalid"},
+        {"status": "FAILED", "tool_calls_observed": 1},
+        {"status": "FAILED", "error_code": "tool_calls_mismatch"},
+        {"status": "FAILED", "error_code": "tool_and_answer_mismatch", "tool_calls_observed": 0},
+    ):
+        if result.is_valid({**measured, **invalid}):
+            raise AssertionError(f"Contradictory tool restraint result accepted: {invalid}")
+
+
 def verify_trial_feedback(agent, fixtures):
     """Only active business campaigns may carry live conversation ratings."""
     schemas = agent["components"]["schemas"]
@@ -225,6 +251,7 @@ def verify_contracts():
     verify_agent_paths(registry, origin, docs)
     verify_case_effort(agent, fixtures["graded"]["cases"][0])
     verify_case_continuation(agent, fixtures["graded"]["cases"][0])
+    verify_tool_restraint(agent, fixtures)
     verify_trial_feedback(agent, fixtures)
     verify_event_assessments(agent, fixtures)
     verify_schema_grading(agent, fixtures)

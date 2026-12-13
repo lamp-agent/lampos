@@ -13,6 +13,7 @@ from lampos_sdk import LamposBusinessClient, LamposClient, LamposError
 
 STACK = os.getenv("SDK_CREATOR_GATEWAY")
 GATEWAY = STACK or os.getenv("LAMP_SDK_GATEWAY")
+FIXTURES = json.loads((Path(__file__).resolve().parents[2] / "contracts.json").read_text(encoding="utf8"))
 
 
 def operation():
@@ -28,6 +29,18 @@ def wait_for_job(creator, agent, job):
 
 
 class CreatorTests(unittest.TestCase):
+    def test_tool_restraint_preserves_true_and_rejects_conflicts_before_transport(self):
+        api = LamposClient("https://example.test", access_token="creator-fixture").creator
+        cases = FIXTURES["toolRestraintCases"]
+        suite = {**FIXTURES["suite"], "case_count": len(cases), "diagnostic_only": False}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(suite).encode())) as send:
+            for options in FIXTURES["invalidToolRestraintOptions"]:
+                with self.subTest(options=options), self.assertRaises(ValueError):
+                    api.publish_eval_suite("writer", [{**cases[1], **options}], expected_version=0, operation_id=operation())
+            send.assert_not_called()
+            self.assertEqual(api.publish_eval_suite("writer", cases, expected_version=0, operation_id=operation()), suite)
+            self.assertEqual(json.loads(send.call_args.args[0].data)["cases"], cases)
+
     def test_event_cases_preserve_payload_and_report_actual_decisions(self):
         c = LamposClient("https://example.test", access_token="creator-fixture").creator
         prompt = "Report delayed orders only."
@@ -132,22 +145,29 @@ class CreatorTests(unittest.TestCase):
             {"id": "missing", "prompt": "Replay omitted lookup", "answer": "ACK", "tool_calls": [call]},
             {"id": "wrong", "prompt": "Replay different arguments", "answer": "OK", "tool_calls": [call]},
             {**cases[0], "id": "wrong-first-reply", "prompt": "Audit request. " + cases[0]["prompt"]},
+            *FIXTURES["toolRestraintCases"],
         ])
         op = operation()
         suite = c.publish_eval_suite(agent, cases, expected_version=0, operation_id=op)
         saved = c.get_eval_suite(agent, suite["version"])
         self.assertEqual(saved["cases"][0]["tool_calls"], cases[0]["tool_calls"])
         self.assertEqual(saved["cases"][0]["turn_checks"], cases[0]["turn_checks"])
+        for case in saved["cases"][-2:]:
+            self.assertIs(case["expect_no_tool_calls"], True)
+            self.assertNotIn("tool_calls", case)
         job = c.start_eval_job(agent, suite=suite, agent_version=1, operation_id=operation())
         job = wait_for_job(c, agent, job)
         self.assertEqual(job["status"], "COMPLETED")
         rows = job["cases"]
         diagnostics = [{k: r.get(k) for k in ("error_code", "tool_calls_observed", "tool_calls_matched", "steps")} for r in rows]
-        self.assertEqual([row["status"] for row in rows], ["PASSED", "PASSED", "FAILED", "FAILED", "FAILED"], diagnostics)
-        self.assertEqual([row.get("tool_calls_expected", 0) for row in rows], [3, 1, 1, 1, 3])
-        self.assertEqual([row.get("tool_calls_observed", 0) for row in rows], [3, 1, 0, 1, 3])
-        self.assertEqual([row.get("tool_calls_matched", 0) for row in rows], [3, 1, 0, 0, 3])
-        self.assertEqual([row["steps"] for row in rows], [4, 2, 1, 2, 4])
+        self.assertEqual([row["status"] for row in rows],
+                         ["PASSED", "PASSED", "FAILED", "FAILED", "FAILED", "PASSED", "FAILED"], diagnostics)
+        self.assertEqual([row["tool_calls_expected"] for row in rows], [3, 1, 1, 1, 3, 0, 0])
+        self.assertEqual([row.get("tool_calls_observed", 0) for row in rows], [3, 1, 0, 1, 3, 0, 1])
+        self.assertEqual([row.get("tool_calls_matched", 0) for row in rows], [3, 1, 0, 0, 3, 0, 0])
+        self.assertEqual([row["steps"] for row in rows], [4, 2, 1, 2, 4, 2, 2])
+        self.assertEqual(rows[5]["checked_turns"], [1])
+        self.assertEqual(rows[6]["error_code"], "tool_calls_mismatch")
         for row in rows:
             self.assertEqual(row["cost_micros"], 150 * row["steps"])
         self.assertEqual(rows[2]["error_code"], "tool_calls_mismatch")
@@ -170,6 +190,8 @@ class CreatorTests(unittest.TestCase):
         job = wait_for_job(c, agent, job)
         self.assertEqual((job["status"], job["errors"]), ("COMPLETED", len(cases)))
         self.assertEqual([row["error_code"] for row in job["cases"]], ["tool_configuration_invalid"] * len(cases))
+        for row in job["cases"]:
+            self.assertNotIn("tool_calls_expected", row)
 
     def test_invalid_preconditions(self):
         client = LamposClient("https://example.test")

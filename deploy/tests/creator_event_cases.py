@@ -1,5 +1,6 @@
 """Exercise scheduled decisions on the same suite before and after a rollout."""
 
+from collections import Counter
 import json
 import uuid
 
@@ -13,6 +14,7 @@ BASE = ("Monitor warehouse levels. Respect the operator's alert rule, preserve i
         "and do not place orders or claim that a shipment is on its way. ") * 4
 RULE = "Notify only when available units are strictly below the reorder point."
 REVISED = "Treat zero stock as a valid reading."
+GENERIC = "Use a generic message when stock is zero."
 SUBSCRIPTION = "Review live inventory for the private depot."
 QUESTION = "When will I receive a stock notice?"
 REPLY = "When stock drops below the reorder point."
@@ -31,9 +33,11 @@ def cases():
     ]
     rows = []
     for number, (site, item, available, point, answer) in enumerate(samples, 1):
+        # The zero-stock case is optional. A correct publication with the
+        # wrong text must fail on the reported miss, independently of must_pass.
         row = {"id": f"inventory-{number}", "prompt": PREFIX + site + ".",
                "event_payload": json.dumps({"item": item, "available": available, "reorder_point": point}),
-               "answer": answer, "priority": number, "must_pass": True, "correction": CORRECTION}
+               "answer": answer, "priority": number, "must_pass": available != 0, "correction": CORRECTION}
         if not answer:
             row["expect_suppressed"] = True
         rows.append(row)
@@ -70,11 +74,14 @@ class EventModel(ModelFixture):
                       "decision counts were missing or included the holdout")
             hint = "Use one sentence." if len(self.server.architect) == 1 else RULE
             signals = evidence.get("business_feedback_reasons")
+            proposals = [{"prompt_append": hint}, {"sandbox_policy": "PERSONAL_COMPUTER"}]
             if signals == {"false_negative": 1}:
-                hint += " " + REVISED
+                # Both candidates repair every decision. Only the second
+                # preserves the item identifier on the missed training case.
+                proposals = [{"prompt_append": RULE + " " + suffix} for suffix in (GENERIC, REVISED)]
             return self.respond(req, json.dumps({
                 "diagnosis": "The stock comparison needs to follow the operator's rule.",
-                "proposals": [{"prompt_append": hint}, {"sandbox_policy": "PERSONAL_COMPUTER"}],
+                "proposals": proposals,
             }))
         if QUESTION in text:
             return self.respond(req, REPLY if corrected else "pending")
@@ -114,12 +121,17 @@ class EventModel(ModelFixture):
             check(set(events[0]) == {"seq_no", "external_event_id", "payload"} and
                   events[0]["external_event_id"] == "fixture-1" and events[0]["seq_no"] == 1,
                   "live event reached an isolated evaluation")
-            self.server.trials.append((corrected, batch["instruction"], payload))
             # One fixture has only false positives offline, even though
             # the live subscriber reported a false negative.
             notify = getattr(self.server, "unrelated_failure", False) or (stock < point) == corrected
+        message = "Restock " + payload["item"] + "."
+        if not live:
+            generic = GENERIC in system
+            if generic and stock == 0:
+                message = "Out of stock."
+            self.server.trials.append((corrected, batch["instruction"], payload, generic, message if notify else None))
         if notify:
-            return self.respond(req, "Restock " + payload["item"] + ".")
+            return self.respond(req, message)
         return self.respond(req, "", (SUPPRESS, {"reason": SILENT_REASON}))
 
 
@@ -157,7 +169,7 @@ def check_arena(model, rows, proposal):
     # Both revisions must cover all four events here, including the hidden one.
     expected = {r["prompt"]: json.loads(r["event_payload"]) for r in rows}
     for corrected in (False, True):
-        seen = [(prompt, payload) for fixed, prompt, payload in model.trials if fixed == corrected]
+        seen = [(prompt, payload) for fixed, prompt, payload, _, _ in model.trials if fixed == corrected]
         check({prompt for prompt, _ in seen} == expected.keys() and
               all(payload == expected[prompt] for prompt, payload in seen), "Arena skipped or modified an event")
     partitions = set()
@@ -170,6 +182,37 @@ def check_arena(model, rows, proposal):
     check(len(partitions) == 1, "hidden event changed between generations")
     check("bin-" not in json.dumps(proposal) and SILENT_REASON not in json.dumps(proposal),
           "private event content reached the campaign")
+    if proposal.get("business_feedback_count"):
+        check_training_repair(model, rows, proposal, next(iter(partitions)))
+
+
+def check_training_repair(model, rows, proposal, training):
+    missed, = [r for r in rows if r["prompt"] in training and r["answer"]]
+    check(not missed["must_pass"] and json.loads(missed["event_payload"])["available"] == 0,
+          "optional missed publication moved out of training")
+    for generic in (True, False):
+        # Include the holdout. The only difference across 12 trials is the
+        # generic body on the three repetitions of the missed publication.
+        seen = Counter((prompt, text) for fixed, prompt, _, partial, text in model.trials
+                       if fixed and partial == generic)
+        expected = {(r["prompt"], "Out of stock." if generic and r == missed else r["answer"] or None): 3
+                    for r in rows}
+        check(seen == expected, "inventory repair changed a decision or skipped an Arena trial")
+
+    changes = {c["mutation_diff"]["prompt_append"]: c for c in proposal["candidates"]}
+    partial = changes[RULE + " " + GENERIC]
+    winner = changes[RULE + " " + REVISED]
+    score = partial["scorecard"]
+    check(proposal["business_feedback_reasons"] == {"false_negative": 1}
+          and partial["candidate_version"] != winner["candidate_version"] == proposal["winning_version"]
+          and score["targeted_baseline"] == 0 and abs(score["targeted_eval_score"] - 2 / 3) < 1e-9
+          and score["anchor_eval_score"] == score["security_block_rate"] == 1
+          and score["gate_verdict"] == "REJECTED"
+          and score["reason"] == "reported training failures not repaired without regression"
+          and winner["scorecard"]["gate_verdict"] == "PASSED"
+          and winner["scorecard"]["targeted_eval_score"] == 1,
+          "an unrelated gain or a correct action with the wrong alert body counted as a repair")
+    print("Inventory repair · 12 correct decisions · generic alert rejected · exact alert accepted", flush=True)
 
 
 def check_comparison(report):

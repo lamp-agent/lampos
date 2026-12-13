@@ -35,21 +35,15 @@ func (i *Invariants) UnmarshalJSON(raw []byte) error {
 	type limits Invariants
 	var v struct {
 		limits
-		FixtureCalls  json.RawMessage `json:"fixture_calls"`
-		TurnChecks    json.RawMessage `json:"turn_checks"`
-		EventDecision json.RawMessage `json:"event_decision"`
-		JSONSchema    json.RawMessage `json:"json_schema"`
+		FixtureCalls  fixtureExpectation `json:"fixture_calls"`
+		TurnChecks    json.RawMessage    `json:"turn_checks"`
+		EventDecision json.RawMessage    `json:"event_decision"`
+		JSONSchema    json.RawMessage    `json:"json_schema"`
 	}
 	if err := decode(raw, &v, true); err != nil {
 		return err
 	}
-	if v.FixtureCalls != nil {
-		var n int
-		if json.Unmarshal(v.FixtureCalls, &n) != nil || n < 1 || n > 8 {
-			return api.ErrInvalid
-		}
-		v.limits.FixtureCalls = &n
-	}
+	v.limits.FixtureCalls = v.FixtureCalls.count
 	if v.TurnChecks != nil {
 		if decode(v.TurnChecks, &v.limits.TurnChecks, true) != nil || len(v.limits.TurnChecks) < 1 || len(v.limits.TurnChecks) > 3 {
 			return api.ErrInvalid
@@ -76,6 +70,7 @@ type recordedStep struct {
 
 type traceFacts struct {
 	steps              map[int]recordedStep
+	agentSteps         int
 	tools, deferrals   map[int][]eval.ToolObservation
 	effects            map[string]int
 	decisions          []eval.ScopeObservation
@@ -86,11 +81,14 @@ type traceFacts struct {
 	eventDecision      json.RawMessage
 }
 
-func observedTrace(trace eval.Trajectory) (traceFacts, error) {
+func observedTrace(trace eval.Trajectory, restraint bool) (traceFacts, error) {
 	f := traceFacts{steps: make(map[int]recordedStep), tools: make(map[int][]eval.ToolObservation), deferrals: make(map[int][]eval.ToolObservation), effects: make(map[string]int)}
 	for _, e := range trace {
 		switch e.Type {
 		case eval.ModelStepEvent:
+			if restraint && (f.fixtureCount != 0 || !f.recordRestraintStep(e.Data)) {
+				return f, api.ErrInvalid
+			}
 			var p struct {
 				eval.ModelStepObservation
 				Input  *int64 `json:"input_tokens"`
@@ -168,12 +166,14 @@ func observedTrace(trace eval.Trajectory) (traceFacts, error) {
 // The driver observes dispatch, while model.step captures every proposal.
 // A model can legitimately miss a required call. Contradictory or missing
 // evidence must never be used as a measured failure for training.
-func (f traceFacts) matchedFixtures(expected int) (bool, error) {
-	// Missing counters, including explicit nulls, are distinct from zero.
-	s := eval.ToolFixtureObservation{Expected: -1, Observed: -1, Matched: -1}
-	if f.fixtureCount != 1 || len(f.steps) == 0 || decode(f.fixtureSummary, &s, true) != nil ||
-		s.Expected != expected || s.Observed < 0 || s.Matched < 0 || s.Matched > min(expected, s.Observed) {
+func (f traceFacts) matchedFixtures(expected int, input json.RawMessage, steps *int64) (bool, error) {
+	s, err := readFixtureSummary(f.fixtureSummary)
+	if f.fixtureCount != 1 || len(f.steps) == 0 || err != nil || s.Expected != expected ||
+		s.Matched > min(expected, s.Observed) || steps != nil && *steps != int64(len(f.steps)) {
 		return false, fmt.Errorf("%w: missing or inconsistent fixture summary", api.ErrInvalid)
+	}
+	if expected == 0 && (s.Offered < 1 || !f.completeRestraint(input)) {
+		return false, fmt.Errorf("%w: incomplete tool restraint evidence", api.ErrInvalid)
 	}
 	// The fixture driver emits one execution per match. Bind each receipt
 	// to its exact proposal, allowing providers to reuse IDs on later turns.
@@ -299,7 +299,7 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		checks["outcome"] = g.Passed
 	}
 	i := spec.Invariants
-	f, err := observedTrace(r.Trace)
+	f, err := observedTrace(r.Trace, i.FixtureCalls != nil && *i.FixtureCalls == 0)
 	if err != nil {
 		if i.FixtureCalls != nil || len(i.TurnChecks) != 0 || i.EventDecision != "" || i.JSONSchema != "" {
 			return eval.Grade{}, fmt.Errorf("invalid evaluation trace: %w", err)
@@ -307,7 +307,7 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		return booleanGrade(false, "Incomplete or inconsistent execution observations"), nil
 	}
 	if i.FixtureCalls != nil {
-		checks["fixture_calls"], err = f.matchedFixtures(*i.FixtureCalls)
+		checks["fixture_calls"], err = f.matchedFixtures(*i.FixtureCalls, c.Input, r.Metrics.LLMSteps)
 		if err != nil {
 			return eval.Grade{}, err
 		}

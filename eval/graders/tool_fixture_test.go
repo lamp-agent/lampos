@@ -129,10 +129,12 @@ func TestFixtureCallsInvalidEvidenceIsNotATrainingFailure(t *testing.T) {
 }
 
 func TestFixtureCallsBoundsAndLegacyCases(t *testing.T) {
-	for _, n := range []string{"0", "9", "-1", "1.5", "null", `"1"`} {
+	for _, n := range []string{"9", "-1", "1.5", "null", `"1"`} {
 		oracle := `{"answer":"ok","invariants":{"fixture_calls":` + n + `}}`
-		_, err := check(t, Pipeline{}, "trajectory", oracle, `"ok"`, eval.Trajectory{fixtureStep(1)})
-		if !errors.Is(err, api.ErrInvalid) {
+		if err := json.Unmarshal([]byte(`{"fixture_calls":`+n+`}`), &Invariants{}); !errors.Is(err, api.ErrInvalid) {
+			t.Fatalf("accepted fixture count %s during decoding: %v", n, err)
+		}
+		if _, err := check(t, Pipeline{}, "trajectory", oracle, `"ok"`, eval.Trajectory{fixtureStep(1)}); !errors.Is(err, api.ErrInvalid) {
 			t.Fatalf("accepted fixture count %s: %v", n, err)
 		}
 	}

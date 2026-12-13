@@ -18,28 +18,41 @@ import (
 type trialPlan struct {
 	targeted, holdout, anchor suite
 	creator                   map[string]evo.AgentSuiteCase
-	// For v2 only, this maps creator training cases to the frozen grader
+	catalog                   toolCatalog
+	// When chat feedback is gated, map creator training cases to the frozen grader
 	// (exact or trajectory). Held-out and personal data never enter it.
 	answers map[string]string
+	// Recheck complete candidate measurements on every reuse path for
+	// v3 briefing repair and explicit tool restraint (including manual runs).
+	recheckTraining bool
 }
 
 func prepareTrials(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (trialPlan, error) {
 	var plan trialPlan
-	if !validPartition(q.TrainingPartition) || q.FeedbackGate&^(chatChecks|evo.RequireMissedAlert|evo.RequireUnwantedAlert) != 0 ||
+	if !validPartition(q.TrainingPartition) || !validFeedbackGate(q.FeedbackGate) ||
 		q.FeedbackGate != 0 && q.AgentSuite == nil {
 		return plan, api.ErrInvalid
 	}
 	var err error
-	plan.anchor, err = anchors(ctx)
-	if err != nil {
-		return plan, err
-	}
 	if anchorsOnly {
 		if q.AgentSuite != nil {
 			return plan, api.ErrForbidden
 		}
-		return plan, nil
+	} else {
+		plan, err = prepareTraining(q)
+		if err != nil {
+			return plan, err
+		}
 	}
+	plan.anchor, err = anchors(ctx)
+	return plan, err
+}
+
+// Rejected scores can inform synthesis. Reconstruct the locked training
+// partition for them without loading anchors or running any trial.
+func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
+	var plan trialPlan
+	var err error
 	if len(q.Cases) > 0 || q.AgentSuite == nil {
 		personal, e := targetedCases(q.Cases)
 		if e != nil {
@@ -53,12 +66,18 @@ func prepareTrials(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (t
 	if q.AgentSuite == nil {
 		return plan, nil
 	}
+	plan.recheckTraining = requiresTrainingRecheck(q)
 	if q.AgentSuite.HasToolFixtures() && !q.ToolReplayPolicy.Valid() {
 		return plan, api.ErrInvalid
 	}
-	if q.CampaignID == "" || api.IsSystemAgentID(q.AgentID) || !DeclaresFixtureTools(q.AgentSuite.Cases, q.Baseline) {
+	catalog, declared := declaredFixtureTools(q.AgentSuite.Cases, q.Baseline)
+	// Live evaluation always has a candidate. Storage can recheck a score
+	// using the immutable revision it already validated at proposal time.
+	if q.CampaignID == "" || api.IsSystemAgentID(q.AgentID) || !declared ||
+		len(q.Candidate) != 0 && !catalog.allows(q.Candidate) {
 		return plan, api.ErrForbidden
 	}
+	plan.catalog = catalog
 	rows, err := q.AgentSuite.TargetedCases()
 	if err != nil {
 		return plan, err
@@ -140,6 +159,10 @@ func prepareTrials(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (t
 		}
 	}
 	return plan, nil
+}
+
+func requiresTrainingRecheck(q evo.ArenaRequest) bool {
+	return q.FeedbackGate&evo.RequireBriefingRepair != 0 || q.AgentSuite != nil && checksToolRestraint(q.AgentSuite.Cases)
 }
 
 // DiagnosticOnly keeps a single conversation usable for baseline checks.
@@ -249,7 +272,7 @@ func (e *Engine) TrainingFailures(ctx context.Context, q evo.ArenaRequest) ([]js
 		// The final answer can be correct even when a required earlier
 		// response or business call failed. Only attribute observed misses.
 		summary := fmt.Sprintf("Baseline failed %d/%d trials. Max steps %d (0 means default).", failed[item.ID], trials, c.MaxSteps)
-		if c.Grader != "json_schema" && c.EventPayload == "" && len(c.TurnChecks) == 0 && len(c.ToolCalls) == 0 && c.MaxSteps == 0 {
+		if c.Grader != "json_schema" && c.EventPayload == "" && len(c.TurnChecks) == 0 && !c.ChecksTools() && c.MaxSteps == 0 {
 			summary = fmt.Sprintf("Baseline missed the %s check in %d/%d trials.", c.Grader, failed[item.ID], trials)
 		}
 		if results := base.targeted.Fixtures[item.ID]; results != "" {
@@ -310,8 +333,8 @@ func (p trialPlan) suiteReceipt(q evo.ArenaRequest, ev evidence) *suiteReceipt {
 	ref := q.AgentSuite.AgentSuiteRef
 	r := &suiteReceipt{Campaign: q.CampaignID, Agent: q.AgentID, Baseline: q.BaselineVersion, BaselineDigest: baselineDigest(q), BaselineComplete: true, Candidate: q.CandidateVersion, ToolReplay: toolReplay(q),
 		Version: ref.Version, Digest: ref.Digest, RequiredPassed: true}
-	// Every candidate event is already a hard all-trials gate. Requiring
-	// the matching baseline miss proves there was an actual decision gain.
+	// Preserve the original decision-only gate for earlier campaigns.
+	// New campaigns additionally require a complete repair on the same case.
 	r.FeedbackGate = q.FeedbackGate
 	r.Unreproduced = p.unreproduced(q.FeedbackGate, ev.Targeted.Baseline)
 	r.Unrepaired = p.unrepaired(q.FeedbackGate&^evo.FeedbackGate(r.Unreproduced), ev.Targeted)

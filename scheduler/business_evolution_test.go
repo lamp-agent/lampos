@@ -200,17 +200,19 @@ func TestBusinessVotesPinTrainingGate(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		reason   api.FeedbackReason
+		chat     bool
 		briefing bool
 		gate     string
 	}{
-		{"legacy", "", false, ""},
-		{"answer", api.FeedbackIncorrectAnswer, false, "training_checks_v2"},
-		{"context", api.FeedbackMissedContext, false, "training_checks_v2"},
-		{"briefing-legacy", "", true, "training_decisions_v1"},
-		{"briefing-slow", api.FeedbackSlowResponse, true, "training_decisions_v1"},
-		{"briefing-task", api.FeedbackIncompleteTask, true, "training_checks_v2"},
+		{"legacy", "", true, false, ""},
+		{"answer", api.FeedbackIncorrectAnswer, true, false, "training_checks_v2"},
+		{"context", api.FeedbackMissedContext, true, false, "training_checks_v2"},
+		{"briefing-only", "", false, true, "training_repairs_v3"},
+		{"briefing-legacy", "", true, true, "training_repairs_v3"},
+		{"briefing-slow", api.FeedbackSlowResponse, true, true, "training_repairs_v3"},
+		{"briefing-task", api.FeedbackIncompleteTask, true, true, "training_repairs_v3"},
 	} {
-		votes := 1
+		votes := 0
 		if tc.briefing {
 			body := fmt.Sprintf(`{"external_event_id":%q,"trigger_revision":1,"payload":{}}`, tc.name)
 			if _, err := control.Ingest(ctx, c, tr.ID, []byte(body), ""); err != nil {
@@ -224,24 +226,28 @@ func TestBusinessVotesPinTrainingGate(t *testing.T) {
 			}
 			votes++
 		}
-		if _, err := repo.Ingress(ctx, store.ExternalMessage{Owner: c.Owner, AgentID: managedFixtureAgent, AppID: "orders",
-			ExternalSessionKey: "chat", Topology: "DIRECT", UpsertSession: true, Participant: actor,
-			ExternalMessageID: tc.name, Text: "Total?"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.RecordNegativeFeedbackWithReason(as, c.Owner, complete(store.RunCompleted), tc.reason); err != nil {
-			t.Fatal(err)
+		if tc.chat {
+			if _, err := repo.Ingress(ctx, store.ExternalMessage{Owner: c.Owner, AgentID: managedFixtureAgent, AppID: "orders",
+				ExternalSessionKey: "chat", Topology: "DIRECT", UpsertSession: true, Participant: actor,
+				ExternalMessageID: tc.name, Text: "Total?"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.RecordNegativeFeedbackWithReason(as, c.Owner, complete(store.RunCompleted), tc.reason); err != nil {
+				t.Fatal(err)
+			}
+			votes++
 		}
 		if stats, err := (Pulse{DB: f.db}).Tick(ctx); err != nil || stats.EvolutionCycles != 1 {
 			t.Fatalf("%s: admission %+v, %v", tc.name, stats, err)
 		}
 		var gate string
-		var present, missed bool
+		var present, missed, classified bool
 		err := f.db.QueryRowContext(ctx, `SELECT coalesce(policy->>'_briefing_gate',''),policy ? '_briefing_gate',
-			coalesce(policy->'_business_feedback_reasons' @> '{"false_negative":1}',false)
-			FROM evolution_campaigns WHERE status='QUEUED' AND business_feedback_count=$1`, votes).Scan(&gate, &present, &missed)
-		if err != nil || gate != tc.gate || present != (tc.gate != "") || missed != tc.briefing {
-			t.Fatalf("%s: got gate %q (present=%t), missed=%t, err=%v", tc.name, gate, present, missed, err)
+			coalesce(policy->'_business_feedback_reasons' @> '{"false_negative":1}',false),
+			coalesce(policy->'_business_feedback_reasons' @> jsonb_build_object($2::text,1),false)
+			FROM evolution_campaigns WHERE status='QUEUED' AND business_feedback_count=$1`, votes, tc.reason).Scan(&gate, &present, &missed, &classified)
+		if err != nil || gate != tc.gate || present != (tc.gate != "") || missed != tc.briefing || classified != (tc.reason != "") {
+			t.Fatalf("%s: got gate %q (present=%t), missed=%t, classified=%t, err=%v", tc.name, gate, present, missed, classified, err)
 		}
 		// Advance to another eligible batch without waiting for the cooldown.
 		f.exec(`UPDATE evolution_campaigns SET status='REJECTED',created_at=created_at-interval '25 hours' WHERE status='QUEUED'`)

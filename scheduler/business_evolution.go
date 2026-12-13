@@ -69,14 +69,14 @@ func (p Pulse) scheduleBusinessEvolution(ctx context.Context, tx *sql.Tx) (pulse
 	    -- Look up just the admitted batch through evolution_feedback_once.
 	    -- A prior vote without a reason still counts towards the threshold.
 	    -- Copy only allowlisted counts into the private campaign checkpoint.
-	    -- V2 covers conversation checks and any briefing decisions in
-	    -- the same batch. Reuse the version key so older workers fail
-	    -- closed instead of evaluating only part of the required checks.
+	    -- A reviewed briefing always requires a full repair, including
+	    -- when the same batch also contains conversation feedback. An
+	    -- older worker must not evaluate a subset of the frozen checks.
 	    SELECT c.*, (c.evolution_policy - '_business_feedback_reasons' - '_briefing_gate') ||
-	      CASE WHEN tally.reasons ?| ARRAY['wrong_tool','incorrect_answer','missed_context','incomplete_task']
-	           THEN '{"_briefing_gate":"training_checks_v2"}'::jsonb
-	           WHEN tally.reasons ?| ARRAY['false_positive','false_negative']
-	           THEN '{"_briefing_gate":"training_decisions_v1"}'::jsonb ELSE '{}'::jsonb END ||
+	      CASE WHEN tally.reasons ?| ARRAY['false_positive','false_negative']
+	           THEN '{"_briefing_gate":"training_repairs_v3"}'::jsonb
+	           WHEN tally.reasons ?| ARRAY['wrong_tool','incorrect_answer','missed_context','incomplete_task']
+	           THEN '{"_briefing_gate":"training_checks_v2"}'::jsonb ELSE '{}'::jsonb END ||
 	      CASE WHEN tally.reasons IS NULL THEN '{}'::jsonb
 	           ELSE jsonb_build_object('_business_feedback_reasons',tally.reasons) END AS snapshot
 	    FROM chosen c CROSS JOIN LATERAL (

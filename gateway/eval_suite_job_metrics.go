@@ -85,9 +85,30 @@ func projectEvalEventMetrics(job *wire.AgentEvalJob, raw []byte) error {
 	return nil
 }
 
+func validToolCounts(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bool {
+	mismatch := r.ErrorCode == "tool_calls_mismatch" || r.ErrorCode == "tool_and_answer_mismatch"
+	if r.ToolCallsExpected == nil {
+		return !mismatch && r.ToolCallsObserved == 0 && r.ToolCallsMatched == 0 && (r.Status == "ERROR" || !test.ChecksTools())
+	}
+	expected := len(test.ToolCalls)
+	if !test.ChecksTools() || *r.ToolCallsExpected != expected || r.ToolCallsObserved < 0 ||
+		r.ToolCallsMatched < 0 || r.ToolCallsMatched > min(expected, r.ToolCallsObserved) {
+		return false
+	}
+	if r.Status == "ERROR" {
+		// Legacy jobs could retain counters after an interrupted positive
+		// fixture trial. A zero expectation never had this behavior.
+		return expected > 0 && !mismatch
+	}
+	return mismatch == (r.ToolCallsObserved != expected || r.ToolCallsMatched != expected)
+}
+
 // Check the persisted verdicts against the immutable suite. Never grade
 // the redacted, possibly truncated preview or infer an absent observation.
 func validCreatorChecks(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bool {
+	if !validToolCounts(test, r) {
+		return false
+	}
 	if r.Status == "ERROR" {
 		if r.JSONSchemaMatched != nil {
 			return false
@@ -129,7 +150,7 @@ func validCreatorChecks(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bo
 	case "FAILED":
 		// Legacy failures may lack a diagnostic. For a structured answer
 		// that matched, another configured obligation must explain the miss.
-		if schema != nil && *schema && missed == 0 && len(test.ToolCalls) == 0 && test.MaxSteps == 0 {
+		if schema != nil && *schema && missed == 0 && !test.ChecksTools() && test.MaxSteps == 0 {
 			return false
 		}
 		switch r.ErrorCode {
@@ -142,7 +163,7 @@ func validCreatorChecks(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bo
 		case "answer_mismatch", "required_text_missing":
 			return schema == nil
 		case "tool_calls_mismatch", "tool_and_answer_mismatch":
-			return len(test.ToolCalls) > 0 && (schema == nil || *schema == (r.ErrorCode == "tool_calls_mismatch"))
+			return test.ChecksTools() && (schema == nil || *schema == (r.ErrorCode == "tool_calls_mismatch"))
 		case "step_limit_exceeded", "answer_and_step_limit":
 			return test.MaxSteps > 0 && (schema == nil || *schema == (r.ErrorCode == "step_limit_exceeded"))
 		case "event_decision_mismatch":

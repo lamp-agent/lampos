@@ -7,6 +7,27 @@ import { LamposBusinessClient, LamposClient } from "../dist/index.js";
 
 const stack = process.env.SDK_CREATOR_GATEWAY;
 const baseUrl = stack || process.env.LAMP_SDK_GATEWAY;
+const fixtures = JSON.parse(readFileSync(new URL("../../contracts.json", import.meta.url), "utf8"));
+
+test("creator preserves tool restraint and rejects conflicts before transport", async () => {
+  const cases = fixtures.toolRestraintCases;
+  const suite = { ...fixtures.suite, case_count: cases.length, diagnostic_only: false };
+  const requests = [];
+  const { creator } = new LamposClient({
+    baseUrl: "https://example.test",
+    async fetchImpl(url, init) {
+      requests.push(JSON.parse(init.body).cases);
+      return Response.json(suite, { status: 201 });
+    },
+  });
+  const publish = rows => creator.publishEvalSuite("writer", rows, { expectedVersion: 0, operationId: randomUUID() });
+  for (const options of fixtures.invalidToolRestraintOptions) {
+    await assert.rejects(publish([{ ...cases[1], ...options }]), TypeError);
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await publish(cases), suite);
+  assert.deepEqual(requests, [cases]);
+});
 
 test("one review covers both silent events without adding an IM message", {
   skip: !stack, timeout: 60000,
@@ -190,10 +211,15 @@ test("published remote tool definitions run with local order fixtures", {
     }],
   });
   const cases = JSON.parse(readFileSync(new URL("../../../examples/business-sdk/order_replay.json", import.meta.url), "utf8"));
+  cases.push(...fixtures.toolRestraintCases);
   const suite = await creator.publishEvalSuite(agent, cases, { expectedVersion: 0, operationId: randomUUID() });
   const saved = await creator.getEvalSuite(agent, suite.version);
   assert.deepEqual(saved.cases[0].tool_calls, cases[0].tool_calls);
   assert.deepEqual(saved.cases[0].turn_checks, cases[0].turn_checks);
+  for (const item of saved.cases.slice(-2)) {
+    assert.equal(item.expect_no_tool_calls, true);
+    assert.equal(item.tool_calls, undefined);
+  }
   let job = await creator.startEvalJob(agent, { suite, agentVersion: 1, operationId: randomUUID() });
   for (let i = 0; i < 200 && ["QUEUED", "RUNNING"].includes(job.status); i++) {
     await sleep(200);
@@ -203,8 +229,10 @@ test("published remote tool definitions run with local order fixtures", {
   assert.deepEqual(job.cases[0].checked_turns, [1]);
   assert.equal(job.cases[0].failed_turns, undefined);
   assert.equal(job.cases[1].checked_turns, undefined);
+  assert.deepEqual(job.cases[2].checked_turns, [1]);
+  assert.equal(job.cases[3].error_code, "tool_calls_mismatch");
   assert.deepEqual(job.cases.map(row => [row.status, row.tool_calls_expected, row.tool_calls_observed, row.tool_calls_matched]),
-    [["PASSED", 3, 3, 3], ["PASSED", 1, 1, 1]]);
+    [["PASSED", 3, 3, 3], ["PASSED", 1, 1, 1], ["PASSED", 0, undefined, undefined], ["FAILED", 0, 1, undefined]]);
 });
 
 test("creator refuses incomplete evaluation preconditions", async () => {

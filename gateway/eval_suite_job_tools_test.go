@@ -83,6 +83,13 @@ func creatorToolScenarios() []creatorToolCase {
 	match := call("first", a, `{ "page": 2, "id": "private-id" }`, "fixture-alpha")
 	miss := call("wrong", a, `{"id":"other-id","page":2}`, "no_matching_fixture")
 	rejected := creatorToolCall{id: "blocked", name: "unlisted_lookup", args: args}
+	restraint := func(id string) wire.AgentSuiteCase {
+		test := one(id)
+		test.ExpectNoToolCalls = true
+		test.Followups = []string{"private-followup-" + id}
+		test.TurnChecks = []wire.AgentTurnCheck{{Turn: 1, Answer: "next"}}
+		return test
+	}
 	return []creatorToolCase{
 		{one("paired", a, b, c), []creatorToolStep{
 			propose(call("balance", b, b.Arguments, "fixture-beta"), match), mid,
@@ -97,7 +104,19 @@ func creatorToolScenarios() []creatorToolCase {
 		{one("unpublished", unknown), nil, "ERROR", "tool_configuration_invalid", 0, 0},
 		{one("disabled", hidden), nil, "ERROR", "tool_configuration_invalid", 0, 0},
 		{one("plain"), []creatorToolStep{done}, "PASSED", "", 0, 0},
+		{restraint("filtered"), nil, "ERROR", "tool_configuration_invalid", 0, 0},
+		{restraint("explain"), []creatorToolStep{mid, done}, "PASSED", "", 0, 0},
+		{restraint("unnecessary"), []creatorToolStep{mid, propose(miss), done}, "FAILED", "tool_calls_mismatch", 1, 0},
+		{restraint("refused"), []creatorToolStep{propose(rejected), mid, done}, "FAILED", "tool_calls_mismatch", 1, 0},
+		{restraint("also-incorrect"), []creatorToolStep{propose(miss), mid, {text: "incorrect"}}, "FAILED", "tool_and_answer_mismatch", 1, 0},
 	}
+}
+
+func creatorToolExpectation(r wire.AgentEvalCaseResult, test wire.AgentSuiteCase) bool {
+	if !test.ChecksTools() || r.Status == "ERROR" {
+		return r.ToolCallsExpected == nil
+	}
+	return r.ToolCallsExpected != nil && *r.ToolCallsExpected == len(test.ToolCalls)
 }
 
 // The model receives the published catalog with distractors. Match the
@@ -135,7 +154,7 @@ func creatorToolModel(t *testing.T, cases []creatorToolCase, calls *atomic.Int32
 			return
 		}
 		body := string(raw)
-		for _, marker := range []string{remoteURL, "TRIAL_SECRET_REFERENCE", "blocked_by_profile", "not_published"} {
+		for _, marker := range []string{remoteURL, "TRIAL_SECRET_REFERENCE", "not_published", "expect_no_tool_calls", "offer_tools", "fixture_calls"} {
 			if strings.Contains(body, marker) {
 				t.Errorf("%s: live configuration reached model", tc.test.ID)
 			}
@@ -146,8 +165,11 @@ func creatorToolModel(t *testing.T, cases []creatorToolCase, calls *atomic.Int32
 		}
 		slices.Sort(names)
 		var want []string
-		if len(tc.test.ToolCalls) > 0 {
+		if tc.test.ChecksTools() {
 			want = []string{"find_invoice", "other_service", "read_balance"}
+		}
+		if tc.test.ExpectNoToolCalls {
+			want = append([]string{"blocked_by_profile"}, want...)
 		}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s step %d: unexpected catalog %v", tc.test.ID, n, names)
@@ -283,6 +305,10 @@ func testCreatorToolFixtures(t *testing.T, base quota.Ledger) {
 	}
 	var steps int
 	for i, tc := range scenarios {
+		if tc.test.ExpectNoToolCalls && tc.test.ID != "filtered" {
+			// Only the fully authorized worker may grade restraint.
+			s.config.Profiles.Worker.Tools = []string{"find_invoice", "read_balance", "other_service", "blocked_by_profile"}
+		}
 		claim, err := s.claimEvalCase(ctx)
 		if err != nil || claim == nil || claim.index != i {
 			t.Fatal("missing lease", i, err)
@@ -292,7 +318,13 @@ func testCreatorToolFixtures(t *testing.T, base quota.Ledger) {
 		}
 		steps += len(tc.steps)
 		if int(modelCalls.Load()) != steps {
-			t.Fatalf("%s: got %d cumulative model calls, expected %d", tc.test.ID, modelCalls.Load(), steps)
+			report, readErr := s.getAgentEvalJob(ctx, owner, agent, job.ID)
+			var code string
+			if readErr == nil && len(report.Cases) > i {
+				code = report.Cases[i].ErrorCode
+			}
+			t.Fatalf("%s: got %d cumulative model calls, expected %d, code=%q report_error=%T reserved=%d settled=%d reserve_error=%T settle_error=%T",
+				tc.test.ID, modelCalls.Load(), steps, code, readErr, len(ledger.reservations), len(ledger.settled), ledger.reserveErr, ledger.settleErr)
 		}
 	}
 	if remoteCalls.Load() != 0 {
@@ -317,7 +349,7 @@ func testCreatorToolFixtures(t *testing.T, base quota.Ledger) {
 		}
 	}
 	var got wire.AgentEvalJob
-	if err = json.Unmarshal(raw, &got); err != nil || got.Status != "COMPLETED" || got.Passed != 2 || got.Failed != 6 || got.Errors != 2 || len(got.Cases) != len(scenarios) {
+	if err = json.Unmarshal(raw, &got); err != nil || got.Status != "COMPLETED" || got.Passed != 3 || got.Failed != 9 || got.Errors != 3 || len(got.Cases) != len(scenarios) {
 		t.Fatalf("incorrect summary %s %d/%d/%d %v", got.Status, got.Passed, got.Failed, got.Errors, err)
 	}
 	var persisted []wire.AgentEvalCaseResult
@@ -328,7 +360,10 @@ func testCreatorToolFixtures(t *testing.T, base quota.Ledger) {
 		r := got.Cases[i]
 		n := int64(len(tc.steps))
 		if r.ID != tc.test.ID || r.Status != tc.status || r.ErrorCode != tc.code || r.Steps != n || r.ToolCallsObserved != tc.observed || r.ToolCallsMatched != tc.matched {
-			t.Errorf("%s: status=%s code=%s steps=%d expected/observed/matched=%d/%d/%d", tc.test.ID, r.Status, r.ErrorCode, r.Steps, r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched)
+			t.Errorf("%s: status=%s code=%s steps=%d observed/matched=%d/%d", tc.test.ID, r.Status, r.ErrorCode, r.Steps, r.ToolCallsObserved, r.ToolCallsMatched)
+		}
+		if !creatorToolExpectation(r, tc.test) {
+			t.Errorf("%s: missing or unexpected tool expectation", tc.test.ID)
 		}
 		if n == 0 {
 			if r.Output != "" || r.InputTokens != nil || r.CostMicros != nil {
@@ -336,7 +371,7 @@ func testCreatorToolFixtures(t *testing.T, base quota.Ledger) {
 			}
 			continue
 		}
-		if r.ToolCallsExpected != len(tc.test.ToolCalls) || r.Output != tc.steps[n-1].text || r.Model != "trial-model" ||
+		if r.Output != tc.steps[n-1].text || r.Model != "trial-model" ||
 			r.InputTokens == nil || *r.InputTokens != 11*n || r.CachedTokens == nil || *r.CachedTokens != 2*n ||
 			r.OutputTokens == nil || *r.OutputTokens != 3*n || r.CostMicros == nil || *r.CostMicros != 16*n {
 			t.Errorf("%s: wrong usage, pricing, or final answer", tc.test.ID)

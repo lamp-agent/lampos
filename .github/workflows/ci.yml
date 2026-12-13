@@ -217,7 +217,7 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/platform-storage.log"
           go test -p 1 -count=1 -race -v ./app ./gateway ./harness/store ./evolution/storage \
-            -run '^Test(LumiIM|DeveloperAppPublicAPI|Creator|BusinessCanary|RunCheckpointClaimCompatibility|Connector(AccountAuthorization|GitHubSignedIssues|PulseSnapshot)|MCPHubActivates|MCPOAuthPinned|MemoryStudio|PersonalPulse|RunReadyAcrossReplicas|PostgresDispatchScale)' | tee "$log"
+            -run '^Test(LumiIM|DeveloperAppPublicAPI|Creator|BusinessCanary|BusinessBriefingRepair|PostgresToolRestraint|RunCheckpointClaimCompatibility|Connector(AccountAuthorization|GitHubSignedIssues|PulseSnapshot)|MCPHubActivates|MCPOAuthPinned|MemoryStudio|PersonalPulse|RunReadyAcrossReplicas|PostgresDispatchScale)' | tee "$log"
           if grep -q -- '--- SKIP:' "$log"; then
             echo 'A storage or replica integration test was skipped.' >&2
             exit 1
