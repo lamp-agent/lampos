@@ -8,7 +8,7 @@ import tempfile
 from typing import Callable
 import uuid
 
-from phase4_recovery import ROOT, base, call, cluster, database, free_ports
+from phase4_recovery import ROOT, base, call, cluster, database, free_ports, status
 from phase11_interaction import start_app
 
 
@@ -73,8 +73,12 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
             if configure:
                 configure(role, cfg, env)
 
-        runtime, _, gateway, _, tickets, launch = cluster(stack, work, dsn, mode, model, setup)
-        sched, evolved, app = free_ports(3)
+        _, _, _, switch, tickets, launch = cluster(stack, work, dsn, mode, model, setup)
+        # Select all five ports together once the fixture servers are bound.
+        # Separate batches can reuse the runtime port before it starts, making
+        # its /readyz response look like a successful evolved startup.
+        runtime, gateway, sched, evolved, app = free_ports(5)
+        switch.target = runtime
         worker = launch("runtime", "runtime", runtime)
 
         def restart_runtime():
@@ -87,6 +91,8 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
 
         launch("scheduler", "scheduler", sched)
         launch("evolved", "evolved", evolved)
+        if status(base(evolved) + "/internal/lamp/evolved/v1/control", data={}) != 401:
+            raise RuntimeError("expected the evolution control endpoint on the evolved port")
         launch("gateway", "gateway", gateway)
         lumi = (mode + "-owner", "same-subject", lumi_id) if lumi_id else None
         bff, _ = start_app(stack, work, base(gateway), app, model, lumi=lumi)
