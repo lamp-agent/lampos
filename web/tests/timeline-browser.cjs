@@ -17,7 +17,7 @@ async function main() {
   const sessions={source:root,branch,nested,secondary,"secondary-branch":secondaryBranch}; let forked=false, nestedFork=false, needsAnswer=true, needsApproval=true, missionStreams=0, inFleet=false;
   let sessionStreamsInFleet=0; const errors=[], operations=[], hints=[];
   const checkpoint = {id:"checkpoint",session_id:"source",seq_no:1,kind:"STEP",target_id:"mount-a",target_kind:"CLIENT_EDGE",files_changed_count:1,modified_paths:["notes.txt"]};
-  const safety = {...checkpoint,id:"before-restore",seq_no:2,kind:"PRE_REWIND_SAFETY"}; let pendingRestore, staleRequest;
+  const safety = {...checkpoint,id:"before-restore",seq_no:2,kind:"PRE_REWIND_SAFETY"}; let pendingRestore, staleRequest, stalePreviewRevision;
   let savedOnLostDevice=false, detached=false, recoveryAcknowledgements=0, interruptedCloudRequest;
   let cloudCase="", cloudStops=0;
   const egress = {kind:"hitl_required", interaction_id:"approval-id", call_id:"tool-id", tool_name:"publish",
@@ -75,7 +75,8 @@ async function main() {
       if(sub==="/rewind/preview"||sub==="/checkpoints"){
         const visible=sid==="source"?checkpoint:{...checkpoint,target_kind:"CLOUD_COMPUTER"};
         const saved=cloudCase==="restore-stop"?{...safety,seq_no:s.active_head_seq_no,session_id:sid,target_kind:"CLOUD_COMPUTER"}:safety;
-        return j({active_head_seq_no:s.active_head_seq_no,last_seq_no:s.last_seq_no,lineage_revision:s.lineage_revision,items:[visible,saved],workspace_checkpoint:visible});
+        const revision=sid==="source" ? stalePreviewRevision ?? s.lineage_revision : s.lineage_revision;
+        return j({active_head_seq_no:s.active_head_seq_no,last_seq_no:s.last_seq_no,lineage_revision:revision,items:[visible,saved],workspace_checkpoint:visible});
       }
       if(pendingRestore && sub==="/timeline-operations/"+pendingRestore.operation_id){
         if(cloudCase){
@@ -105,7 +106,12 @@ async function main() {
         if(interruptedCloudRequest && interruptedCloudRequest.operation_id===q.operation_id){
           assert.deepEqual(q,interruptedCloudRequest);return j({...pendingRestore,stage:"COMPLETED",child_session_id:"nested"});
         }
-        if(q.expected_revision!==s.lineage_revision || q.expected_head_seq_no!==s.active_head_seq_no){staleRequest=q.operation_id;return route.fulfill({status:409,json:{code:"timeline_changed"}});}
+        if(q.expected_revision!==s.lineage_revision || q.expected_head_seq_no!==s.active_head_seq_no){
+          assert.equal(staleRequest,undefined,"stale operation was retried");
+          assert.equal(q.expected_revision,s.lineage_revision-1);
+          assert.equal(q.expected_head_seq_no,s.active_head_seq_no);
+          staleRequest=q.operation_id;return route.fulfill({status:409,json:{code:"timeline_changed"}});
+        }
         operations.push(q);
         if(q.mode==="WORKSPACE_ONLY" && q.checkpoint_id===checkpoint.id){
           pendingRestore={...q,kind:"REWIND",session_id:sid,stage:savedOnLostDevice?"SAFETY_SAVED":"PENDING",checkpoint};
@@ -165,7 +171,12 @@ async function main() {
     await button("Rewind to here").first().click();await rewind.getByLabel("Files only").check();await rewind.getByLabel("Request a local restore for review on my paired device.").check();
     await rewind.getByRole("button",{name:"Rewind session"}).click();await button("Cancel pending operation").click();
     await txt("This operation was aborted.").waitFor();await rewind.getByRole("button",{name:"Close"}).click();
-    await button("Rewind to here").first().click();await rewind.getByLabel("Conversation only").waitFor();root.lineage_revision++;
+    // Serve one consistent but outdated preview. Changing the session itself
+    // would also remount the thread when the independent session poll runs.
+    assert(root.lineage_revision>0);
+    stalePreviewRevision=root.lineage_revision-1;
+    await button("Rewind to here").first().click();await rewind.getByLabel("Conversation only").waitFor();
+    stalePreviewRevision=undefined;
     await rewind.getByRole("button",{name:"Rewind session"}).click();await page.getByRole("alert").filter({hasText:"timeline_changed"}).waitFor();
     await button("Check status").click();
     await rewind.getByLabel("Conversation only").waitFor();await rewind.getByRole("button",{name:"Close"}).click();
