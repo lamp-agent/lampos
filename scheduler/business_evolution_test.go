@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/pulse"
+	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 )
@@ -134,17 +135,7 @@ func TestBusinessVotesScheduleSuiteOnceAndNeverBecomeTrainingCases(t *testing.T)
 	count(0, "evolution_business_runs WHERE consumed_at IS NOT NULL")
 	exec(memberBinding, true, agent)
 
-	var wg sync.WaitGroup
-	for i := range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := (Pulse{DB: db}).Tick(ctx); err != nil {
-				t.Error(fmt.Errorf("replica %d: %w", i, err))
-			}
-		}()
-	}
-	wg.Wait()
+	expectOneBusinessCycle(t, Pulse{DB: db})
 	count(1, "evolution_campaigns WHERE business_app_id='yes' AND suite_version=2 AND business_feedback_count=2 AND status='QUEUED' AND harvested_cases='[]'")
 	count(1, `evolution_campaigns WHERE policy->'_business_feedback_reasons'='{"wrong_tool":1}'::jsonb AND policy->>'_briefing_gate'='training_checks_v2'`)
 	count(0, `agent_definitions WHERE evolution_policy ?| ARRAY['_business_feedback_reasons','_briefing_gate']`)
@@ -164,9 +155,41 @@ func TestBusinessVotesScheduleSuiteOnceAndNeverBecomeTrainingCases(t *testing.T)
 	count(0, "friction_signals")
 }
 
-// Pin the gate from the admitted votes, not from the kinds of cases in the
-// suite. A reviewed missed alert and a conversation vote can share a batch.
-func TestBusinessVotesPinTrainingGate(t *testing.T) {
+func expectOneBusinessCycle(t *testing.T, p Pulse) {
+	t.Helper()
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	var cycles [4]int
+	for i := range cycles {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stats, err := p.Tick(ctx)
+			if err != nil {
+				t.Errorf("replica %d: %v", i, err)
+			}
+			cycles[i] = stats.EvolutionCycles
+		}()
+	}
+	wg.Wait()
+	admitted := 0
+	for _, n := range cycles {
+		admitted += n
+	}
+	if admitted != 1 {
+		t.Fatalf("expected one admission across replicas, got %v", cycles)
+	}
+}
+
+type businessVoteFixture struct {
+	managedStreamFixture
+	fire   func(string, store.RunStatus) string
+	review func(string, string)
+	chat   func(string, api.FeedbackReason)
+}
+
+func newBusinessVoteFixture(t *testing.T) businessVoteFixture {
+	t.Helper()
 	ctx := t.Context()
 	f := managedStreamApp(t, true)
 	c := f.caller
@@ -192,11 +215,63 @@ func TestBusinessVotesPinTrainingGate(t *testing.T) {
 			t.Fatalf("claim: %v, %v", run, err)
 		}
 		checkpoint := fmt.Sprintf(`{"agent_version":1,"checkpoint_version":%d}`, api.BriefingCheckpointVersion)
-		if _, err = repo.CommitRunStep(ctx, *run, store.RunStep{Status: status, Checkpoint: json.RawMessage(checkpoint)}); err != nil {
+		step := store.RunStep{Status: status, Checkpoint: json.RawMessage(checkpoint)}
+		if run.IsProactive() && status == store.RunCompleted {
+			room, err := repo.Get(ctx, c.Owner, run.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := api.RunEventID(run.ID, run.CheckpointStep+1, 0)
+			step.ExpectedHead = room.LastSeq
+			step.Events = []harness.SessionEvent{{
+				ID: id, Role: api.Assistant, Modality: api.Text, Text: "private-customer-brief", BotHopCount: 1,
+				Participant:       &api.Participant{ActorID: managedFixtureAgent, ActorType: "AGENT", DisplayName: "Orders"},
+				ExternalMessageID: "lamp:event:" + id,
+				Tool:              json.RawMessage(`{"lamp_eval_proactive":true,"lamp_untrusted_source":"derived_answer"}`),
+			}}
+			step.Stream = []store.RunEvent{{Type: "turn.completed", Data: json.RawMessage(fmt.Sprintf(`{"event_id":%q}`, id))}}
+		}
+		if _, err = repo.CommitRunStep(ctx, *run, step); err != nil {
 			t.Fatal(err)
 		}
 		return run.ID
 	}
+	fire := func(name string, status store.RunStatus) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"external_event_id":%q,"trigger_revision":1,"payload":{}}`, name)
+		if _, err := control.Ingest(ctx, c, tr.ID, []byte(body), ""); err != nil {
+			t.Fatal(err)
+		}
+		if stats, err := (Pulse{DB: f.db}).Tick(ctx); err != nil || stats.Fired != 1 || stats.EvolutionCycles != 0 {
+			t.Fatalf("%s: fire %+v, %v", name, stats, err)
+		}
+		return complete(status)
+	}
+	review := func(run, verdict string) {
+		t.Helper()
+		if err := repo.ReviewBriefing(as, c.Owner, run, api.BriefingReview{Expected: "publish", ContentVerdict: verdict}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chat := func(name string, reason api.FeedbackReason) {
+		t.Helper()
+		if _, err := repo.Ingress(ctx, store.ExternalMessage{Owner: c.Owner, AgentID: managedFixtureAgent, AppID: "orders",
+			ExternalSessionKey: "chat", Topology: "DIRECT", UpsertSession: true, Participant: actor,
+			ExternalMessageID: name, Text: "Total?"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecordNegativeFeedbackWithReason(as, c.Owner, complete(store.RunCompleted), reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return businessVoteFixture{managedStreamFixture: f, fire: fire, review: review, chat: chat}
+}
+
+// Pin the gate from the admitted votes, not from the kinds of cases in the
+// suite. A reviewed missed alert and a conversation vote can share a batch.
+func TestBusinessVotesPinTrainingGate(t *testing.T) {
+	ctx := t.Context()
+	f := newBusinessVoteFixture(t)
 	for _, tc := range []struct {
 		name     string
 		reason   api.FeedbackReason
@@ -214,27 +289,11 @@ func TestBusinessVotesPinTrainingGate(t *testing.T) {
 	} {
 		votes := 0
 		if tc.briefing {
-			body := fmt.Sprintf(`{"external_event_id":%q,"trigger_revision":1,"payload":{}}`, tc.name)
-			if _, err := control.Ingest(ctx, c, tr.ID, []byte(body), ""); err != nil {
-				t.Fatal(err)
-			}
-			if stats, err := (Pulse{DB: f.db}).Tick(ctx); err != nil || stats.Fired != 1 {
-				t.Fatalf("%s: fire %+v, %v", tc.name, stats, err)
-			}
-			if err := repo.ReviewBriefing(as, c.Owner, complete(store.RunCompletedSuppressed), api.BriefingReview{Expected: "publish"}); err != nil {
-				t.Fatal(err)
-			}
+			f.review(f.fire(tc.name, store.RunCompletedSuppressed), "")
 			votes++
 		}
 		if tc.chat {
-			if _, err := repo.Ingress(ctx, store.ExternalMessage{Owner: c.Owner, AgentID: managedFixtureAgent, AppID: "orders",
-				ExternalSessionKey: "chat", Topology: "DIRECT", UpsertSession: true, Participant: actor,
-				ExternalMessageID: tc.name, Text: "Total?"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := repo.RecordNegativeFeedbackWithReason(as, c.Owner, complete(store.RunCompleted), tc.reason); err != nil {
-				t.Fatal(err)
-			}
+			f.chat(tc.name, tc.reason)
 			votes++
 		}
 		if stats, err := (Pulse{DB: f.db}).Tick(ctx); err != nil || stats.EvolutionCycles != 1 {
@@ -252,4 +311,72 @@ func TestBusinessVotesPinTrainingGate(t *testing.T) {
 		// Advance to another eligible batch without waiting for the cooldown.
 		f.exec(`UPDATE evolution_campaigns SET status='REJECTED',created_at=created_at-interval '25 hours' WHERE status='QUEUED'`)
 	}
+}
+
+func TestBusinessVotesBriefingContent(t *testing.T) {
+	ctx := t.Context()
+	f := newBusinessVoteFixture(t)
+	tick := func(want int) {
+		t.Helper()
+		if stats, err := (Pulse{DB: f.db}).Tick(ctx); err != nil || stats.EvolutionCycles != want {
+			t.Fatalf("expected %d admissions, got %+v, %v", want, stats, err)
+		}
+	}
+	checkBatch := func(votes int, reasons string) {
+		t.Helper()
+		var ok bool
+		err := f.db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(
+			business_feedback_count=$1 AND policy->'_business_feedback_reasons'=$2::jsonb
+			AND policy->>'_briefing_gate'='training_content_v4' AND harvested_cases='[]'
+			AND policy::text NOT LIKE '%private-customer-brief%')
+			FROM evolution_campaigns WHERE status='QUEUED'`, votes, reasons).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatalf("expected one content gate with %d votes and reasons %s: %v", votes, reasons, err)
+		}
+		f.exec(`UPDATE evolution_campaigns SET status='REJECTED',created_at=created_at-interval '25 hours' WHERE status='QUEUED'`)
+	}
+
+	f.review(f.fire("correct", store.RunCompleted), "correct")
+	f.review(f.fire("ungraded", store.RunCompleted), "")
+	incorrect := f.fire("wrong-copy", store.RunCompleted)
+	f.review(incorrect, "incorrect")
+	f.review(incorrect, "incorrect")
+	f.review(incorrect, "")
+	const memberBinding = `UPDATE user_agent_bindings SET enabled=$1 WHERE agent_id=$2
+		AND user_id IN (SELECT id FROM users WHERE tenant_subject=convert_to('app.orders','UTF8'))`
+	f.exec(memberBinding, false, managedFixtureAgent)
+	tick(0)
+	f.exec(memberBinding, true, managedFixtureAgent)
+	tick(1)
+	checkBatch(1, `{"incorrect_briefing":1}`)
+	tick(0)
+
+	// An experiment review belongs only to that experiment.
+	experiment := f.fire("experiment", store.RunCompleted)
+	f.review(experiment, "incorrect")
+	f.exec(`UPDATE evolution_briefing_reviews SET campaign_id=(SELECT id FROM evolution_campaigns) WHERE run_id=$1`, experiment)
+	tick(0)
+
+	// An old publish decision gains new evidence when the human grades
+	// the text. The new grade must cross the previous cycle's watermark.
+	late := f.fire("late", store.RunCompleted)
+	f.review(late, "")
+	f.exec(`UPDATE evolution_briefing_reviews SET reviewed_at=clock_timestamp()-interval '26 hours' WHERE run_id=$1`, late)
+	f.exec(`UPDATE agent_definitions SET evolution_policy=jsonb_set(evolution_policy,'{signal_threshold}','3') WHERE id=$1`, managedFixtureAgent)
+	f.review(f.fire("missed", store.RunCompletedSuppressed), "")
+	f.chat("wrong-tool", api.FeedbackWrongTool)
+	tick(0)
+	f.review(late, "incorrect")
+	f.review(late, "incorrect")
+	expectOneBusinessCycle(t, Pulse{DB: f.db})
+	checkBatch(3, `{"false_negative":1,"incorrect_briefing":1,"wrong_tool":1}`)
+	var content, missed, total int
+	err := f.db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE content_verdict='incorrect' AND campaign_id IS NULL),
+		count(*) FILTER (WHERE actual_decision<>expected_decision),count(*)
+		FROM evolution_briefing_reviews WHERE consumed_at IS NOT NULL`).Scan(&content, &missed, &total)
+	if err != nil || content != 2 || missed != 1 || total != 3 {
+		t.Fatalf("consumed content=%d, missed=%d, total=%d, err=%v", content, missed, total, err)
+	}
+	f.exec(`UPDATE agent_definitions SET evolution_policy=jsonb_set(evolution_policy,'{signal_threshold}','1') WHERE id=$1`, managedFixtureAgent)
+	tick(0)
 }

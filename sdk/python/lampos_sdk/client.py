@@ -177,6 +177,11 @@ def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
                 type(counts.get(k)) is not int or counts[k] < 0 for k in TrialBriefingCounts.__required_keys__
             ):
                 raise LamposError(502, "Invalid briefing counts", "invalid_response")
+            correct = counts.get("content_correct", 0)
+            incorrect = counts.get("content_incorrect", 0)
+            if (type(correct) is not int or type(incorrect) is not int or correct < 0 or incorrect < 0
+                    or correct + incorrect > counts["true_positives"]):
+                raise LamposError(502, "Invalid briefing content counts", "invalid_response")
 
 
 @dataclass(frozen=True)

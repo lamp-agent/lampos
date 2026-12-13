@@ -84,7 +84,8 @@ test("legacy, unknown, pending and errored observations do not yield rate change
 });
 
 test("one reviewed decision per authorized human run, distinct from feedback labels", async () => {
-  assert.deepEqual(businessFeedbackReasons, [...feedbackReasons, "false_positive", "false_negative"]);
+  const derived = ["false_positive", "false_negative", "incorrect_briefing"];
+  assert.deepEqual(businessFeedbackReasons, [...feedbackReasons, ...derived]);
   const cases = [requests[2], requests[2], requests[3]];
   const auth = { baseUrl, appKey: "fixture-key-".repeat(3), userId: "owner" };
   const app = new LamposBusinessClient({ ...auth, async fetchImpl(url, init) {
@@ -95,8 +96,13 @@ test("one reviewed decision per authorized human run, distinct from feedback lab
     assert.deepEqual(JSON.parse(init.body), request.body);
     return cases.length ? new Response(null, { status: 204 }) : Response.json({}, { status: 409 });
   } });
-  for (const reason of ["false_positive", "false_negative"]) {
+  const personal = new LamposClient({ baseUrl, fetchImpl() { assert.fail(); } });
+  for (const reason of derived) {
     await assert.rejects(app.negativeFeedback(fixture.run, reason), TypeError);
+    await assert.rejects(personal.negativeFeedback(fixture.run, reason), TypeError);
+  }
+  for (const fields of fixture.invalidBriefingReviews) {
+    await assert.rejects(app.reviewBriefing(fixture.run, fields.expected_decision, fields.content_verdict), TypeError);
   }
   for (const value of ["", null, [], "PUBLISH", "wrong_tool", "false_positive"]) {
     await assert.rejects(app.reviewBriefing(fixture.run, value), TypeError);
@@ -111,6 +117,40 @@ test("one reviewed decision per authorized human run, distinct from feedback lab
   await app.reviewBriefing(fixture.run, "publish");
   await assert.rejects(app.reviewBriefing(fixture.run, "suppress"), { status: 409 });
   assert.equal(cases.length, 0);
+});
+
+test("a content verdict can follow a decision and retries preserve both", async () => {
+  const auth = { baseUrl, appKey: "fixture-key-".repeat(3), userId: "owner" };
+  for (const [recorded, changed] of [[4, 5], [5, 4]]) {
+    const sent = [];
+    const app = new LamposBusinessClient({ ...auth, async fetchImpl(url, init) {
+      sent.push(JSON.parse(init.body));
+      return sent.length < 5 ? new Response(null, { status: 204 }) : Response.json({}, { status: 409 });
+    } });
+    await app.reviewBriefing(fixture.run, "publish");
+    for (let i = 0; i < 2; i++) await app.reviewBriefing(fixture.run, "publish", requests[recorded].body.content_verdict);
+    await app.reviewBriefing(fixture.run, "publish");
+    await assert.rejects(app.reviewBriefing(fixture.run, "publish", requests[changed].body.content_verdict), { status: 409 });
+    assert.deepEqual(sent, [2, recorded, recorded, 2, changed].map(i => requests[i].body));
+  }
+  // Only the Gateway can verify whether the run actually published.
+  const suppressed = new LamposBusinessClient({ ...auth, fetchImpl: async () => Response.json({}, { status: 409 }) });
+  await assert.rejects(suppressed.reviewBriefing(fixture.run, "publish", "incorrect"), { status: 409 });
+});
+
+test("trial content counts cover only true positives", async () => {
+  for (const side of ["baseline", "candidate"]) {
+    for (const [valid, cases] of [[true, fixture.validBriefingContentCounts], [false, fixture.invalidBriefingContentCounts]]) {
+      for (const fields of cases) {
+        const row = structuredClone(fixture.campaigns[0]);
+        row.business_feedback_reasons.incorrect_briefing = 1;
+        Object.assign(row.trial.briefings[side], fields);
+        const client = new LamposClient({ baseUrl, fetchImpl: async () => Response.json([row]) });
+        if (valid) assert.deepEqual(await client.listEvolutionCampaigns("writer"), [row]);
+        else await assert.rejects(client.listEvolutionCampaigns("writer"), { status: 502, code: "invalid_response" });
+      }
+    }
+  }
 });
 
 test("lookup finds one suppressed run shared by two events", async () => {

@@ -145,7 +145,7 @@ def check_aggregate(campaign, requests, private, *, automatic=False, reason=None
         remaining = json.dumps(evidence)
         check(not any(label in remaining for label in
                       ("slow_response", "incomplete_task", "missed_context", "incorrect_answer", "wrong_tool",
-                       "false_positive", "false_negative")),
+                       "false_positive", "false_negative", "incorrect_briefing")),
               "individual feedback escaped the aggregate")
     output = json.dumps([campaign, requests])
     check(not any(value in output for value in private), "customer data entered a campaign or synthesis")

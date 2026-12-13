@@ -12,8 +12,8 @@ import (
 )
 
 // ReviewBriefing accepts an expectation, never an assertion of what the
-// Agent did. A trigger firing, including a coalesced one, gets at most one
-// immutable assessment. This path never writes ordinary conversation votes.
+// Agent did. Each firing, including a coalesced batch, gets one immutable
+// decision and at most one later assessment of the published text.
 func (p *Postgres) ReviewBriefing(ctx context.Context, owner api.Scope, id string, review api.BriefingReview) error {
 	if owner.Validate() != nil || !validID(id) || !review.Valid() {
 		return api.ErrInvalid
@@ -73,13 +73,22 @@ func (p *Postgres) ReviewBriefing(ctx context.Context, owner api.Scope, id strin
 		if evidence.Expected != review.Expected {
 			return api.ErrConflict
 		}
-		return nil
+		// A decision-only retry never clears an existing content verdict.
+		if review.ContentVerdict == "" || review.ContentVerdict == evidence.ContentVerdict {
+			return nil
+		}
+		if evidence.ContentVerdict != "" {
+			return api.ErrConflict
+		}
 	}
-	if !evidence.Open {
+	if !evidence.Open || review.ContentVerdict != "" && evidence.Actual != "publish" {
 		return api.ErrConflict
 	}
+	// The row lock serializes both first submissions and supplements. Only
+	// new evidence advances the sampling timestamp and wakes the watcher.
 	if _, err = tx.ExecContext(ctx, `UPDATE evolution_briefing_reviews SET actual_decision=$2,
-	    expected_decision=$3,reviewed_at=clock_timestamp() WHERE run_id=$1`, id, evidence.Actual, review.Expected); err != nil {
+	    expected_decision=$3,content_verdict=NULLIF($4,''),reviewed_at=clock_timestamp() WHERE run_id=$1`,
+		id, evidence.Actual, review.Expected, review.ContentVerdict); err != nil {
 		return pgError(err)
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_notify('lamp_evolution_watch','')"); err != nil {

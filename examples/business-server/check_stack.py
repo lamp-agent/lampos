@@ -54,6 +54,9 @@ def check_briefing(inbox, url, token, business, agent, sent):
         assert batch == dict(id=batch["id"], references=["change-1"], actual_decision="publish",
                              review_state="INELIGIBLE")
         assert call(url, token, {"expected_decision": "suppress"}, review_id=batch["id"])[0] == 409
+        assert call(url, token, review_id=batch["id"])[0] == 409
+        content = dict(expected_decision="publish", message_id=notice["id"], content_verdict="correct")
+        assert call(url, token, content, review_id=batch["id"])[0] == 409
         return page, reviews
     finally:
         business.cancel_event_trigger(trigger["id"], revision=trigger["revision"])

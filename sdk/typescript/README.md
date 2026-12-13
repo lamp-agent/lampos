@@ -82,7 +82,7 @@ To inspect subscriptions, call `await shop.listEventTriggers(agentId, { sessionI
 Use a managed app key and the original human participant. The following helpers resolve a receipt and submit a separate human decision for an eligible run. Follow the [batch review rules](../README.md#review-one-event-batch).
 
 ```ts
-import type { BusinessEventReceipt, BusinessEventStatus, EvalEventDecision } from "@lampos/sdk";
+import type { BriefingContentVerdict, BusinessEventReceipt, BusinessEventStatus, EvalEventDecision } from "@lampos/sdk";
 
 function findBatch(shop: ShopClient, subscription: BusinessEventTrigger, receipt: BusinessEventReceipt) {
   return shop.getEventStatus(subscription.id, receipt.external_event_id, { includeReview: true });
@@ -94,7 +94,17 @@ function reviewBatch(shop: ShopClient, batch: BusinessEventStatus, expected: Eva
   }
   return shop.reviewBriefing(batch.run_id, expected);
 }
+
+function reviewContent(shop: ShopClient, batch: BusinessEventStatus, verdict: BriefingContentVerdict) {
+  if (!batch.run_id || batch.status !== "COMPLETED" ||
+      (batch.review_state !== "OPEN" && batch.review_state !== "REVIEWED")) {
+    throw new Error("A published briefing is required");
+  }
+  return shop.reviewBriefing(batch.run_id, "publish", verdict);
+}
 ```
+
+Call `reviewContent` only when the human expected publication. Pass `"correct"` or `"incorrect"` with the initial decision or in a later authorized review. `REVIEWED` records the decision and stays unchanged after content assessment. Retrying the decision alone preserves an existing verdict.
 
 Ask whether the whole batch should have prompted a brief. Pass `"publish"` or `"suppress"` only after review. Several events can share a run. To inspect recent activity, call `await shop.listSessionRuns(sessionId, { limit: 50 })`. The optional `status` filter supports `WAITING_USER_INPUT` and `WAITING_APPROVAL`. Omit it for all states. Use the receipt lookup to identify an exact batch.
 

@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-const PostgreSQLVersion = 40
+const PostgreSQLVersion = 41
 
 var ErrSchemaUnavailable = errors.New("database schema watermark unavailable")
 var ErrSchemaMismatch = errors.New("database schema differs from the binary")
@@ -61,7 +61,7 @@ func CheckSchema(ctx context.Context, db interface {
     ('trigger_event_buffer','trigger_buffer_run',false),
     ('evolution_briefing_reviews','evolution_briefing_reviews_pkey',true),
     ('evolution_briefing_reviews','evolution_briefing_campaign',false),
-    ('evolution_briefing_reviews','evolution_briefing_pending',false)
+    ('evolution_briefing_reviews','evolution_briefing_pending_errors',false)
 ), required_fks(rel, col, parent_rel, on_delete, deferred) AS (VALUES
     ('evolution_briefing_reviews','run_id','agent_runs','c',false),
     ('evolution_briefing_reviews','campaign_id','evolution_campaigns','c',false),
@@ -105,6 +105,15 @@ SELECT m.version, NOT EXISTS (
           AND f.confdeltype::text=r.on_delete AND f.convalidated
           AND f.condeferrable=r.deferred AND f.condeferred=r.deferred
     )
+) AND EXISTS (
+    -- A renamed 0040 consumption check still rejects incorrect content.
+    -- Both validated checks must reference the new, optional verdict.
+    SELECT FROM local_tables c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+    WHERE c.relname='evolution_briefing_reviews' AND a.attname='content_verdict'
+      AND NOT a.attisdropped AND NOT a.attnotnull AND a.atttypid='pg_catalog.text'::regtype
+      AND (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid=c.oid
+           AND k.contype='c' AND k.convalidated AND a.attnum=ANY(k.conkey)
+           AND k.conname IN ('briefing_review_content_verdict','briefing_review_consumed_error'))=2
 ) AND pg_catalog.to_regprocedure(format('%I.lamp_business_agent_authorized(text,text,uuid)',current_schema())) IS NOT NULL
   AND pg_catalog.to_regprocedure(format('%I.lamp_business_canary_authorized(text,text,uuid)',current_schema())) IS NOT NULL
   AND pg_catalog.to_regprocedure(format('%I.lamp_canary_suite_eligible(uuid,text,integer)',current_schema())) IS NOT NULL

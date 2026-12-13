@@ -26,6 +26,7 @@ type trialPlan struct {
 	// v3 briefing repair, tool restraint and staged calls, including manual runs.
 	recheckTraining bool
 	stagedTools     bool
+	checkContent    bool
 }
 
 func prepareTrials(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (trialPlan, error) {
@@ -69,6 +70,7 @@ func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
 	}
 	plan.recheckTraining = requiresTrainingRecheck(q)
 	plan.stagedTools = checksToolStages(q.AgentSuite.Cases)
+	plan.checkContent = q.FeedbackGate&evo.RequireIncorrectBriefing != 0
 	if q.AgentSuite.HasToolFixtures() && !q.ToolReplayPolicy.Valid() {
 		return plan, api.ErrInvalid
 	}
@@ -286,7 +288,9 @@ func (e *Engine) TrainingFailures(ctx context.Context, q evo.ArenaRequest) ([]js
 		if results := base.targeted.Answers[item.ID]; results != "" {
 			summary += fmt.Sprintf(" Final answer mismatched in %d/%d trials.", strings.Count(results, "F"), trials)
 		}
-		if results := base.targeted.Schemas[item.ID]; results != "" {
+		// Exposing which event has a schema would disclose its expected
+		// decision. The v4 content count already includes schema failures.
+		if results := base.targeted.Schemas[item.ID]; results != "" && base.targeted.BriefingContent[item.ID] == "" {
 			summary += fmt.Sprintf(" Final JSON schema mismatched in %d/%d trials.", strings.Count(results, "F"), trials)
 		}
 		for _, check := range c.TurnChecks {
@@ -299,6 +303,9 @@ func (e *Engine) TrainingFailures(ctx context.Context, q evo.ArenaRequest) ([]js
 			// reveal either decision, the text oracle or a corrective label.
 			row["synthetic_event"] = c.EventPayload
 			row["failed_attempt_summary"] += fmt.Sprintf(" Event decision mismatched in %d/%d trials.", strings.Count(base.targeted.Events[item.ID], "F"), trials)
+			if results := base.targeted.BriefingContent[item.ID]; results != "" {
+				row["failed_attempt_summary"] += fmt.Sprintf(" Briefing content mismatched in %d/%d trials.", strings.Count(results, "F"), trials)
+			}
 		} else if c.Correction != "" {
 			row["human_correction"] = c.Correction
 		}
@@ -393,7 +400,7 @@ func VerifyAgentSuite(ctx context.Context, q evo.ArenaRequest, score evo.Scoreca
 	plan, err := prepareTrials(ctx, q, false)
 	if err != nil || !plan.sameBaseline(ev, siblings) || (len(plan.holdout) > 0) != (ev.Holdout != nil) ||
 		!plan.matchesTraining(ev.Targeted.Baseline, ev.Targeted.Candidate) || !matchesMatrix(ev.Anchor, plan.anchor) ||
-		(ev.Holdout != nil && (!matchesMatrix(*ev.Holdout, plan.holdout) || !holdoutPassed(*ev.Holdout))) {
+		(ev.Holdout != nil && (!plan.matchesHoldout(ev.Holdout.Baseline, ev.Holdout.Candidate) || !holdoutPassed(*ev.Holdout))) {
 		return false
 	}
 	check := plan.suiteReceipt(q, ev)
@@ -414,14 +421,18 @@ func matchesMatrix(pair comparison, cases suite) bool {
 }
 
 func matchesReceipts(cases suite, values ...receipt) bool {
-	return matchChecks(cases, nil, values...)
+	return matchChecks(cases, nil, nil, values...)
 }
 
 func (p trialPlan) matchesTraining(values ...receipt) bool {
-	return matchChecks(p.targeted, p.answers, values...)
+	return matchChecks(p.targeted, p.answers, p.contentLabels(p.targeted), values...)
 }
 
-func matchChecks(cases suite, answers map[string]string, values ...receipt) bool {
+func (p trialPlan) matchesHoldout(values ...receipt) bool {
+	return matchChecks(p.holdout, nil, p.contentLabels(p.holdout), values...)
+}
+
+func matchChecks(cases suite, answers map[string]string, labels map[string]bool, values ...receipt) bool {
 	hash, err := runner.DatasetHash(cases)
 	if err != nil || len(cases) == 0 {
 		return false
@@ -446,7 +457,7 @@ func matchChecks(cases suite, answers map[string]string, values ...receipt) bool
 			}
 			bad[issue.Case] |= 1 << issue.Trial
 		}
-		if !r.trialChecks.complete(required, bad) || !r.trialChecks.validAnswers(answers, bad) ||
+		if !r.trialChecks.complete(required, bad) || !r.trialChecks.validAnswers(answers, bad) || !r.trialChecks.validContent(labels, bad) ||
 			math.Abs(r.PassAll-float64(len(cases)-len(bad))/float64(len(cases))) > 1e-12 {
 			return false
 		}

@@ -1,5 +1,8 @@
 # LampOS PostgreSQL upgrade to 0040
 
+> Historical procedure for release 0040. Use the [0041 upgrade guide](UPGRADE_0041.md)
+> for the current release. Keep writers stopped between migrations.
+
 **Plan a maintenance window.** Use PostgreSQL 17 with pgvector. Stop writers
 before applying migrations and start matching binaries together. The
 [startup check](../pkg/lifecycle/schema.go) requires version 40, the local

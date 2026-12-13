@@ -81,7 +81,7 @@ Personal connector tools accept an exact `account_label` or `connection_id`. If 
 
 ## Create a read-only personal briefing
 
-Migrate PostgreSQL through [0040](UPGRADE_0040.md). Finish upgrading Scheduler and **all** Runtime workers before enabling snapshots on Gateway. A mixed fleet can misinterpret a new firing. Use the standard Google OAuth and API endpoints. A custom relay is ineligible for background reads. The `pulse_personal_snapshots` capability indicates deployment support for at least one template.
+Migrate PostgreSQL through [0041](UPGRADE_0041.md). Finish upgrading Scheduler and **all** Runtime workers before enabling snapshots on Gateway. A mixed fleet can misinterpret a new firing. Use the standard Google OAuth and API endpoints. A custom relay is ineligible for background reads. The `pulse_personal_snapshots` capability indicates deployment support for at least one template.
 
 Use a separate Google connection with only the read scopes you need. The entire grant must consist of the full OAuth scope URLs below. A token that includes a write scope or any additional scope is ineligible. The current Agent must allow the corresponding tool and the entire account grant in `tool_policy.connector_scopes.google`. If the deployment lists the tool in `requires_approval`, that template stays disabled for unattended use.
 

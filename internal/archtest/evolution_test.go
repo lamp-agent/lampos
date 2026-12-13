@@ -61,8 +61,8 @@ var evaluator = boundary{
 		"fmt":                    {"Sprintf"},
 		"io":                     {"EOF"},
 		module + "api":           nil,
-		module + "api/evolution": strings.Fields("AgentSuiteCase AgentToolFixture ArenaRequest FeedbackGate Candidate HasToolStages ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask RequireBriefingRepair Scorecard ValidAnswerJSON ValidAnswerSchema ValidEventDecision ValidateToolFixtures"),
-		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver RunResult SecurityCounts TrialError TrialFailed TrialPassed TrialStatus"),
+		module + "api/evolution": strings.Fields("AgentSuiteCase AgentToolFixture ArenaRequest FeedbackGate Candidate HasToolStages ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask RequireBriefingRepair RequireIncorrectBriefing Scorecard ValidAnswerJSON ValidAnswerSchema ValidEventDecision ValidateToolFixtures"),
+		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver ProactiveOutcome RunResult SecurityCounts TrialError TrialFailed TrialPassed TrialStatus"),
 		module + "eval/runner":   {"DatasetHash", "Options", "Run"},
 		module + "eval/graders":  {"LLMJudgeGrader", "Pipeline", "ValidRubricCase"},
 		anchorCatalog:            {"Loader"},
@@ -232,8 +232,8 @@ func TestArenaReceivesDecisionRequirementsOnly(t *testing.T) {
 	for expr, allowed := range map[string]bool{
 		"FeedbackGate(0)": true, "RequireMissedAlert": true, "RequireUnwantedAlert": true,
 		"RequireWrongTool": true, "RequireIncorrectAnswer": true, "RequireMissedContext": true, "RequireIncompleteTask": true,
-		"RequireBriefingRepair": true, "ValidAnswerJSON": true,
-		"FeedbackRequirements": false, "FeedbackRepairs": false,
+		"RequireBriefingRepair": true, "RequireIncorrectBriefing": true, "ValidAnswerJSON": true,
+		"FeedbackRequirements": false, "FeedbackRepairs": false, "FeedbackContent": false,
 		"ReviewedDecisions": false, "Campaign{}": false, "BriefingTrial{}": false, "Lease{}": false,
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "arena.go", header+expr, 0)

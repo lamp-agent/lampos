@@ -7,10 +7,10 @@ import (
 	"github.com/lamp-agent/lampos/api"
 )
 
-// Only a verified event decision can contribute a false positive or a
-// false negative. Neither name is a user-supplied /feedback reason.
+// Only a verified briefing review can contribute a decision or content
+// error. These categories are never user-supplied /feedback reasons.
 func businessFeedbackReason(name string) bool {
-	return name == "false_positive" || name == "false_negative" || api.FeedbackReason(name).Valid()
+	return name == "false_positive" || name == "false_negative" || name == "incorrect_briefing" || api.FeedbackReason(name).Valid()
 }
 
 // ValidBusinessFeedbackReasons allows legacy unclassified votes. A classified
@@ -46,6 +46,9 @@ const (
 	// RequireBriefingRepair strengthens each selected decision direction.
 	// This modifier is never itself a feedback category or a diagnosis.
 	RequireBriefingRepair
+	// RequireIncorrectBriefing checks an expected, actually published
+	// message with incorrect content. Always pair it with RequireBriefingRepair.
+	RequireIncorrectBriefing
 )
 
 // ReviewedDecisions reproduces the v1 contract, including for a mixed batch
@@ -87,6 +90,24 @@ func FeedbackRepairs(reasons map[string]int) FeedbackGate {
 		return 0
 	}
 	return FeedbackRequirements(reasons) | RequireBriefingRepair
+}
+
+// FeedbackContent selects v4 only when the batch contains a reviewed
+// content failure. Preserve independent chat and notification obligations.
+func FeedbackContent(reasons map[string]int) FeedbackGate {
+	if reasons["incorrect_briefing"] <= 0 {
+		return 0
+	}
+	return FeedbackRequirements(reasons) | RequireBriefingRepair | RequireIncorrectBriefing
+}
+
+// MatchesFeedback accepts the original controls of historical campaigns.
+// No unmarked or earlier campaign could have admitted a content vote.
+func (g FeedbackGate) MatchesFeedback(reasons map[string]int) bool {
+	if content := FeedbackContent(reasons); content != 0 {
+		return g == content
+	}
+	return g == 0 || g == ReviewedDecisions(reasons) || g == FeedbackRequirements(reasons) || g == FeedbackRepairs(reasons)
 }
 
 // Enforce the same boundary for direct and remote control implementations.

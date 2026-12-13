@@ -12,6 +12,7 @@ const utf8 = new TextEncoder();
 
 export type ActorType = "HUMAN" | "AGENT" | "SYSTEM";
 export type DeliveryMode = "TRIGGER_RUN" | "INGEST_ONLY";
+export type BriefingContentVerdict = "correct" | "incorrect";
 export type LamposBusinessOptions = {
   baseUrl: string;
   actorId?: string;
@@ -101,10 +102,10 @@ function segment(value: string): string {
 }
 
 class AppTransport extends LamposClient {
-  async review(runId: string, decision: EvalEventDecision): Promise<void> {
+  async review(runId: string, decision: EvalEventDecision, contentVerdict?: BriefingContentVerdict): Promise<void> {
     const response = await this.rawFetch(api + "/runs/" + segment(runId) + "/briefing-review", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_decision: decision }),
+      body: JSON.stringify({ expected_decision: decision, content_verdict: contentVerdict }),
     });
     if (response.status !== 204) throw new LamposError(502, "Expected a briefing review receipt", "invalid_response");
   }
@@ -314,11 +315,15 @@ export class LamposBusinessClient {
     await this.#http.negativeFeedback(segment(runId), reason);
   }
 
-  /** Record whether this proactive run should have published or stayed silent. */
-  async reviewBriefing(runId: string, expectedDecision: EvalEventDecision): Promise<void> {
+  /** Record a decision and optionally assess an expected, published brief. */
+  async reviewBriefing(runId: string, expectedDecision: EvalEventDecision, contentVerdict?: BriefingContentVerdict): Promise<void> {
     this.#requireBusinessHuman();
     if (expectedDecision !== "publish" && expectedDecision !== "suppress") throw new TypeError("Expected publish or suppress");
-    await this.#http.review(runId, expectedDecision);
+    if (contentVerdict !== undefined &&
+        (expectedDecision !== "publish" || (contentVerdict !== "correct" && contentVerdict !== "incorrect"))) {
+      throw new TypeError("Only an expected publication accepts a correct or incorrect content verdict");
+    }
+    await this.#http.review(runId, expectedDecision, contentVerdict);
   }
 
   async cancelRun(runId: string): Promise<RunRecord> {

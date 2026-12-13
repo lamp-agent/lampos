@@ -30,7 +30,7 @@ const briefingRequirements = `
 // No prompt, event body, answer or reviewer identity leaves this query.
 const briefingOutcomes = `
  WITH classified AS MATERIALIZED (
- SELECT b.agent_version,
+ SELECT b.agent_version, b.content_verdict,
    CASE
     WHEN (r.origin='PROACTIVE_EVENT_BATCH' AND r.run_kind='TURN' AND r.traffic_class='LIVE'
        AND r.input @> '{"analysis_only":true,"participant":{"actor_type":"HUMAN"}}'
@@ -60,7 +60,9 @@ const briefingOutcomes = `
  )
  SELECT agent_version,count(*) FILTER(WHERE outcome='pending'),count(*) FILTER(WHERE outcome='failed'),
    count(*) FILTER(WHERE outcome='tp'),count(*) FILTER(WHERE outcome='fp'),
-   count(*) FILTER(WHERE outcome='tn'),count(*) FILTER(WHERE outcome='fn')
+   count(*) FILTER(WHERE outcome='tn'),count(*) FILTER(WHERE outcome='fn'),
+   count(*) FILTER(WHERE outcome='tp' AND content_verdict='correct'),
+   count(*) FILTER(WHERE outcome='tp' AND content_verdict='incorrect')
  FROM classified GROUP BY agent_version`
 
 type trialRequirements struct {
@@ -95,7 +97,8 @@ func trialRequirementsFor(ctx context.Context, tx *sql.Tx, c wire.Campaign) (tri
 	for rows.Next() {
 		var version int
 		var arm wire.BriefingCohort
-		if err := rows.Scan(&version, &arm.Pending, &arm.Failed, &arm.TruePositives, &arm.FalsePositives, &arm.TrueNegatives, &arm.FalseNegatives); err != nil {
+		if err := rows.Scan(&version, &arm.Pending, &arm.Failed, &arm.TruePositives, &arm.FalsePositives, &arm.TrueNegatives, &arm.FalseNegatives,
+			&arm.ContentCorrect, &arm.ContentIncorrect); err != nil {
 			return req, err
 		}
 		switch version {

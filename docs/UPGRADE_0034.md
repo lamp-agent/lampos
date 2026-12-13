@@ -1,8 +1,8 @@
 # LampOS database upgrade from 0030 to 0034
 
 > Historical procedure for a 0034 binary. For the current release, use
-> [the 0040 upgrade guide](UPGRADE_0040.md). Keep writers stopped when
-> continuing from 0034 to 0040.
+> [the 0041 upgrade guide](UPGRADE_0041.md). Keep writers stopped when
+> continuing from 0034 to 0041.
 
 **Plan a maintenance window with all writers stopped.** These files upgrade
 an existing PostgreSQL 17 database with pgvector. On a new database apply

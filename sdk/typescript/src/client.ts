@@ -89,6 +89,11 @@ function checkFeedbackCounts(campaign: EvolutionCampaign): EvolutionCampaign {
       if (!counts || keys.some(k => !Number.isSafeInteger(counts[k]) || counts[k] < 0)) {
         throw new LamposError(502, "Invalid briefing counts", "invalid_response");
       }
+      const { content_correct: correct = 0, content_incorrect: incorrect = 0 } = counts;
+      if (!Number.isSafeInteger(correct) || !Number.isSafeInteger(incorrect) || correct < 0 || incorrect < 0 ||
+          correct + incorrect > counts.true_positives) {
+        throw new LamposError(502, "Invalid briefing content counts", "invalid_response");
+      }
     }
   }
   if (reasons === undefined) return campaign;

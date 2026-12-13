@@ -27,6 +27,8 @@ from .types import (
 
 ActorType = Literal["HUMAN", "AGENT", "SYSTEM"]
 DeliveryMode = Literal["TRIGGER_RUN", "INGEST_ONLY"]
+BriefingContentVerdict = Literal["correct", "incorrect"]
+_NO_VERDICT = cast(BriefingContentVerdict, object())
 
 
 class AppToken(TypedDict):
@@ -319,13 +321,20 @@ class LamposBusinessClient:
     def negative_feedback(self, run_id: str, reason: FeedbackReason = _NO_REASON) -> None:
         self._http.negative_feedback(_segment(run_id), reason)
 
-    def review_briefing(self, run_id: str, *, expected_decision: EvalEventDecision) -> None:
-        """Record whether this proactive run should have published or stayed silent."""
+    def review_briefing(self, run_id: str, *, expected_decision: EvalEventDecision,
+                        content_verdict: BriefingContentVerdict = _NO_VERDICT) -> None:
+        """Record a decision and optionally assess an expected, published brief."""
         self._require_business_human()
         if type(expected_decision) is not str or expected_decision not in ("publish", "suppress"):
             raise ValueError("Expected publish or suppress")
+        body: dict[str, Any] = {"expected_decision": expected_decision}
+        if content_verdict is not _NO_VERDICT:
+            if (expected_decision != "publish" or type(content_verdict) is not str
+                    or content_verdict not in ("correct", "incorrect")):
+                raise ValueError("Only an expected publication accepts a correct or incorrect content verdict")
+            body["content_verdict"] = content_verdict
         path = self._http.api_prefix + "/runs/" + _segment(run_id) + "/briefing-review"
-        with self._http._open("POST", path, {"expected_decision": expected_decision}) as response:
+        with self._http._open("POST", path, body) as response:
             if response.status != 204:
                 raise LamposError(502, "Expected a briefing review receipt", "invalid_response")
 

@@ -120,12 +120,14 @@ function PolicyForm({ policy, busy, save }: { policy: Policy; busy: boolean; sav
       <details className="studio-trigger-help">
         <summary>How business feedback starts a campaign</summary>
         <p>After {feedbackLabel(policy.signal_threshold) || "3 issue reports"} on eligible runs of the current version, an active app enrolled in canary testing can trigger a campaign automatically.</p>
-        <p>Negative ratings and reviewed false alarms or missed briefings count when the test set covers that kind of case. Reviews from a canary stay with that campaign.</p>
+        <p>Negative ratings, false alarms, missed briefings and incorrect briefing content count when the test set covers that kind of case. Reviews from a canary stay with that campaign.</p>
         <p>Install this agent and publish at least two distinct conversations in the latest test set. Evolution must be enabled and other campaigns must finish first. Each app can trigger one such campaign per 24 hours.</p>
         <p>Before generating candidates, new automatic campaigns check each reported issue against the baseline training cases. Incorrect answers, wrong tools, missed context, incomplete tasks and reviewed briefing errors must each be reproduced. Slow responses and unclassified reports count toward the trigger without requiring a matching failure.</p>
-        <p lang="zh-CN">新建的自动演化任务会先用训练题验证基线。反馈涉及的答案错误、工具选择错误、遗漏上下文、任务未完成及经复核的误报或漏报都要逐类复现，才会生成候选版本。响应慢和未分类反馈计入触发次数，作为改进提示，无需单独复现。</p>
+        <p lang="zh-CN">新建的自动演化任务会先用训练题验证基线。反馈涉及的答案错误、工具选择错误、遗漏上下文、任务未完成及经复核的误报、漏报或正文错误都要逐类复现，才会生成候选版本。响应慢和未分类反馈计入触发次数，作为改进提示，无需单独复现。</p>
         <p>New automatic campaigns check false alarms and missed briefings separately. For each reported type, the candidate must pass at least one training case where the baseline made the wrong decision to send or stay silent. All three attempts must pass the full case.</p>
         <p lang="zh-CN">新建的自动演化任务分别验证误报和漏报。每个被反馈的方向都要求候选版本在至少一道基线发送决策错误的训练题上，三次评测均整题通过（3/3）。</p>
+        <p>For content errors reported outside a canary, the baseline must send a required briefing with incorrect content in training. The candidate must pass that entire case on all three attempts.</p>
+        <p lang="zh-CN">试验外的简报正文差评须在训练题中复现。基线应发且已发，但正文有误。候选版本须在同一道题的三次评测中全部通过。</p>
         <p>Only counts of reports and reasons reach the campaign. Customer messages and identities stay out of the test set.</p>
       </details>
     </>}

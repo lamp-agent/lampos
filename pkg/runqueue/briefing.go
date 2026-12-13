@@ -8,12 +8,14 @@ import (
 	"github.com/lamp-agent/lampos/api"
 )
 
-// BriefingEvidence is internal to the authorized reader and writer. Expected
-// is the recorded human choice and must never be included in event status.
+// BriefingEvidence is internal to the authorized reader and writer. Neither
+// human choice may be included in event status. Open gates new evidence,
+// including completion of a previously unassessed publication.
 type BriefingEvidence struct {
-	Expected string
-	Actual   string
-	Open     bool
+	Expected       string
+	Actual         string
+	ContentVerdict string
+	Open           bool
 }
 
 // ReadBriefingEvidence checks the same window and canonical decision for
@@ -30,7 +32,7 @@ func ReadBriefingEvidence(ctx context.Context, tx *sql.Tx, runID, sessionID, app
 		lock = " FOR UPDATE OF x"
 	}
 	err := tx.QueryRowContext(ctx, `SELECT r.status,r.checkpoint_step,
-		coalesce(x.actual_decision,''),coalesce(x.expected_decision,''),
+		coalesce(x.actual_decision,''),coalesce(x.expected_decision,''),coalesce(x.content_verdict,''),
 		coalesce(r.agent_version=x.agent_version AND r.checkpoint->>'agent_version'=x.agent_version::text
 		 AND r.checkpoint->>'checkpoint_version'=$3,false),
 		CASE WHEN x.campaign_id IS NULL THEN EXISTS (
@@ -44,12 +46,15 @@ func ReadBriefingEvidence(ctx context.Context, tx *sql.Tx, runID, sessionID, app
 		WHERE x.run_id=$1 AND x.business_app_id=$2 AND r.session_id=$5
 		  AND lamp_business_session_authorized(r.session_id)`+lock,
 		runID, appID, strconv.Itoa(api.BriefingCheckpointVersion), agentID, sessionID).
-		Scan(&status, &step, &evidence.Actual, &evidence.Expected, &matches, &evidence.Open)
+		Scan(&status, &step, &evidence.Actual, &evidence.Expected, &evidence.ContentVerdict, &matches, &evidence.Open)
 	if err != nil {
 		return BriefingEvidence{}, err
 	}
 	if evidence.Expected != "" || !evidence.Open {
-		evidence.Open = false
+		// The first vote already verified the canonical event. An authorized
+		// retry remains idempotent even after the review window closes.
+		evidence.Open = evidence.Open && evidence.Actual == "publish" && evidence.Expected == "publish" &&
+			evidence.ContentVerdict == "" && matches && step > 0 && status == "COMPLETED"
 		return evidence, nil
 	}
 	if !matches || step < 1 || status != "COMPLETED" && status != "COMPLETED_SUPPRESSED" {

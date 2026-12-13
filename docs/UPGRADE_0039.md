@@ -1,6 +1,6 @@
 # LampOS PostgreSQL upgrade to 0039
 
-> Historical procedure for release 0039. Use the [0040 upgrade guide](UPGRADE_0040.md)
+> Historical procedure for release 0039. Use the [0041 upgrade guide](UPGRADE_0041.md)
 > for the current release. Keep writers stopped between migrations.
 
 **Schedule a maintenance window.** Use PostgreSQL 17 with pgvector. Stop all

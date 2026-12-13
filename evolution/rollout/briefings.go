@@ -11,7 +11,8 @@ import (
 // example, a high volume of correctly quiet events cannot hide a missed alert.
 // Do not let an unreviewed success improve even the execution failure rate.
 type briefingMetrics struct {
-	health, publish, suppress binomial
+	health, publish, suppress, content binomial
+	unreviewedContent                  bool
 }
 
 func briefingCounts(b wire.BriefingCohort) (briefingMetrics, error) {
@@ -25,6 +26,14 @@ func briefingCounts(b wire.BriefingCohort) (briefingMetrics, error) {
 	if b.Pending < 0 || b.Pending > math.MaxInt64-m.health.runs {
 		return briefingMetrics{}, api.ErrInvalid
 	}
+	// Keep unreviewed copies out of the rate. Count by subtraction to
+	// reject malformed aggregates even at the edge of the int64 range.
+	if b.ContentCorrect < 0 || b.ContentIncorrect < 0 || b.ContentCorrect > b.TruePositives ||
+		b.ContentIncorrect > b.TruePositives-b.ContentCorrect {
+		return briefingMetrics{}, api.ErrInvalid
+	}
+	m.content = binomial{b.ContentIncorrect, b.ContentCorrect + b.ContentIncorrect}
+	m.unreviewedContent = m.content.runs < b.TruePositives
 	m.health.events = b.Failed
 	m.publish = binomial{b.FalseNegatives, b.TruePositives + b.FalseNegatives}
 	m.suppress = binomial{b.FalsePositives, b.TrueNegatives + b.FalsePositives}
@@ -60,12 +69,28 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 	if err != nil {
 		return Verdict{}, err
 	}
-	// Only these three rates exist. Testing an extra 0-vs-0 metric per
-	// population would make a strict zero margin impossible to establish.
+	// The three original populations include misses and false alarms.
+	// Neither is evidence about the quality of an expected publication.
 	gates = append(gates,
 		rateGate{required: true, active: base.health, canary: candidate.health},
 		rateGate{required: b.RequiresPublish, active: base.publish, canary: candidate.publish},
 		rateGate{required: b.RequiresSuppress, active: base.suppress, canary: candidate.suppress},
 	)
-	return decideRates(policy, gates, t.Pending || b.Baseline.Pending > 0 || b.Candidate.Pending > 0)
+	// Each reviewed publication contributes to the body denominator once.
+	// Zero observed errors can still have a wide confidence interval.
+	// At a strict zero margin a tie cannot establish an improvement, so
+	// retain the clean-sample minimum for that special case.
+	pending := t.Pending || b.Baseline.Pending > 0 || b.Candidate.Pending > 0 ||
+		base.unreviewedContent || candidate.unreviewedContent
+	compareClean := b.RequiresPublish && policy.StatisticalGate && policy.MaxFrictionRateDelta > 0
+	if compareClean || base.content.events > 0 || candidate.content.events > 0 {
+		gates = append(gates, rateGate{required: true, active: base.content, canary: candidate.content, content: true})
+	} else if b.RequiresPublish {
+		p, err := policy.Normalized()
+		if err != nil {
+			return Verdict{}, err
+		}
+		pending = pending || candidate.content.runs < int64(p.MinCanaryRuns)
+	}
+	return decideRates(policy, gates, pending)
 }

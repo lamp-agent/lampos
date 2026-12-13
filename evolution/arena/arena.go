@@ -172,7 +172,7 @@ func (r *receipt) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]string) (receipt, error) {
+func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]string, labels map[string]bool) (receipt, error) {
 	s := receipt{Run: r.ID, Dataset: r.DatasetSHA256, K: r.K}
 	if r.IncompleteReason != "" || len(r.Variants) != 1 || r.K != trials || r.DatasetSHA256 == "" {
 		return s, errors.New("incomplete trial matrix")
@@ -185,6 +185,12 @@ func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]stri
 		checks.Answers = make(checkResults, len(answers))
 		for id := range answers {
 			checks.Answers[id] = ""
+		}
+	}
+	if len(labels) != 0 {
+		checks.BriefingContent = make(checkResults, len(labels))
+		for id := range labels {
+			checks.BriefingContent[id] = ""
 		}
 	}
 	s.trialChecks = checks
@@ -210,6 +216,9 @@ func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]stri
 			envError = true
 		}
 		if grader, ok := answers[t.CaseID]; ok && !checks.recordAnswer(grader, t.CaseID, t.Trial, t.Status, t.Grade.Passed, t.Grade.Criteria) {
+			envError = true
+		}
+		if publish, ok := labels[t.CaseID]; ok && !checks.recordBriefing(t.CaseID, t.Trial, t.Status, publish, t.Grade.Passed, t.Grade.Proactive, t.Grade.Criteria) {
 			envError = true
 		}
 		m := t.Episode.Metrics
@@ -240,7 +249,7 @@ func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]stri
 		}
 		failed[issue.Case] |= 1 << issue.Trial
 	}
-	if !checks.complete(checks, failed) || !checks.validAnswers(answers, failed) {
+	if !checks.complete(checks, failed) || !checks.validAnswers(answers, failed) || !checks.validContent(labels, failed) {
 		envError = true
 	}
 	if s.Trials != len(cases)*r.K || envError || v.Metrics.ScoredCases != len(cases) || v.Metrics.PassHatK == nil {
@@ -317,7 +326,7 @@ func (e *Engine) run(ctx context.Context, q evo.ArenaRequest, plan trialPlan, ve
 			if spec.name == "targeted" {
 				answers = plan.answers
 			}
-			*spec.into, err = measure(r, spec.samples, spec.anchor, answers)
+			*spec.into, err = measure(r, spec.samples, spec.anchor, answers, plan.contentLabels(spec.samples))
 		} else {
 			err = errors.New("unable to run evaluation matrix")
 		}
@@ -453,7 +462,7 @@ func (ev *evidence) grade(p evo.Policy, anchorsOnly bool) (score evo.Scorecard) 
 func holdoutPassed(pair comparison) bool {
 	b, c := pair.Baseline, pair.Candidate
 	if b.Dataset == "" || b.Dataset != c.Dataset || b.K != trials || c.K != trials ||
-		b.Trials <= 0 || b.Trials != c.Trials || c.PassAll < b.PassAll || !c.trialChecks.complete(b.trialChecks, nil) {
+		b.Trials <= 0 || b.Trials != c.Trials || c.PassAll < b.PassAll || !c.trialChecks.complete(b.trialChecks, nil) || pair.contentRegressed() {
 		return false
 	}
 	// Compare passing trials per case as well as the all-trials metric. An

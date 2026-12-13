@@ -77,13 +77,14 @@ func measurement(d arena.TrainingDelta, ids []string) *wire.TrainingMeasurement 
 		if counts, ok := d.Failures[id]; ok {
 			row := wire.TrainingSample{
 				Index: i + 1, Before: counts[0], After: counts[1], TurnFailures: d.TurnFailures[id],
-				ToolCallFailures:      measuredPair(d.ToolCallFailures, id),
-				ToolOrderFailures:     measuredPair(d.ToolOrderFailures, id),
-				EventDecisionFailures: measuredPair(d.EventDecisionFailures, id),
-				FinalAnswerFailures:   measuredPair(d.FinalAnswerFailures, id),
-				JSONSchemaFailures:    measuredPair(d.JSONSchemaFailures, id),
+				ToolCallFailures:        measuredPair(d.ToolCallFailures, id),
+				ToolOrderFailures:       measuredPair(d.ToolOrderFailures, id),
+				EventDecisionFailures:   measuredPair(d.EventDecisionFailures, id),
+				BriefingContentFailures: measuredPair(d.BriefingContentFailures, id),
+				FinalAnswerFailures:     measuredPair(d.FinalAnswerFailures, id),
+				JSONSchemaFailures:      measuredPair(d.JSONSchemaFailures, id),
 			}
-			if !row.ValidToolFailures() {
+			if !row.ValidToolFailures() || !row.ValidBriefingFailures() {
 				return nil
 			}
 			m.Samples = append(m.Samples, row)

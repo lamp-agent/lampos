@@ -48,7 +48,7 @@ the worker stops before requesting proposals.
 
 The [business scheduler](../scheduler/business_evolution.go) can start an
 evaluation from negative conversation ratings and incorrect briefing
-decisions on the current published revision. It selects authorized runs
+decisions or content on the current published revision. It selects authorized runs
 from one opted-in app and freezes the counts when the campaign opens.
 An automatic business campaign requires an eligible creator suite.
 A manual campaign can use the same app for its later trial while
@@ -58,7 +58,7 @@ The [architect request](../evolution/mutator/architect.go) for an automatic
 business campaign includes `business_feedback_count` and, when available,
 `business_feedback_reasons`. A conversation vote can carry one of the five
 [rating categories](BUSINESS_CANARY.md#submit-one-vote-per-run). Unclassified
-ratings count toward the total. Two additional categories come from
+ratings count toward the total. Three additional categories come from
 briefing reviews. Manual campaigns omit both fields from the architect
 request. Later generations and replacement workers use the same counts.
 
@@ -116,11 +116,15 @@ retries return `204`. Changing a recorded decision returns `409`.
 | --- | --- | --- |
 | `suppress` | Published | `false_positive` |
 | `publish` | Suppressed | `false_negative` |
+| `publish` | Published with `content_verdict: incorrect` | `incorrect_briefing` |
 
 Outside an experiment, a mismatch on the current baseline can contribute
-to automatic admission. A matching decision supplies no negative signal.
+to automatic admission. To report wrong content submit
+`{"expected_decision":"publish","content_verdict":"incorrect"}` after
+matching the message to its batch. Only a true positive can carry a
+content verdict. Omit the field if nobody has checked the copy yet.
 During an experiment, a review contributes only to its assigned trial
-and cannot start another campaign. Both labels above are derived by the
+and cannot start another campaign. All three labels above are derived by the
 service. The ordinary `/feedback` endpoint rejects them.
 
 ### Reproduce a reviewed error
@@ -139,6 +143,7 @@ Personal episodes, held-out cases and fixed controls cannot fill a gap.
 | `incomplete_task` | A conversation fails a tool fixture, final JSON schema or any intermediate turn check. |
 | `false_negative` | The Agent stays silent on a synthetic event that requires publication. |
 | `false_positive` | The Agent publishes on a synthetic event that requires silence. |
+| `incorrect_briefing` | An event requires publication and the Agent publishes an answer that fails its content check. |
 
 A tool mismatch can cover both `wrong_tool` and `incomplete_task` even
 when the answer is correct. Exceeding a step limit alone covers neither.
@@ -190,22 +195,32 @@ worker rechecks the decision against the saved per-trial results.
 ### Upgrade the feedback gate
 
 The [scheduler](../scheduler/business_evolution.go) pins the rule when
-admitting a new automatic campaign. Any reviewed briefing error selects
+admitting a new automatic campaign. A content error selects
+`training_content_v4`. It adds an independent check on every event trial.
+The candidate must fully repair the same training case across all three
+trials and may not increase the body error count on any training or
+holdout case. No holdout result is sent to the architect. For the failed
+training examples, `briefing_content_failures` pairs baseline and candidate
+counts separately from `event_decision_failures`. An incorrect decision
+and a wrong body cannot both count on the same trial. The
+[stock scenario](../deploy/tests/creator_content.py) exercises this path.
+
+Without a content error, any reviewed decision mismatch selects
 `training_repairs_v3`, retaining all conversation checks for mixed
 batches. When only conversation categories need checking, the rule stays
 `training_checks_v2`. Slow responses and unclassified votes count toward
 admission without adding a reproduction requirement. Manual campaigns
 have no business feedback gate.
 
-Upgrade all consumers of campaign checkpoints first, including **every**
+Follow the [0041 upgrade](UPGRADE_0041.md) and stop writers. Update **every**
 `lamp-evolved` worker, control and rollout verifier, and any embedded
 workers in `lampd`. Retire old consumers before upgrading
 `lamp-scheduler` last. A v1/v2 worker that claims a v3 campaign treats
 the unknown marker as an invalid checkpoint and terminates the campaign.
-Keep v3-capable readers while v3 campaigns exist. The
+Keep v4-capable readers while v4 campaigns exist. The
 [checkpoint reader](../evolution/storage/postgres.go) preserves the
-original rules for unmarked campaigns, `training_decisions_v1` and v2,
-including older mixed batches. They acquire no new briefing repair check.
+original rules for unmarked campaigns, `training_decisions_v1`, v2 and v3,
+including older mixed batches. Older campaigns retain their offline requirements.
 The [receipt verifier](../evolution/arena/baseline_restore.go) binds the
 rule to the frozen baseline across takeover, approval and promotion.
 
@@ -247,7 +262,10 @@ require can still veto promotion when both arms have evidence. Execution
 failures have a separate rate, `failed / (TP + FN + TN + FP + failed)`.
 `failed` counts failed and quarantined runs. Canceled runs are excluded.
 An unfinished run, missing review or uncertain outcome contributes to
-`pending`. Any pending count blocks promotion.
+`pending`. Any pending count blocks promotion. A true positive missing a
+body verdict also blocks promotion, even with zero pending decisions.
+Check both arms using the [content denominator](BUSINESS_CANARY.md#decisions-and-recovery).
+Do not infer body quality from the alert decision.
 
 For example, with both groups required and a minimum of 20, a candidate
 with 39 reviewed publication cases and one reviewed silence case still
@@ -265,7 +283,7 @@ instruction in `prompt`. Encode one synthetic JSON object as the
 Never include customer data or credentials. The configured model
 processes the synthetic event.
 
-Upgrade to [schema 0040](UPGRADE_0040.md) before publishing event cases.
+Upgrade to [schema 0041](UPGRADE_0041.md) before publishing event cases.
 Any stored suite version with an event case blocks a downgrade to 0038.
 For these cases the split uses the normalized instruction together with
 the [canonical event object](../api/evolution/agent_event.go). Two

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  continuationLabel, diagnosticOnly, eventDecisionChanged, eventDecisionLabel, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, modelDifference, modelLabel, pairedGrades,
+  continuationLabel, diagnosticOnly, eventDecisionChanged, eventDecisionLabel, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, liveFeedbackRows, modelDifference, modelLabel, pairedGrades,
 } from "../components/agent-hub/creatorSignals.ts";
 import { draftConversationCount } from "../components/agent-hub/offlineTools.ts";
 import { liveReviewProgress, verifiedEventMetrics } from "../components/agent-hub/eventMetrics.ts";
@@ -11,7 +11,8 @@ const eventMetrics = {total:10, pending:2, errors:1, unknown:1, true_positives:3
   true_negatives:1, false_negatives:1, recall:0.75, false_positive_rate:0.5, miss_rate:0.25};
 
 const arm = {pending:0,failed:0,true_positives:2,false_positives:3,true_negatives:7,false_negatives:4};
-const reviews = {requires_publish:true,requires_suppress:true,baseline:arm,candidate:{...arm,true_positives:8}};
+const reviews = {requires_publish:true,requires_suppress:true,baseline:{...arm,content_correct:2},
+  candidate:{...arm,true_positives:8,content_correct:8}};
 
 test("live reviews count each expected decision and version independently", () => {
   const progress = liveReviewProgress(reviews);
@@ -34,6 +35,37 @@ test("live reviews count each expected decision and version independently", () =
   }
 });
 
+test("content reviews use only correctly sent briefings and pause promotion until both arms are complete", () => {
+  const progress = liveReviewProgress(reviews);
+  assert.deepEqual(progress.baseline.content,{reviewed:2,incorrect:0,pending:0,errorRate:0});
+  for (const key of ["baseline","candidate"]) {
+    const absent = liveReviewProgress({...reviews,[key]:arm});
+    assert.deepEqual(absent[key].content,{reviewed:0,incorrect:0,pending:2,errorRate:null});
+    assert.equal(absent.paused,true);
+    const partial = liveReviewProgress({...reviews,[key]:{...arm,content_incorrect:1}});
+    assert.deepEqual(partial[key].content,{reviewed:1,incorrect:1,pending:1,errorRate:1});
+    assert.equal(partial.paused,true);
+    assert.deepEqual(partial[key].publish,absent[key].publish);
+    const complete = liveReviewProgress({...reviews,[key]:{...arm,content_correct:1,content_incorrect:1}});
+    assert.deepEqual(complete[key].content,{reviewed:2,incorrect:1,pending:0,errorRate:0.5});
+    assert.equal(complete.paused,false);
+    const empty = liveReviewProgress({...reviews,[key]:{...arm,true_positives:0}});
+    assert.deepEqual(empty[key].content,{reviewed:0,incorrect:0,pending:0,errorRate:null});
+    assert.equal(empty.paused,false);
+  }
+});
+
+test("content counts reject malformed, excessive and overflowing reviews", () => {
+  for (const field of ["content_correct","content_incorrect"]) {
+    for (const value of [null,-1,0.5,NaN,"0",false,3,Number.MAX_SAFE_INTEGER+1]) {
+      assert.equal(liveReviewProgress({...reviews,baseline:{...arm,[field]:value}}),null);
+    }
+  }
+  assert.equal(liveReviewProgress({...reviews,candidate:{...arm,content_correct:2,content_incorrect:1}}),null);
+  assert.equal(liveReviewProgress({...reviews,candidate:{...arm,true_positives:Number.MAX_SAFE_INTEGER,
+    false_negatives:0,content_correct:Number.MAX_SAFE_INTEGER,content_incorrect:1}}),null);
+});
+
 test("missing or malformed live evidence cannot imply a completed review", () => {
   for (const raw of [undefined,null,{},false,{...reviews,baseline:null},{...reviews,requires_publish:0},
     {...reviews,requires_suppress:undefined},{...reviews,requires_publish:false,requires_suppress:false}]) {
@@ -53,6 +85,10 @@ test("aggregate feedback accepts review-specific reasons without losing ordinary
     {label:"Unclassified",count:2},
   ]);
   assert.equal(feedbackBreakdown(3,{false_positive:2,false_negative:2}),null);
+  assert.match(explainOutcome("canary briefing content regression exceeded policy: incorrect_briefing"),/briefing content error rate.*正文错误率/);
+  assert.deepEqual(feedbackBreakdown(2,{incorrect_briefing:2}),[{label:"Incorrect briefing content · 正文错误",count:2}]);
+  const chat={incorrect_answer:0,wrong_tool:0,missed_context:0,incomplete_task:0,slow_response:0,unclassified:0};
+  assert.equal(liveFeedbackRows({baseline:chat,candidate:{...chat,incorrect_briefing:1}},2,2),null);
 });
 
 test("decision rates use scored positive and negative denominators only", () => {

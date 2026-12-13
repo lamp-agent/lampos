@@ -12,8 +12,8 @@ export function feedbackDiagnosis({rollout_status, reason, diagnosis_summary}: {
     label: "Business feedback diagnosis",
     title: "Business feedback review",
     translation: "业务反馈复核",
-    en: "The training cases did not reproduce every required issue on the baseline. No candidate was generated. Add independent cases for the gaps, then publish the updated test set. Check final answers, required or unwanted tool calls, replies to follow-ups, task milestones, output structure or synthetic events as needed.",
-    zh: "基线在训练题中未能逐类复现需要验证的反馈，因此未生成候选版本。请按缺项补充独立用例，检查最终答案、必要或多余的工具调用、多轮追问中的回复、任务里程碑或输出结构。涉及简报时，补充应提醒和应静默的合成事件，然后发布新版测试集。",
+    en: "The training cases did not reproduce every required issue on the baseline. No candidate was generated. Add independent cases for the gaps, then publish the updated test set. Check final answers, required or unwanted tool calls, replies to follow-ups, task milestones, output structure or synthetic events with expected briefing content as needed.",
+    zh: "基线在训练题中未能逐类复现需要验证的反馈，因此未生成候选版本。请按缺项补充独立用例，检查最终答案、必要或多余的工具调用、多轮追问中的回复、任务里程碑或输出结构。涉及简报时，补充应提醒和应静默的合成事件，并为应提醒的用例写明预期正文，然后发布新版测试集。",
   };
   if (reason !== "briefing_feedback_not_reproduced") return null;
   return {
@@ -145,6 +145,7 @@ const feedbackLabels = {
   ...ratingLabels,
   false_positive: "False alarm · 误报",
   false_negative: "Missed briefing · 漏报",
+  incorrect_briefing: "Incorrect briefing content · 正文错误",
 } as const;
 type FeedbackReason = keyof typeof feedbackLabels;
 export type FeedbackReasons = Partial<Record<FeedbackReason, number>>;
@@ -198,6 +199,8 @@ export function feedbackBreakdown(total: number, raw: unknown) {
 export function explainOutcome(reason: string, decision?: EventDecision, expectNoCalls = false) {
   switch (reason) {
     case diagnosisReason: return distinctConversationHelp;
+    case "canary briefing content regression exceeded policy: incorrect_briefing":
+      return "The candidate’s briefing content error rate increased beyond the allowed margin. 候选版本的简报正文错误率增幅超过策略上限。";
     case "step_limit_exceeded": return "The run exceeded the step limit.";
     case "answer_mismatch": return "The answer did not match the expected result.";
     case "answer_and_step_limit": return "The answer did not match and the run exceeded the step limit.";

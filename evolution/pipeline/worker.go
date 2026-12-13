@@ -173,9 +173,7 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 	// Unmarked campaigns keep their original comparison. For a marked
 	// campaign accept only the complete mask for its pinned generation.
 	if !wire.ValidBusinessFeedbackReasons(c.BusinessFeedbackCount, c.BusinessFeedbackReasons) ||
-		c.FeedbackGate != 0 && c.FeedbackGate != wire.ReviewedDecisions(c.BusinessFeedbackReasons) &&
-			c.FeedbackGate != wire.FeedbackRequirements(c.BusinessFeedbackReasons) &&
-			c.FeedbackGate != wire.FeedbackRepairs(c.BusinessFeedbackReasons) ||
+		!c.FeedbackGate.MatchesFeedback(c.BusinessFeedbackReasons) ||
 		c.BusinessFeedbackCount > 0 && (l.AgentSuite == nil || arena.DiagnosticOnly(request) || system) {
 		return w.fail(ctx, l, "invalid_business_feedback", api.ErrConflict)
 	}

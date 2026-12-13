@@ -143,7 +143,10 @@ type TrainingSample struct {
 	ToolOrderFailures     *[2]int `json:"tool_order_failures,omitempty"`
 	FinalAnswerFailures   *[2]int `json:"final_answer_failures,omitempty"`
 	EventDecisionFailures *[2]int `json:"event_decision_failures,omitempty"`
-	JSONSchemaFailures    *[2]int `json:"json_schema_failures,omitempty"`
+	// In v4 every event has a count. Only expected and actually published
+	// messages can fail the content check. A missed publication is separate.
+	BriefingContentFailures *[2]int `json:"briefing_content_failures,omitempty"`
+	JSONSchemaFailures      *[2]int `json:"json_schema_failures,omitempty"`
 }
 
 // ValidToolFailures checks the paired counts before they become feedback.
@@ -157,6 +160,28 @@ func (s TrainingSample) ValidToolFailures() bool {
 		return false
 	}
 	return order == nil || order[0] >= 0 && order[0] <= calls[0] && order[1] >= 0 && order[1] <= calls[1]
+}
+
+// ValidBriefingFailures keeps the two event outcomes disjoint within each
+// arm. A chat answer or tool check cannot provide evidence for a briefing.
+func (s TrainingSample) ValidBriefingFailures() bool {
+	decision, content := s.EventDecisionFailures, s.BriefingContentFailures
+	if decision == nil {
+		return content == nil
+	}
+	// In v4 even revealing the presence of a schema would identify an
+	// expected publication. Its outcome already contributes to content.
+	if content != nil && s.JSONSchemaFailures != nil || s.FinalAnswerFailures != nil ||
+		s.ToolCallFailures != nil || s.ToolOrderFailures != nil || len(s.TurnFailures) != 0 {
+		return false
+	}
+	for side, total := range [2]int{s.Before, s.After} {
+		if decision[side] < 0 || decision[side] > total ||
+			content != nil && (content[side] < 0 || content[side] > total-decision[side]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ParetoFeedback exposes only aggregate training results and the candidate change.
@@ -262,12 +287,16 @@ type BriefingTrial struct {
 // Positive means a notification should have been published. Pending and
 // failed runs are not reviewed decisions and cannot satisfy sample minima.
 type BriefingCohort struct {
-	Pending        int64 `json:"pending"`
-	Failed         int64 `json:"failed"`
-	TruePositives  int64 `json:"true_positives"`
-	FalsePositives int64 `json:"false_positives"`
-	TrueNegatives  int64 `json:"true_negatives"`
-	FalseNegatives int64 `json:"false_negatives"`
+	// Only true positives have an expected body. A missing verdict is
+	// neither a positive label nor a second decision.
+	ContentCorrect   int64 `json:"content_correct,omitempty"`
+	ContentIncorrect int64 `json:"content_incorrect,omitempty"`
+	Pending          int64 `json:"pending"`
+	Failed           int64 `json:"failed"`
+	TruePositives    int64 `json:"true_positives"`
+	FalsePositives   int64 `json:"false_positives"`
+	TrueNegatives    int64 `json:"true_negatives"`
+	FalseNegatives   int64 `json:"false_negatives"`
 }
 
 type Campaign struct {

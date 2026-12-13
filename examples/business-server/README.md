@@ -93,13 +93,34 @@ An example response for two changes handled together follows.
 }
 ```
 
-Resolve the references against the customer's authorized order details and show all changes together. For `OPEN`, ask whether the Agent **should** have sent a briefing. Offer both choices without a default. Keep `REVIEWED`, `CLOSED` and `INELIGIBLE` batches read-only. Send only the customer's explicit choice, using the displayed **batch ID**. For example, if the customer wanted a notification about the suppressed change, run the following command with the real ID.
+Resolve the references against the customer's authorized order details and show all changes together. For `OPEN`, ask whether the Agent **should** have sent a briefing. Offer both choices without a default. A `REVIEWED` decision is final. The customer can still add an optional content assessment when eligible. Keep `CLOSED` and `INELIGIBLE` batches read-only. Send only the customer's explicit choice, using the displayed **batch ID**. For example, if the customer wanted a notification about the suppressed change, run the following command with the real ID.
 
 ```sh
 python -B examples/business-server/client.py --room case-1 --review BATCH_ID --expect publish
 ```
 
 Use `--expect suppress` if the customer wanted silence. After a lost acknowledgement, retry with the same batch ID and choice. HTTP 409 means the review is unavailable or the original choice differs. A successful review can contribute to evaluation under the [enrollment and rollout rules](../../docs/BUSINESS_CANARY.md).
+
+### Was a wanted briefing accurate?
+
+Suppose an order moved to 16:30 and the Agent reported 15:30. The customer wanted the alert, so the expected decision is `publish`. Record the incorrect time separately. Only ask about accuracy if the customer wanted the notice **and** the Agent actually published it. The silent example above has no content to assess.
+
+1. Sync the room's messages and use `--reviews` to find the published batch. Substitute its local ID for `BATCH_ID`.
+2. Read the exact notice from the customer's inbox. Display the returned `text` as untrusted plain text alongside the authorized order details.
+
+```sh
+python -B examples/business-server/client.py --room case-1 --show-briefing BATCH_ID
+```
+
+3. If the customer explicitly selects an accuracy verdict, use the returned `message_id` for `MESSAGE_ID`.
+
+```sh
+python -B examples/business-server/client.py --room case-1 --review BATCH_ID --expect publish --message-id MESSAGE_ID --content-verdict incorrect
+```
+
+Use `correct` for an explicitly confirmed accurate notice. Omit both extra options if the customer skips the question. The customer can submit the decision and verdict together, or add one verdict to an existing `publish` decision while the review window remains open. `REVIEWED` does not reveal the previous decision, verdict or whether the window remains open. The Gateway rechecks eligibility on submission. Retry an uncertain submission with the same IDs and choices. A conflicting change returns HTTP 409.
+
+The server verifies the room, live batch and completed run each time. The [committed event ID](../../api/operation_id.go) for that run's final step identifies the original inbox message, even when two notices have identical text. If it is missing, refresh the inbox. Never substitute another notice. Only the decision and optional verdict go to the Gateway. The local message ID and displayed text stay out of the review payload. This check establishes which message reached the inbox. The application must still display it and collect the customer's own assessment.
 
 ## Rate one answer
 
@@ -121,7 +142,8 @@ Send `Authorization: Bearer <your local login>` with each request. The service m
 | `GET /rooms/travel/messages?after=0` | Returns `messages`, `cursor` and `more`. Render each `text` as untrusted plain text. Merge by `id`, match an answer via `reply_to`, and save the cursor after consuming the page. Follow `more` even on an empty page. Poll again later if the reply is pending. |
 | `POST /rooms/travel/messages/{answer_id}/feedback` | Send `application/json` with `{"rating":"negative","reason":"missed_context"}`. Omit `reason` for an unclassified rating. HTTP 204 confirms acceptance. The inbox rejects free text and client-supplied run IDs. |
 | `GET /rooms/travel/briefing-reviews?after=0` | A separate cursor orders batches when complete. Each read checks up to eight pending events and returns up to eight batches with fresh eligibility. Continue with `after=cursor` while `more` is true. Poll later for newly completed batches. Restart at zero to refresh previous review states. |
-| `POST /rooms/travel/briefing-reviews/{batch_id}` | Send only `{"expected_decision":"publish"}` or `{"expected_decision":"suppress"}`. HTTP 204 confirms acceptance or an identical retry. This operation does not publish a message. |
+| `GET /rooms/travel/briefing-reviews/{batch_id}` | Returns `message_id` and `text` from the original projected notice for a published batch. A missing local notice returns 404. A silent batch returns 409. |
+| `POST /rooms/travel/briefing-reviews/{batch_id}` | Send `{"expected_decision":"publish"}` or `{"expected_decision":"suppress"}`. To assess a wanted publication, send `{"expected_decision":"publish","message_id":"<local message ID>","content_verdict":"incorrect"}` or use `correct`. HTTP 204 confirms acceptance or an identical retry. This operation does not publish a message. |
 
 SQLite stores private conversation data under `~/.lamp-business-demo/inbox.sqlite3`. The request ID mapping commits before dispatch. Each authorized history page advances a separate Gateway checkpoint in the same transaction as its display messages. Internal steps advance only the checkpoint. A replay validates the current viewer and room before reading cached content. If access is revoked the service fails closed. Preserve the SQLite file across retries and apply your own access, backup and retention controls.
 

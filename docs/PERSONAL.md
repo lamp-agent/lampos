@@ -102,7 +102,7 @@ volume contains persistent signing and encryption material. A fresh checkout
 with missing profile metadata refuses to replace passwords on existing
 volumes. Restore the matching file or choose another profile. Rebuilding
 images does not migrate an existing database. For a version 0030 or 0034 database,
-follow the [0040 upgrade guide](UPGRADE_0040.md) before starting this release.
+follow the [0041 upgrade guide](UPGRADE_0041.md) before starting this release.
 
 If startup fails, check Docker Desktop for the named project and inspect
 the service reported by the launcher. A failed image build can be retried

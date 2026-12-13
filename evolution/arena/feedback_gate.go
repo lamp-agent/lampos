@@ -8,13 +8,15 @@ import (
 )
 
 const (
-	chatChecks     = evo.RequireWrongTool | evo.RequireIncorrectAnswer | evo.RequireMissedContext | evo.RequireIncompleteTask
-	briefingChecks = evo.RequireMissedAlert | evo.RequireUnwantedAlert
+	chatChecks        = evo.RequireWrongTool | evo.RequireIncorrectAnswer | evo.RequireMissedContext | evo.RequireIncompleteTask
+	briefingChecks    = evo.RequireMissedAlert | evo.RequireUnwantedAlert
+	allBriefingChecks = briefingChecks | evo.RequireIncorrectBriefing
 )
 
 func validFeedbackGate(g evo.FeedbackGate) bool {
-	return g&^(chatChecks|briefingChecks|evo.RequireBriefingRepair) == 0 &&
-		(g&evo.RequireBriefingRepair == 0 || g&briefingChecks != 0)
+	return g&^(chatChecks|allBriefingChecks|evo.RequireBriefingRepair) == 0 &&
+		(g&evo.RequireBriefingRepair == 0 || g&allBriefingChecks != 0) &&
+		(g&evo.RequireIncorrectBriefing == 0 || g&evo.RequireBriefingRepair != 0)
 }
 
 // FeedbackGap contains only the unmet categories. It deliberately carries no
@@ -77,13 +79,21 @@ func (p trialPlan) observedFailures(id string, r receipt) (got evo.FeedbackGate)
 		return 0
 	}
 	if c.EventPayload != "" {
-		if !strings.Contains(r.Events[id], "F") {
-			return 0
+		if strings.Contains(r.Events[id], "F") {
+			if c.ExpectSuppressed {
+				return evo.RequireUnwantedAlert
+			}
+			got |= evo.RequireMissedAlert
 		}
-		if c.ExpectSuppressed {
-			return evo.RequireUnwantedAlert
+		decision, content := r.Events[id], r.BriefingContent[id]
+		if !c.ExpectSuppressed && len(decision) == trials && len(content) == trials {
+			for i := range trials {
+				if decision[i] == 'P' && content[i] == 'F' {
+					got |= evo.RequireIncorrectBriefing
+				}
+			}
 		}
-		return evo.RequireMissedAlert
+		return got
 	}
 	if strings.Contains(r.Fixtures[id], "F") {
 		got |= evo.RequireWrongTool | evo.RequireIncompleteTask
@@ -132,7 +142,7 @@ func allTrialsPassed(results string) bool {
 func (p trialPlan) unrepaired(required evo.FeedbackGate, pair comparison) FeedbackGap {
 	missing := required & chatChecks
 	if required&evo.RequireBriefingRepair != 0 {
-		missing |= required & briefingChecks
+		missing |= required & allBriefingChecks
 	}
 	if missing == 0 {
 		return 0
@@ -141,18 +151,22 @@ func (p trialPlan) unrepaired(required evo.FeedbackGate, pair comparison) Feedba
 	for _, issue := range pair.Candidate.Issues {
 		failed[issue.Case] = true
 	}
-	if missing&briefingChecks != 0 {
+	if missing&allBriefingChecks != 0 {
 		// A publish decision alone says nothing about its text. Any
 		// failed trial (including outcome or budget) disqualifies the
 		// entire case as evidence of a repair in this direction.
 		for _, item := range p.targeted {
 			id := item.ID
-			if !failed[id] && allTrialsPassed(pair.Candidate.Events[id]) {
-				missing &^= p.observedFailures(id, pair.Baseline) & briefingChecks
+			if !failed[id] && allTrialsPassed(pair.Candidate.Events[id]) &&
+				(required&evo.RequireIncorrectBriefing == 0 || allTrialsPassed(pair.Candidate.BriefingContent[id])) {
+				missing &^= p.observedFailures(id, pair.Baseline) & allBriefingChecks
 			}
 		}
 	}
 	var regressed evo.FeedbackGate
+	if required&evo.RequireIncorrectBriefing != 0 && pair.contentRegressed() {
+		regressed |= evo.RequireIncorrectBriefing
+	}
 	for id := range p.answers {
 		base, candidate := pair.Baseline.Answers[id], pair.Candidate.Answers[id]
 		if !failed[id] && allTrialsPassed(candidate) {

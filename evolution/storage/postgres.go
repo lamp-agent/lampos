@@ -217,9 +217,19 @@ func readCampaignCheckpoint(c *wire.Campaign, policy []byte, business bool) erro
 			if gate == 0 {
 				return errFeedbackCheckpoint
 			}
+		case "training_content_v4":
+			gate = wire.FeedbackContent(reasons)
+			if gate == 0 {
+				return errFeedbackCheckpoint
+			}
 		default:
 			return errFeedbackCheckpoint
 		}
+	}
+	// A content vote cannot be replayed as a historical decision or chat
+	// check, even if other classifications would satisfy that older gate.
+	if !gate.MatchesFeedback(reasons) {
+		return errFeedbackCheckpoint
 	}
 	c.FeedbackGate = gate
 	c.TrainingPartition = partition

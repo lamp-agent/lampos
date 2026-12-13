@@ -1490,7 +1490,7 @@ paths:
         Repeating the same reason or omitting it does not change the rating.
         Adding a reason to an unclassified rating or replacing the original reason conflicts.
         Free text, empty strings and null are invalid. Use briefing-review for a managed
-        event decision. The derived false_positive and false_negative labels are not rating reasons.
+        event decision. Only aggregates can include false_positive, false_negative and incorrect_briefing.
       security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       requestBody:
         required: true
@@ -1515,7 +1515,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Run'}]
     post:
       operationId: reviewRunBriefing
-      summary: Record the expected decision for one completed business event batch
+      summary: Review the decision and optional content of one completed business event batch
       description: >
         Only the authorized developer-managed application with business canary opt-in
         may submit a review on behalf of the original HUMAN subscription participant.
@@ -1523,10 +1523,14 @@ paths:
         requires a completed publication or suppression on the current baseline or in
         the assigned active canary. Access is rechecked on every request.
         Ordinary conversation runs are ineligible. One coalesced run receives one review
-        regardless of event count. Supply the expected decision only. The service
-        determines the actual outcome. Repeating the same decision is idempotent.
+        regardless of event count. The service determines the actual outcome.
+        When publication was expected and observed, include a content verdict with
+        the decision or add it later while authorized. REVIEWED means the decision
+        is recorded and does not indicate whether content has been assessed.
+        Retrying the same decision alone preserves any recorded content verdict.
+        Retrying the same verdict is idempotent. Neither judgment can be changed.
         Reviews of a live experiment count only toward that trial. Outside an experiment,
-        a mismatch on the current baseline can contribute to automatic campaign admission.
+        a mismatch or incorrect content on the current baseline can contribute to automatic campaign admission.
       security: [{appKey: [], appOwner: []}]
       parameters:
         - {$ref: '#/components/parameters/AppActor'}
@@ -1539,19 +1543,29 @@ paths:
               type: object
               additionalProperties: false
               required: [expected_decision]
+              dependentSchemas:
+                content_verdict:
+                  properties: {expected_decision: {const: publish}}
               properties:
                 expected_decision:
                   type: string
                   enum: [publish, suppress]
                   description: Whether this batch should have produced a briefing.
-            example: {expected_decision: suppress}
+                content_verdict:
+                  type: string
+                  enum: [correct, incorrect]
+                  description: Human assessment of the text when publication was expected and observed.
+            examples:
+              silence: {value: {expected_decision: suppress}}
+              decision: {value: {expected_decision: publish}}
+              content: {value: {expected_decision: publish, content_verdict: incorrect}}
       responses:
-        '204': {description: Recorded or already recorded with the same expected decision.}
-        '400': {description: Missing or invalid decision or unsupported request fields.}
+        '204': {description: Recorded the review or replayed an unchanged judgment.}
+        '400': {description: Invalid decision or verdict, content verdict for expected silence, or unsupported fields.}
         '401': {description: A valid application credential is required.}
         '403': {description: Application or participant lacks review authority.}
         '404': {description: No accessible run for this principal.}
-        '409': {description: Conflicting review, incomplete run, closed trial or inconsistent outcome evidence.}
+        '409': {description: Conflicting judgment, content verdict for an actual suppression, incomplete run, closed trial or inconsistent outcome evidence.}
         default: {$ref: '#/components/responses/Error'}
   '/runs/{run_id}/respond':
     parameters: [{$ref: '#/components/parameters/Run'}]
@@ -2935,9 +2949,10 @@ components:
         Negative rating category or an aggregate derived from a briefing review.
         A false_positive means the service published when silence was expected.
         A false_negative means it stayed silent when publication was expected.
+        An incorrect_briefing means an expected publication had incorrect content.
       oneOf:
         - {$ref: '#/components/schemas/FeedbackReason'}
-        - {type: string, enum: [false_positive, false_negative]}
+        - {type: string, enum: [false_positive, false_negative, incorrect_briefing]}
     CanaryFeedbackArm:
       type: object
       additionalProperties: false
@@ -2967,11 +2982,16 @@ components:
     CanaryBriefingArm:
       type: object
       additionalProperties: false
+      description: >
+        Content counts cover only true positives. Each omitted count means zero.
+        Their sum cannot exceed true_positives. The remaining true positives need content review.
       required: [pending, failed, true_positives, false_positives, true_negatives, false_negatives]
       properties:
         pending: {type: integer, format: int64, minimum: 0, description: Unfinished or unreviewed briefings and uncertain outcomes. Blocks promotion.}
         failed: {type: integer, format: int64, minimum: 0, description: Runs with FAILED or QUARANTINED_POISON_PILL status.}
         true_positives: {type: integer, format: int64, minimum: 0, description: Expected publication and observed publication.}
+        content_correct: {type: integer, format: int64, minimum: 0, description: True positives with correct content.}
+        content_incorrect: {type: integer, format: int64, minimum: 0, description: True positives with incorrect content.}
         false_positives: {type: integer, format: int64, minimum: 0, description: Expected silence but observed publication.}
         true_negatives: {type: integer, format: int64, minimum: 0, description: Expected silence and observed suppression.}
         false_negatives: {type: integer, format: int64, minimum: 0, description: Expected publication but observed suppression.}
@@ -2986,6 +3006,8 @@ components:
         Live enrolled briefing runs by arm for a business canary with event cases.
         Each required expectation needs min_canary_runs per arm. Compare the miss rate
         for expected publications and the false-positive rate for expected silence.
+        Unassessed true positives block promotion. Content error rates are checked
+        separately from the decision rates.
         Execution failures are checked separately. Canceled runs are excluded.
         An event-only suite has no minimum conversation sample. A mixed suite also
         requires conversation evidence. Conversation risks can still block promotion.
@@ -3016,11 +3038,11 @@ components:
           description: Eligible negative ratings and briefing mismatches consumed at admission. Frozen for this campaign. Manual triggers have zero. No business message text or participant identifiers are included.
         business_feedback_reasons:
           type: object
-          maxProperties: 7
+          maxProperties: 8
           propertyNames: {$ref: '#/components/schemas/BusinessFeedbackReason'}
           additionalProperties: {type: integer, minimum: 1, maximum: 64}
           description: >
-            Categorized negative ratings and derived briefing mismatches frozen at admission.
+            Categorized negative ratings, briefing decision errors and incorrect content frozen at admission.
             Counts sum to at most business_feedback_count.
             The remainder consists of ratings without a category. An omitted map has no classified votes.
         winning_version: {type: integer}
@@ -3749,7 +3771,8 @@ components:
           enum: [OPEN, REVIEWED, CLOSED, INELIGIBLE]
           description: >
             OPEN indicates the batch can currently be reviewed. REVIEWED indicates a
-            review was already recorded. CLOSED indicates the review window has ended.
+            decision was already recorded. A content verdict may still be added while
+            authorized. CLOSED indicates the review window has ended.
             INELIGIBLE indicates the run does not qualify for review. Group events by
             run_id and review each batch once.
       dependentRequired:

@@ -16,6 +16,7 @@ TESTS = {
     "TestUpgrade0038EventCases",
     "TestUpgrade0039BriefingReviews",
     "TestUpgrade0039ManagedEventReceipts",
+    "TestUpgrade0040BriefingContentVerdicts",
     "TestMemoryForgetMigrationProtectsLegacyRows",
 }
 

@@ -11,7 +11,7 @@ step and phase only.
 **Database schema versions and run checkpoint versions are independent.**
 The reader-first procedure below requires both releases to accept the same
 database schema and enforce the same authorization rules. The
-[0040 upgrade](UPGRADE_0040.md) requires a write freeze and a full
+[0041 upgrade](UPGRADE_0041.md) requires a write freeze and a full
 drain. Stop the old fleet before migration and start the new fleet with v1
 writes after migration. Do not use the checkpoint flag to mix those releases.
 The [startup gate](../pkg/lifecycle/schema.go) checks an exact SQL version

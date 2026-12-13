@@ -20,6 +20,7 @@ type TrainingDelta struct {
 	ToolCallFailures                map[string][2]int         `json:"-"`
 	ToolOrderFailures               map[string][2]int         `json:"-"`
 	EventDecisionFailures           map[string][2]int         `json:"-"`
+	BriefingContentFailures         map[string][2]int         `json:"-"`
 	FinalAnswerFailures             map[string][2]int         `json:"-"`
 	JSONSchemaFailures              map[string][2]int         `json:"-"`
 	TurnFailures                    map[string]map[int][2]int `json:"-"`
@@ -96,18 +97,20 @@ func TrainingComparison(score evo.Scorecard) (TrainingDelta, bool) {
 		// These two flags depend exclusively on visible training cases.
 		// Never consult the overall verdict or hidden checks for ranking.
 		AgentSuite struct {
-			Unreproduced FeedbackGap `json:"unreproduced"`
-			Unrepaired   FeedbackGap `json:"unrepaired"`
+			FeedbackGate evo.FeedbackGate `json:"briefing_gate"`
+			Unreproduced FeedbackGap      `json:"unreproduced"`
+			Unrepaired   FeedbackGap      `json:"unrepaired"`
 		} `json:"agent_suite"`
 		Targeted struct {
 			Baseline  trainingReceipt `json:"baseline"`
 			Candidate trainingReceipt `json:"candidate"`
 		} `json:"targeted"`
 	}
-	if json.Unmarshal(score.Evidence, &ev) != nil {
+	if json.Unmarshal(score.Evidence, &ev) != nil || !validFeedbackGate(ev.AgentSuite.FeedbackGate) {
 		return TrainingDelta{}, false
 	}
 	b, c := ev.Targeted.Baseline, ev.Targeted.Candidate
+	checkContent := ev.AgentSuite.FeedbackGate&evo.RequireIncorrectBriefing != 0
 	if b.Dataset == "" || b.Dataset != c.Dataset || b.Trials != c.Trials || b.Trials <= 0 || b.Trials%trials != 0 ||
 		b.Tokens == nil || c.Tokens == nil || b.PassAll == nil || c.PassAll == nil {
 		return TrainingDelta{}, false
@@ -142,7 +145,7 @@ func TrainingComparison(score evo.Scorecard) (TrainingDelta, bool) {
 			d.Failures[issue.Case] = counts
 		}
 		if len(r.Fixtures)+len(r.Events) > d.Cases || len(r.Schemas) > d.Cases || !r.trialChecks.complete(b.trialChecks, seen) ||
-			!r.Answers.complete(b.Answers, seen) || !r.answerCoverage(d.Cases, d.Failures) ||
+			!r.Answers.complete(b.Answers, seen) || !r.answerCoverage(d.Cases, d.Failures) || !r.completeContent(checkContent, seen) ||
 			len(d.Failures) > d.Cases || math.Abs(*r.PassAll-float64(passed)/float64(d.Cases)) > 1e-12 {
 			return TrainingDelta{}, false
 		}
@@ -165,8 +168,14 @@ func TrainingComparison(score evo.Scorecard) (TrainingDelta, bool) {
 	d.ToolCallFailures = paired(b.Fixtures, c.Fixtures)
 	d.ToolOrderFailures = paired(b.ToolOrder, c.ToolOrder)
 	d.EventDecisionFailures = paired(b.Events, c.Events)
+	d.BriefingContentFailures = paired(b.BriefingContent, c.BriefingContent)
 	d.FinalAnswerFailures = paired(b.Answers, c.Answers)
 	d.JSONSchemaFailures = paired(b.Schemas, c.Schemas)
+	// Only an expected publication can carry a schema. Keep this private
+	// detail out of synthesis and report its body mismatch exactly once.
+	for id := range d.BriefingContentFailures {
+		delete(d.JSONSchemaFailures, id)
+	}
 	if len(b.Turns) > 0 {
 		d.TurnFailures = make(map[string]map[int][2]int)
 		for turn, rows := range b.Turns {

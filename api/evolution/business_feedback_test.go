@@ -39,6 +39,36 @@ func TestPinnedBusinessFeedbackRequirements(t *testing.T) {
 	}
 }
 
+func TestBriefingContentFeedbackRequiresCompleteV4Gate(t *testing.T) {
+	const content = RequireBriefingRepair | RequireIncorrectBriefing
+	reasons := map[string]int{"incorrect_briefing": 2}
+	if FeedbackContent(reasons) != content || !content.MatchesFeedback(reasons) || api.FeedbackReason("incorrect_briefing").Valid() {
+		t.Fatal("a reviewed content failure became a chat complaint or a decision error")
+	}
+	for _, issue := range []string{"false_positive", "false_negative", "wrong_tool", "missed_context", "incomplete_task", "incorrect_answer", "slow_response"} {
+		reasons[issue] = 1
+	}
+	want := content | RequireMissedAlert | RequireUnwantedAlert | RequireWrongTool | RequireMissedContext | RequireIncompleteTask | RequireIncorrectAnswer
+	if FeedbackContent(reasons) != want || !want.MatchesFeedback(reasons) {
+		t.Fatal("v4 lost a mixed-batch requirement")
+	}
+	for _, bad := range []FeedbackGate{0, ReviewedDecisions(reasons), FeedbackRequirements(reasons), FeedbackRepairs(reasons),
+		RequireIncorrectBriefing, content, want &^ RequireBriefingRepair, want &^ RequireIncorrectAnswer} {
+		if bad.MatchesFeedback(reasons) {
+			t.Fatal("incomplete content gate accepted", bad)
+		}
+	}
+	delete(reasons, "incorrect_briefing")
+	if FeedbackContent(reasons) != 0 || want.MatchesFeedback(reasons) {
+		t.Fatal("v4 without a content review")
+	}
+	for _, old := range []FeedbackGate{0, ReviewedDecisions(reasons), FeedbackRequirements(reasons), FeedbackRepairs(reasons)} {
+		if !old.MatchesFeedback(reasons) {
+			t.Fatal("reinterpreted legacy batch", old)
+		}
+	}
+}
+
 func TestBusinessFeedbackCounts(t *testing.T) {
 	for _, tc := range []struct {
 		total   int
@@ -47,6 +77,9 @@ func TestBusinessFeedbackCounts(t *testing.T) {
 	}{
 		{0, nil, true}, {0, map[string]int{}, true}, {1, nil, true}, {64, map[string]int{}, true},
 		{64, map[string]int{"incorrect_answer": 64}, true},
+		{2, map[string]int{"incorrect_briefing": 1, "incorrect_answer": 1}, true},
+		{1, map[string]int{"incorrect_briefing": 1, "false_negative": 1}, false},
+		{1, map[string]int{"Incorrect_Briefing": 1}, false},
 		{4, map[string]int{"false_positive": 1, "false_negative": 2, "wrong_tool": 1}, true},
 		{1, map[string]int{"false_positive": 1, "false_negative": 1}, false},
 		{7, map[string]int{"incorrect_answer": 1, "wrong_tool": 2, "missed_context": 1, "incomplete_task": 1, "slow_response": 1}, true},

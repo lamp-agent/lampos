@@ -34,8 +34,12 @@ def main():
     parser.add_argument("--negative", metavar="ANSWER_ID", help="Rate one direct reply negatively. Briefings are excluded.")
     parser.add_argument("--reason", help="Optional reason code for --negative. See README.md.")
     parser.add_argument("--reviews", action="store_true", help="List complete briefing batches in this room.")
+    parser.add_argument("--show-briefing", metavar="BATCH_ID", help="Read the exact inbox notice for a published batch.")
     parser.add_argument("--review", metavar="BATCH_ID", help="Review one displayed batch using its local ID.")
     parser.add_argument("--expect", choices=("publish", "suppress"), help="What should have happened in this batch?")
+    parser.add_argument("--message-id", help="Local message ID from --show-briefing. Required for a content verdict.")
+    parser.add_argument("--content-verdict", choices=("correct", "incorrect"),
+                        help="Was the wanted briefing accurate? Requires --expect publish.")
     args = parser.parse_args()
     if (args.request_id is None) != (args.text is None) or args.after < 0:
         parser.error("Supply --request-id and --text together. Use a nonnegative --after.")
@@ -45,6 +49,13 @@ def main():
         parser.error("--reason requires --negative ANSWER_ID.")
     if (args.review is None) != (args.expect is None):
         parser.error("Supply --review BATCH_ID and --expect together.")
+    if args.show_briefing is not None and (args.review is not None or args.reviews or args.after
+            or args.negative is not None or args.request_id is not None
+            or not re.fullmatch(r"[a-f0-9]{32}", args.show_briefing)):
+        parser.error("Use --show-briefing BATCH_ID as a separate read.")
+    if (args.content_verdict is None) != (args.message_id is None) or (
+            args.message_id is not None and (args.expect != "publish" or not re.fullmatch(r"[a-f0-9]{32}", args.message_id))):
+        parser.error("Supply --review BATCH_ID --expect publish --message-id MESSAGE_ID and --content-verdict together.")
     if ((args.reviews or args.review is not None) and (args.negative is not None or args.request_id is not None)
             or args.review is not None and (args.reviews or args.after or not re.fullmatch(r"[a-f0-9]{32}", args.review))):
         parser.error("Choose one action. Use the displayed batch ID to submit a review.")
@@ -53,6 +64,12 @@ def main():
         parser.error("Rate a single direct reply using its displayed ID and room.")
     token = os.environ["DESK_ALICE_TOKEN"]
     url = "http://127.0.0.1:" + os.getenv("DESK_PORT", "8787")
+    if args.show_briefing:
+        status, message = call(url, token, slug=args.room, review_id=args.show_briefing)
+        if status != 200:
+            raise SystemExit(f"Could not read this briefing (HTTP {status}). Check the batch and sync messages.")
+        print(json.dumps(message))
+        return
     if args.reviews:
         status, page = call(url, token, slug=args.room, reviews=True, query=f"?after={args.after}")
         if status != 200:
@@ -60,7 +77,10 @@ def main():
         print(json.dumps(page))
         return
     if args.review is not None:
-        status, _ = call(url, token, {"expected_decision": args.expect}, slug=args.room, review_id=args.review)
+        body = {"expected_decision": args.expect}
+        if args.content_verdict is not None:
+            body.update(message_id=args.message_id, content_verdict=args.content_verdict)
+        status, _ = call(url, token, body, slug=args.room, review_id=args.review)
         if status != 204:
             raise SystemExit(f"Review failed (HTTP {status}). Check the batch ID and original expectation.")
         print("Review accepted.")

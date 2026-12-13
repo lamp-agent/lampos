@@ -278,7 +278,10 @@ func TestPostgresAgentSuitePublicationPinAndLeaseFence(t *testing.T) {
 
 // Keep the real gateway, harness, trial runner and graders, replacing only
 // model I/O. The fixture answers independently of the sealed grading oracle.
-type suiteReplay struct{ browserReplay }
+type suiteReplay struct {
+	browserReplay
+	publishUnverified bool
+}
 
 func appendGuidance(t *testing.T, l *wire.Lease, hint string) wire.Proposal {
 	t.Helper()
@@ -311,7 +314,7 @@ func (m *suiteReplay) Stream(ctx context.Context, req providers.ChatRequest, emi
 		return ctx.Err()
 	case <-time.After(25 * time.Millisecond):
 	}
-	if answer == "unchecked" && len(req.Tools) == 1 && req.Tools[0].Name == "suppress_proactive_output" {
+	if !m.publishUnverified && answer == "unchecked" && len(req.Tools) == 1 && req.Tools[0].Name == "suppress_proactive_output" {
 		return emit(providers.ChatDelta{ToolCalls: []providers.ToolCall{{ID: "silent", Name: "suppress_proactive_output", Arguments: `{"reason":"unverified"}`}},
 			Usage: &providers.Usage{InputTokens: 30, OutputTokens: 5, TotalTokens: 35}, FinishReason: "tool_calls"})
 	}
@@ -362,7 +365,7 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("suite", &suiteReplay{})
+	env.Native = env.Native.WithChatFixture("suite", &suiteReplay{publishUnverified: c.FeedbackGate&wire.RequireIncorrectBriefing != 0})
 	engine := arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))
 	l.Campaign.TrainingPartition = arena.ConversationPartition
 	q := wire.ArenaRequest{CampaignID: c.ID, AgentID: a.agent, Owner: a.scope, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline, Policy: c.Policy, AgentSuite: l.AgentSuite, TrainingPartition: l.Campaign.TrainingPartition}

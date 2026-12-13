@@ -425,6 +425,9 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 			reason = "required briefing and conversation cohorts met rollout policy"
 		}
 	}
+	if verdict.ContentRegression {
+		reason = "canary briefing content regression exceeded policy: incorrect_briefing"
+	}
 	if verdict.Regression != "" {
 		reason = "canary feedback rate exceeded policy: " + string(verdict.Regression)
 	}

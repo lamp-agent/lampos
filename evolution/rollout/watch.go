@@ -19,8 +19,9 @@ type Conversations struct {
 }
 
 type Verdict struct {
-	Status     string
-	Regression api.FeedbackReason
+	Status            string
+	Regression        api.FeedbackReason
+	ContentRegression bool
 }
 
 func (c Cohort) valid() bool {
@@ -40,6 +41,7 @@ type rateGate struct {
 	required       bool
 	active, canary binomial
 	reason         api.FeedbackReason
+	content        bool
 }
 
 func (t Conversations) gates(required bool) ([]rateGate, error) {
@@ -96,7 +98,7 @@ func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, e
 	for _, gate := range gates {
 		state := gate.decision(p)
 		if state == wire.RolledBack {
-			return Verdict{Status: state, Regression: gate.reason}, nil
+			return Verdict{Status: state, Regression: gate.reason, ContentRegression: gate.content}, nil
 		}
 		if gate.required && state != wire.Promoted {
 			ready = false

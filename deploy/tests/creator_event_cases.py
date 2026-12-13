@@ -125,6 +125,10 @@ class EventModel(ModelFixture):
             # the live subscriber reported a false negative.
             notify = getattr(self.server, "unrelated_failure", False) or (stock < point) == corrected
         message = "Restock " + payload["item"] + "."
+        # Drift is restricted to the replacement candidate's customer traffic.
+        # The offline model, baseline and decision to publish remain identical.
+        if live and REVISED in system and getattr(self.server, "wrong_live_copy", False):
+            message = "Restock unrelated-SKU."
         if not live:
             generic = GENERIC in system
             if generic and stock == 0:

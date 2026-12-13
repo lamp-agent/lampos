@@ -47,7 +47,7 @@ func (p Pulse) scheduleBusinessEvolution(ctx context.Context, tx *sql.Tx) (pulse
 	         JOIN sessions room ON room.id=r.session_id AND room.agent_id=d.id
 	           AND room.app_id=x.business_app_id AND room.status='ACTIVE'
 	         WHERE x.business_app_id=app.id AND x.agent_version=d.latest_version
-	           AND x.actual_decision<>x.expected_decision AND x.consumed_at IS NULL
+	           AND (x.actual_decision<>x.expected_decision OR x.content_verdict='incorrect') AND x.consumed_at IS NULL
 	           AND x.campaign_id IS NULL AND x.reviewed_at>coalesce(previous.last_cycle,'-infinity')
 	           AND lamp_business_session_authorized(room.id)
 	           AND EXISTS(SELECT FROM jsonb_array_elements(suite.cases) item
@@ -69,11 +69,12 @@ func (p Pulse) scheduleBusinessEvolution(ctx context.Context, tx *sql.Tx) (pulse
 	    -- Look up just the admitted batch through evolution_feedback_once.
 	    -- A prior vote without a reason still counts towards the threshold.
 	    -- Copy only allowlisted counts into the private campaign checkpoint.
-	    -- A reviewed briefing always requires a full repair, including
-	    -- when the same batch also contains conversation feedback. An
-	    -- older worker must not evaluate a subset of the frozen checks.
+	    -- Freeze the strongest gate for the entire batch. Content repairs
+	    -- include the decision and conversation checks of earlier gates.
 	    SELECT c.*, (c.evolution_policy - '_business_feedback_reasons' - '_briefing_gate') ||
-	      CASE WHEN tally.reasons ?| ARRAY['false_positive','false_negative']
+	      CASE WHEN tally.reasons ? 'incorrect_briefing'
+	           THEN '{"_briefing_gate":"training_content_v4"}'::jsonb
+	           WHEN tally.reasons ?| ARRAY['false_positive','false_negative']
 	           THEN '{"_briefing_gate":"training_repairs_v3"}'::jsonb
 	           WHEN tally.reasons ?| ARRAY['wrong_tool','incorrect_answer','missed_context','incomplete_task']
 	           THEN '{"_briefing_gate":"training_checks_v2"}'::jsonb ELSE '{}'::jsonb END ||
@@ -87,9 +88,11 @@ func (p Pulse) scheduleBusinessEvolution(ctx context.Context, tx *sql.Tx) (pulse
 	          AND e.data->>'reason'=ANY($1::text[])
 	        GROUP BY 1
 	        UNION ALL
-	        SELECT CASE x.actual_decision WHEN 'publish' THEN 'false_positive' ELSE 'false_negative' END,count(*)
+	        SELECT CASE WHEN x.content_verdict='incorrect' THEN 'incorrect_briefing'
+	                    WHEN x.actual_decision='publish' THEN 'false_positive' ELSE 'false_negative' END,count(*)
 	        FROM evolution_briefing_reviews x
-	        WHERE x.run_id=ANY(c.ids) AND x.actual_decision<>x.expected_decision AND x.campaign_id IS NULL
+	        WHERE x.run_id=ANY(c.ids) AND x.campaign_id IS NULL
+	          AND (x.actual_decision<>x.expected_decision OR x.content_verdict='incorrect')
 	        GROUP BY 1
 	      ) buckets
 	    ) tally
@@ -106,7 +109,7 @@ func (p Pulse) scheduleBusinessEvolution(ctx context.Context, tx *sql.Tx) (pulse
 	    UPDATE evolution_briefing_reviews x SET consumed_at=clock_timestamp()
 	      FROM chosen c JOIN admitted a ON a.agent_id=c.id AND a.business_app_id=c.app_id
 	      WHERE x.run_id=ANY(c.ids) AND x.consumed_at IS NULL AND x.campaign_id IS NULL
-	        AND x.actual_decision<>x.expected_decision RETURNING 1
+	        AND (x.actual_decision<>x.expected_decision OR x.content_verdict='incorrect') RETURNING 1
 	  ) SELECT (SELECT count(*) FROM counted)+(SELECT count(*) FROM counted_briefings),
 	       coalesce((SELECT business_feedback_count FROM admitted),0)`,
 		pq.Array(api.FeedbackReasonNames())).Scan(&n, &enrolled)

@@ -44,7 +44,7 @@ func (s *Postgres) RecordFeedbackGap(ctx context.Context, l wire.Lease, missing 
 // Diagnosis depends only on the missing dimensions. Do not recommend new
 // cases for an issue the baseline already reproduced.
 func feedbackGapDiagnosis(version int, missing wire.FeedbackGate) (string, string) {
-	if missing&chatFeedbackChecks == 0 {
+	if missing&(chatFeedbackChecks|wire.RequireIncorrectBriefing) == 0 {
 		direction := "missed and unwanted alerts"
 		switch missing {
 		case wire.RequireMissedAlert:
@@ -65,13 +65,18 @@ func feedbackGapDiagnosis(version int, missing wire.FeedbackGate) (string, strin
 		{wire.RequireIncompleteTask, "incomplete tasks", "Check a task milestone, a required tool call or a structured result."},
 		{wire.RequireMissedAlert, "missed alerts", "Add synthetic events that require a briefing."},
 		{wire.RequireUnwantedAlert, "unwanted alerts", "Add synthetic events that should stay silent."},
+		{wire.RequireIncorrectBriefing, "incorrect briefing content", "Add synthetic events that should be published and check the message against a reference."},
 	} {
 		if missing&issue.check != 0 {
 			directions = append(directions, issue.name)
 			advice = append(advice, issue.suggestion)
 		}
 	}
-	return "business_feedback_not_reproduced", fmt.Sprintf("Baseline v%d did not reproduce %s in the training cases. %s Publish a new suite.", version, strings.Join(directions, ", "), strings.Join(advice, " "))
+	reason := "business_feedback_not_reproduced"
+	if missing&chatFeedbackChecks == 0 {
+		reason = "briefing_feedback_not_reproduced"
+	}
+	return reason, fmt.Sprintf("Baseline v%d did not reproduce %s in the training cases. %s Publish a new suite.", version, strings.Join(directions, ", "), strings.Join(advice, " "))
 }
 
 func (s *Postgres) RecordSuiteDiagnosis(ctx context.Context, l wire.Lease, missed int) error {

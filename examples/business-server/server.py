@@ -81,6 +81,27 @@ def initialize(conn):
 DECISIONS = {"COMPLETED": "publish", "COMPLETED_SUPPRESSED": "suppress"}
 
 
+def published_message(db, sdk, room, session, run_id):
+    """Resolve a completed batch to its exact, already projected inbox message."""
+    run = sdk.get_run(run_id)
+    step = run["checkpoint_step"]
+    require(run["id"] == run_id and run["session_id"] == session
+            and run.get("origin") == "PROACTIVE_EVENT_BATCH" and run.get("run_kind") == "TURN"
+            and run["status"] == "COMPLETED" and type(step) is int and step > 0)
+    # api.RunEventID(run_id, step, 0) is the immutable publication receipt
+    # checked by the Gateway. Never correlate by content or message order.
+    parts = ["run-event", run_id, str(step), "0"]
+    digest = bytearray(hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).digest()[:16])
+    digest[6] = (digest[6] & 15) | 128
+    digest[8] = (digest[8] & 63) | 128
+    event = str(uuid.UUID(bytes=bytes(digest)))
+    row = db.execute("""SELECT id,body FROM messages WHERE room=? AND event=?
+                        AND role='assistant' AND proactive=1 AND reply_to IS NULL""", (room, event)).fetchone()
+    if not row:
+        raise Problem(404, "briefing_not_found")
+    return {"message_id": row[0], "text": row[1]}
+
+
 def record_status(db, room, reference, trigger, event, receipt):
     """Commit one authenticated receipt. Only complete batches get a display position."""
     with db:
@@ -162,7 +183,7 @@ class Inbox:
             receipt = sdk.get_event_status(trigger["id"], external_event_id=external_event_id, include_review=True)
             record_status(db, room, reference, trigger["id"], external_event_id, receipt)
 
-    def reviews(self, db, sdk, room, after, review_id, body):
+    def reviews(self, db, sdk, room, session, after, review_id, body):
         retry_cursor = None
 
         def lookup(trigger, event):
@@ -218,7 +239,17 @@ class Inbox:
                 # Only the Gateway knows whether this is an identical retry.
                 if state not in ("OPEN", "REVIEWED"):
                     raise Problem(409, "review_unavailable")
-                sdk.review_briefing(run, expected_decision=body["expected_decision"])
+                if body is None or "content_verdict" in body:
+                    if decision != "publish":
+                        raise Problem(409, "briefing_not_published")
+                    message = published_message(db, sdk, room, session, run)
+                    if body is None:
+                        return message
+                    if message["message_id"] != body["message_id"]:
+                        raise Problem(404, "briefing_not_found")
+                    sdk.review_briefing(run, expected_decision="publish", content_verdict=body["content_verdict"])
+                else:
+                    sdk.review_briefing(run, expected_decision=body["expected_decision"])
                 return
             items.append(dict(id=local_id, references=[ref for ref, _ in links],
                               actual_decision=decision, review_state=state))
@@ -237,7 +268,7 @@ class Inbox:
                 if not checkpoint:
                     raise Problem(404, "room_not_found")
                 self.authorize(sdk, owner, external, checkpoint[0])
-                return self.reviews(db, sdk, room, after, review_id, body)
+                return self.reviews(db, sdk, room, checkpoint[0], after, review_id, body)
             if feedback_id:
                 if not checkpoint:
                     raise Problem(404, "reply_not_found")
@@ -422,6 +453,11 @@ class Handler(BaseHTTPRequestHandler):
                 if (isinstance(data, dict) and set(data) == {"expected_decision"}
                         and data["expected_decision"] in ("publish", "suppress")):
                     return data
+                if (isinstance(data, dict) and set(data) == {"expected_decision", "message_id", "content_verdict"}
+                        and data["expected_decision"] == "publish"
+                        and data["content_verdict"] in ("correct", "incorrect")
+                        and isinstance(data["message_id"], str) and re.fullmatch("[a-f0-9]{32}", data["message_id"])):
+                    return data
                 raise Problem(400, "invalid_review")
             if feedback:
                 if (isinstance(data, dict) and set(data) <= {"rating", "reason"} and data.get("rating") == "negative"
@@ -445,15 +481,15 @@ class Handler(BaseHTTPRequestHandler):
             reviews = re.fullmatch(rf"/rooms/({SLUG})/briefing-reviews(?:/([a-f0-9]{{32}}))?", url.path)
             match = messages or reviews
             post = self.command == "POST"
-            if (not match or url.scheme or url.netloc or url.fragment or (match[2] and not post)
+            if (not match or url.scheme or url.netloc or url.fragment or (messages and messages[2] and not post)
                     or (reviews and post and not reviews[2])):
                 raise Problem(404, "not_found")
-            if url.query and (post or not re.fullmatch(r"after=[0-9]{1,18}", url.query)):
+            if url.query and (post or match[2] or not re.fullmatch(r"after=[0-9]{1,18}", url.query)):
                 raise Problem(400, "invalid_query")
             body = self.read_message(feedback=bool(messages and messages[2]), review=bool(reviews)) if post else None
             result = inbox.handle(owner, sdk, match[1], after=int(url.query[6:] or 0), body=body,
                                   feedback_id=messages and messages[2], reviews=bool(reviews), review_id=reviews and reviews[2])
-            if match[2]:
+            if match[2] and post:
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()

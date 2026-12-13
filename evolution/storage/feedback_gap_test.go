@@ -43,6 +43,18 @@ func TestBusinessFeedbackGapDiagnosis(t *testing.T) {
 	}
 }
 
+func TestBriefingContentFeedbackGapDiagnosis(t *testing.T) {
+	for _, extra := range []wire.FeedbackGate{0, wire.RequireUnwantedAlert, wire.RequireIncorrectAnswer} {
+		reason, summary := feedbackGapDiagnosis(7, wire.RequireIncorrectBriefing|extra)
+		if (reason == "briefing_feedback_not_reproduced") != (extra != wire.RequireIncorrectAnswer) ||
+			!strings.Contains(summary, "incorrect briefing content") || !strings.Contains(summary, "should be published") ||
+			strings.Contains(summary, "incorrect final answers") != (extra == wire.RequireIncorrectAnswer) ||
+			strings.Contains(summary, "unwanted alerts") != (extra == wire.RequireUnwantedAlert) || strings.Contains(summary, "missed alerts") {
+			t.Fatal("diagnosis mixed unrelated requirements", reason, summary)
+		}
+	}
+}
+
 func admitFeedbackVotes(t *testing.T, f businessFixture, reasons ...api.FeedbackReason) {
 	t.Helper()
 	repo := store.NewPostgres(f.db)

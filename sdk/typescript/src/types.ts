@@ -251,7 +251,9 @@ export const feedbackReasons = Object.freeze([
   "incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response",
 ] as const);
 export type FeedbackReason = typeof feedbackReasons[number];
-export const businessFeedbackReasons = Object.freeze([...feedbackReasons, "false_positive", "false_negative"] as const);
+export const businessFeedbackReasons = Object.freeze([
+  ...feedbackReasons, "false_positive", "false_negative", "incorrect_briefing",
+] as const);
 export type BusinessFeedbackReason = typeof businessFeedbackReasons[number];
 
 export type TrialFeedbackCounts = Record<FeedbackReason | "unclassified", number>;
@@ -263,6 +265,9 @@ export interface TrialFeedback {
 }
 
 export interface TrialBriefingCounts {
+  /** Counts of reviewed true positives. Omitted counts are zero. */
+  content_correct?: number;
+  content_incorrect?: number;
   pending: number;
   failed: number;
   true_positives: number;

@@ -9,7 +9,7 @@ HitlDecision = Literal["APPROVE", "MODIFY_AND_APPROVE", "REJECT"]
 EvolutionAction = Literal["approve", "reject", "rollback", "start-trial"]
 FeedbackReason = Literal["incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response"]
 FEEDBACK_REASONS: tuple[FeedbackReason, ...] = get_args(FeedbackReason)
-BusinessFeedbackReason = Literal[FeedbackReason, "false_positive", "false_negative"]
+BusinessFeedbackReason = Literal[FeedbackReason, "false_positive", "false_negative", "incorrect_briefing"]
 BUSINESS_FEEDBACK_REASONS: tuple[BusinessFeedbackReason, ...] = get_args(BusinessFeedbackReason)
 
 
@@ -231,7 +231,13 @@ class TrialFeedback(TypedDict):
     candidate: TrialFeedbackCounts
 
 
-class TrialBriefingCounts(TypedDict):
+class _BriefingContentCounts(TypedDict, total=False):
+    # Counts of reviewed true positives. Omitted counts are zero.
+    content_correct: int
+    content_incorrect: int
+
+
+class TrialBriefingCounts(_BriefingContentCounts):
     pending: int
     failed: int
     true_positives: int

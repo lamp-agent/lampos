@@ -16,6 +16,10 @@ func TestBriefingDecisionRequiresEachExpectedPopulation(t *testing.T) {
 	chat := Cohort{Runs: 2}
 	check := func(name string, base, canary Cohort, b *wire.BriefingTrial, requireChat bool, want string) {
 		t.Helper()
+		if b != nil {
+			b.Baseline.ContentCorrect = b.Baseline.TruePositives
+			b.Candidate.ContentCorrect = b.Candidate.TruePositives
+		}
 		state, err := DecisionWithBriefings(p, base, canary, b, requireChat)
 		if err != nil || state != want {
 			t.Errorf("%s: got %q (%v), want %q", name, state, err, want)
@@ -70,10 +74,10 @@ func TestStatisticalBriefingZeroMargin(t *testing.T) {
 	improving := wire.BriefingTrial{
 		RequiresPublish: true, RequiresSuppress: true,
 		Baseline: wire.BriefingCohort{
-			Failed: 2000, TruePositives: 3000, FalseNegatives: 2000,
+			Failed: 2000, TruePositives: 3000, FalseNegatives: 2000, ContentCorrect: 3000,
 			TrueNegatives: 3000, FalsePositives: 2000,
 		},
-		Candidate: wire.BriefingCohort{TruePositives: 5000, TrueNegatives: 5000},
+		Candidate: wire.BriefingCohort{TruePositives: 5000, TrueNegatives: 5000, ContentCorrect: 5000},
 	}
 	for _, tc := range []struct {
 		name string
@@ -84,7 +88,7 @@ func TestStatisticalBriefingZeroMargin(t *testing.T) {
 		{"health unchanged at zero", func(b *wire.BriefingTrial) { b.Baseline.Failed = 0 }, wire.CanaryActive},
 		{"miss rate unchanged at zero", func(b *wire.BriefingTrial) { b.Baseline.FalseNegatives = 0 }, wire.CanaryActive},
 		{"noise unchanged at zero", func(b *wire.BriefingTrial) { b.Baseline.FalsePositives = 0 }, wire.CanaryActive},
-		{"publish arm too small", func(b *wire.BriefingTrial) { b.Candidate.TruePositives = 99 }, wire.CanaryActive},
+		{"publish arm too small", func(b *wire.BriefingTrial) { b.Candidate.TruePositives = 99; b.Candidate.ContentCorrect = 99 }, wire.CanaryActive},
 		{"suppress arm missing", func(b *wire.BriefingTrial) { b.Candidate.TrueNegatives = 0 }, wire.CanaryActive},
 		{"suppress not required", func(b *wire.BriefingTrial) {
 			b.RequiresSuppress = false

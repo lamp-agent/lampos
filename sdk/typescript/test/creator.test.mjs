@@ -111,6 +111,8 @@ test("one review covers both silent events without adding an IM message", {
       { status: batch.status, run_id: batch.run_id, batch_size: 2 });
     await assert.rejects(customer("someone-else").getEventStatus(trigger.id, "first", { includeReview: true }),
       err => [403, 404].includes(err.status));
+    await assert.rejects(app.reviewBriefing(batch.run_id, "publish", "incorrect"), { status: 409 });
+    assert.deepEqual(await lookup("first"), batch);
     await app.reviewBriefing(batch.run_id, "suppress");
     await app.reviewBriefing(batch.run_id, "suppress");
     await assert.rejects(app.reviewBriefing(batch.run_id, "publish"), { status: 409 });

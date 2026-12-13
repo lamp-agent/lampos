@@ -35,6 +35,8 @@ export function verifiedEventMetrics(metrics: EventMetrics | undefined, eventCou
 // Pending and failed live runs never fill either expected-decision group.
 type ReviewArm = Pick<EventMetrics,"pending"|"true_positives"|"false_positives"|"true_negatives"|"false_negatives"> & {
   failed: number;
+  content_correct?: number;
+  content_incorrect?: number;
 };
 export type BriefingTrial = {
   requires_publish: boolean;
@@ -46,10 +48,16 @@ export type BriefingTrial = {
 function reviewArm(arm: ReviewArm) {
   if (!arm) return null;
   const { pending, failed, true_positives:tp, false_positives:fp, true_negatives:tn, false_negatives:fn } = arm;
-  if (![pending,failed,tp,fp,tn,fn].every(n => Number.isSafeInteger(n) && n >= 0) ||
+  // Only a correctly sent briefing can be reviewed for content. Omitted
+  // counters mean no recorded review, including for older decision-only data.
+  const { content_correct:correct = 0, content_incorrect:incorrect = 0 } = arm;
+  if (![pending,failed,tp,fp,tn,fn,correct,incorrect].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isSafeInteger(tp+fn) || !Number.isSafeInteger(tn+fp)) return null;
+  const reviewed = correct + incorrect;
+  if (reviewed > tp) return null;
   return {
     pending, failed,
+    content: { reviewed, incorrect, pending:tp-reviewed, errorRate:reviewed ? incorrect / reviewed : null },
     publish: { reviewed:tp+fn, correct:tp, mistakes:fn },
     suppress: { reviewed:tn+fp, correct:tn, mistakes:fp },
   };
@@ -62,7 +70,7 @@ export function liveReviewProgress(trial: BriefingTrial) {
   if (!baseline || !candidate) return null;
   return {
     baseline, candidate,
-    paused: baseline.pending > 0 || candidate.pending > 0,
+    paused: baseline.pending > 0 || candidate.pending > 0 || baseline.content.pending > 0 || candidate.content.pending > 0,
     failures: baseline.failed > 0 || candidate.failed > 0,
   };
 }

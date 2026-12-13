@@ -2,6 +2,13 @@ import { liveReviewProgress, type BriefingTrial } from "./eventMetrics";
 
 type Props = { trial: BriefingTrial; minimum: number; baseline: number; candidate?: number };
 
+function contentRate(rate: number | null) {
+  if (rate === null) return "No reviews yet";
+  if (rate > 0 && rate < 0.001) return "<0.1%";
+  if (rate < 1 && rate > 0.999) return ">99.9%";
+  return rate.toLocaleString(undefined,{style:"percent",maximumFractionDigits:1});
+}
+
 export function CanaryBriefings({ trial, minimum, baseline, candidate }: Props) {
   const progress = liveReviewProgress(trial);
   if (!progress || !Number.isInteger(minimum) || minimum < 1 || minimum > 1_000_000) {
@@ -40,10 +47,23 @@ export function CanaryBriefings({ trial, minimum, baseline, candidate }: Props) 
         })}
       </div>
     </section>)}
+    <section className="review-group" aria-label="Briefing content">
+      <strong>Briefing content · <span lang="zh-CN">简报正文</span></strong>
+      <p>Only correctly sent briefings qualify. The content error rate uses reviewed texts and is compared separately from decision errors.</p>
+      <p lang="zh-CN">仅复核应发且已发的简报。正文错误率为已复核正文中有误的比例，与误报、漏报分开比较。</p>
+      <div className="trial-arms">
+        {arms.map(({label,version,arm:{content}}) => <div key={label}>
+          <strong>{label}{version && " · v" + version}</strong>
+          <span>Error rate · {contentRate(content.errorRate)}</span>
+          <small>{content.incorrect} incorrect · {content.reviewed} reviewed · {content.pending} pending</small>
+          <small lang="zh-CN">正文错 {content.incorrect} · 已复核 {content.reviewed} · 待补评 {content.pending}</small>
+        </div>)}
+      </div>
+    </section>
     <div className="review-totals">
-      {arms.map(({label,arm}) => <small key={label}>{label} · {arm.pending} pending · {arm.failed} failed</small>)}
+      {arms.map(({label,arm}) => <small key={label}>{label} · {arm.pending} pending decisions · {arm.failed} failed</small>)}
     </div>
-    {progress.paused && <p>Pending reviews block promotion. <span lang="zh-CN">仍有简报待复核。</span></p>}
+    {progress.paused && <p>Pending decisions or missing content reviews block promotion. <span lang="zh-CN">有决策待复核或正文待补评时，暂停晋升。</span></p>}
     {progress.failures && <p>Failed runs affect health checks and can trigger rollback. <span lang="zh-CN">运行失败可能触发回滚。</span></p>}
   </section>;
 }

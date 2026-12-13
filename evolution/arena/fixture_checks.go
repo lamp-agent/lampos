@@ -19,12 +19,13 @@ import (
 type checkResults map[string]string
 
 type trialChecks struct {
-	Answers   checkResults         `json:"final_answers,omitempty"`
-	Events    checkResults         `json:"event_decision,omitempty"`
-	Fixtures  checkResults         `json:"fixture_calls,omitempty"`
-	ToolOrder checkResults         `json:"fixture_order,omitempty"`
-	Schemas   checkResults         `json:"json_schema_checks,omitempty"`
-	Turns     map[int]checkResults `json:"turn_checks,omitempty"`
+	Answers         checkResults         `json:"final_answers,omitempty"`
+	Events          checkResults         `json:"event_decision,omitempty"`
+	BriefingContent checkResults         `json:"briefing_content,omitempty"`
+	Fixtures        checkResults         `json:"fixture_calls,omitempty"`
+	ToolOrder       checkResults         `json:"fixture_order,omitempty"`
+	Schemas         checkResults         `json:"json_schema_checks,omitempty"`
+	Turns           map[int]checkResults `json:"turn_checks,omitempty"`
 }
 
 func requiresFullToolCatalog(rows []evo.AgentSuiteCase) bool {

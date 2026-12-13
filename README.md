@@ -34,7 +34,7 @@
 
 **Would your agent confirm an order before checking stock?** [Test tool dependencies offline](docs/RSI_ITERATION.md#offline-business-tool-trials) with simulated results. Set `stage` to `1` for two independent checks and `2` for confirmation. A correct final reply still fails if the model requests confirmation before it receives both results.
 
-[SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0040.md)
+[SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0041.md)
 
 ---
 
@@ -77,7 +77,7 @@ The workbench loads a Three.js scene when you sign in, start a conversation or j
 
 ## Start a persistent workbench
 
-**Existing database?** Follow [the upgrade guide for 0040](docs/UPGRADE_0040.md) before restarting. This upgrade requires a maintenance window.
+**Existing database?** Follow [the upgrade guide for 0041](docs/UPGRADE_0041.md) before restarting. This upgrade requires a maintenance window.
 
 With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Windows or run `pwsh -File ./LampOS.ps1 -Interactive` to launch a persistent demo. See [Personal setup](docs/PERSONAL.md) for first sign-in and local Ollama.
 

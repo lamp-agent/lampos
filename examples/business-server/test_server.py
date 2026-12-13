@@ -108,8 +108,12 @@ class Gateway(BaseHTTPRequestHandler):
             if self.command == "POST" and url.path == f"/v1/agent-api/runs/{run_id}/briefing-review":
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state.review_posts.append((user, run_id, data))
-                if state.reviews.setdefault(run_id, data) != data:
+                previous = state.reviews.get(run_id, {})
+                if any(key in previous and previous[key] != value for key, value in data.items()):
                     return self.reply({}, 409)
+                if run_id in state.closed and data.keys() - previous.keys():
+                    return self.reply({}, 409)
+                state.reviews[run_id] = {**previous, **data}
                 if state.interrupt_review:
                     state.interrupt_review = False
                     return
@@ -159,6 +163,7 @@ class TestInbox(unittest.TestCase):
         gw.runs, gw.ratings, gw.votes, gw.interrupt_vote = {}, {}, [], False
         gw.uuid_rooms, gw.triggers, gw.statuses = False, {}, {}
         gw.reviews, gw.review_posts, gw.interrupt_review = {}, [], False
+        gw.closed = set()
         gw.key, gw.interrupt = secrets.token_hex(32), False
         server = running(gw)
         self.gateway = server.__enter__()
@@ -176,6 +181,123 @@ class TestInbox(unittest.TestCase):
                                      signed_events=False, revision=1, status="ACTIVE", created_at="now",
                                      updated_at="now", instruction="Private subscription text")
         return tid
+
+    def published(self, inbox, url):
+        trigger = self.subscription(url)
+        sid = self.gw.triggers[trigger]["session_id"]
+        # Frozen compatibility example from api/operation_id_test.go.
+        run = "93682098-a13b-4af2-9349-ee45bd6046bc"
+        event = "2b904c5b-3bfa-80a1-9028-21cebeda9993"
+        self.gw.runs[run] = dict(id=run, session_id=sid, origin="PROACTIVE_EVENT_BATCH", run_kind="TURN",
+                                 status="COMPLETED", checkpoint_step=23, dot_id="dot", lease_epoch=1,
+                                 created_at="now", updated_at="now")
+        self.gw.statuses[trigger, "external"] = dict(status="COMPLETED", run_id=run, batch_size=1, review_state="OPEN")
+        inbox.register_event("alice", "case-1", trigger, "external", reference="change-1")
+        self.brief(sid, event_id=event)
+        self.brief(sid, event_id=str(uuid.uuid4()))  # Same text, later unrelated publication.
+        batch, = call(url, self.alice, reviews=True)[1]["batches"]
+        return run, batch["id"]
+
+    def test_content_requires_the_exact_projected_message_and_original_room(self):
+        inbox = self.inbox()
+        with running(inbox) as url:
+            run, batch = self.published(inbox, url)
+            post = {"expected_decision": "publish", "content_verdict": "incorrect", "message_id": uuid.uuid4().hex}
+            self.assertEqual(call(url, self.alice, review_id=batch)[0], 404)
+            self.assertEqual(call(url, self.alice, post, review_id=batch)[0], 404)
+            page = call(url, self.alice, query="?after=2")
+            notice, later = page[1]["messages"]
+            self.assertEqual(notice["text"], later["text"])
+            self.assertEqual(call(url, self.alice, review_id=batch),
+                             (200, dict(message_id=notice["id"], text=notice["text"])))
+            post["message_id"] = notice["id"]
+            self.assertEqual(call(url, self.alice, dict(post, message_id=later["id"]), review_id=batch)[0], 404)
+            for user, slug in ((self.bob, "case-1"), (self.alice, "other")):
+                self.assertEqual(call(url, user, self.body, slug=slug)[0], 202)
+                self.assertEqual(call(url, user, slug=slug, review_id=batch)[0], 404)
+                self.assertEqual(call(url, user, post, slug=slug, review_id=batch)[0], 404)
+            for invalid in (
+                dict(post, content_verdict=None), dict(post, content_verdict=""), dict(post, content_verdict=True),
+                dict(post, content_verdict="bad"), dict(post, expected_decision="suppress"),
+                dict(post, message_id=run), dict(post, run_id=run), dict(post, text="free text"),
+                {"expected_decision": "publish", "content_verdict": "correct"},
+                {"expected_decision": "publish", "message_id": notice["id"]},
+            ):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(call(url, self.alice, invalid, review_id=batch)[0], 400)
+            original = self.gw.runs[run]
+            for change in (dict(session_id="foreign"), dict(id=str(uuid.uuid4())), dict(origin="USER_TURN"),
+                           dict(run_kind="MEMORY_WEAVE"), dict(status="RUNNING"), dict(checkpoint_step=False),
+                           dict(checkpoint_step=0), dict(checkpoint_step=22)):
+                self.gw.runs[run] = dict(original, **change)
+                with self.subTest(change=change):
+                    self.assertIn(call(url, self.alice, post, review_id=batch)[0], (404, 502, 503))
+            self.gw.runs[run] = original
+            self.assertFalse(self.gw.review_posts)
+            self.assertEqual(call(url, self.alice, post, review_id=batch), (204, None))
+            self.assertEqual(self.gw.review_posts, [
+                ("alice", run, {"expected_decision": "publish", "content_verdict": "incorrect"})])
+            self.assertEqual(call(url, self.alice, query="?after=2"), page)
+            self.gw.sessions[original["session_id"]]["viewer"]["user_id"] = "revoked"
+            self.assertEqual(call(url, self.alice, review_id=batch)[0], 403)
+            self.assertEqual(call(url, self.alice, post, review_id=batch)[0], 403)
+            self.assertEqual(len(self.gw.review_posts), 1)
+
+    def test_content_can_complete_a_decision_once_after_restart_and_lost_ack(self):
+        inbox = self.inbox()
+        decision = {"expected_decision": "publish"}
+        with running(inbox) as url:
+            run, batch = self.published(inbox, url)
+            message = call(url, self.alice, query="?after=2")[1]["messages"][0]
+            self.assertEqual(call(url, self.alice, decision, review_id=batch), (204, None))
+            self.assertEqual(self.gw.reviews[run], decision)
+        body = dict(decision, message_id=message["id"], content_verdict="correct")
+        with running(self.inbox()) as url:
+            batch_row, = call(url, self.alice, reviews=True)[1]["batches"]
+            self.assertEqual(batch_row, dict(id=batch, references=["change-1"], actual_decision="publish",
+                                             review_state="REVIEWED"))
+            self.gw.closed.add(run)
+            self.assertEqual(call(url, self.alice, body, review_id=batch)[0], 409)
+            self.gw.closed.clear()
+            self.gw.interrupt_review = True
+            self.assertEqual(call(url, self.alice, body, review_id=batch)[0], 503)
+        with running(self.inbox()) as url:
+            self.gw.closed.add(run)
+            self.assertEqual(call(url, self.alice, body, review_id=batch), (204, None))
+            self.assertEqual(call(url, self.alice, decision, review_id=batch), (204, None))
+            changed = dict(body, content_verdict="incorrect")
+            self.assertEqual(call(url, self.alice, changed, review_id=batch)[0], 409)
+            self.assertEqual(call(url, self.alice, {"expected_decision": "suppress"}, review_id=batch)[0], 409)
+            self.assertEqual(self.gw.reviews, {run: dict(decision, content_verdict="correct")})
+            self.assertFalse(self.gw.votes)
+            self.assertEqual(call(url, self.alice, reviews=True)[1]["batches"], [batch_row])
+        self.assertNotIn(b"content_verdict", self.db.read_bytes())
+
+    def test_content_cli_uses_local_ids_and_skips_silent_batches(self):
+        inbox = self.inbox()
+        with running(inbox) as url:
+            run, batch = self.published(inbox, url)
+            message = call(url, self.alice, query="?after=2")[1]["messages"][0]
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("LAMP_", "DESK_"))}
+            env.update(DESK_ALICE_TOKEN=self.alice, DESK_PORT=str(urlsplit(url).port))
+            cli = [sys.executable, "-B", str(Path(__file__).with_name("client.py"))]
+            preview = subprocess.check_output(cli + ["--show-briefing", batch], env=env, timeout=10)
+            self.assertEqual(json.loads(preview), {"message_id": message["id"], "text": message["text"]})
+            self.assertFalse(self.gw.review_posts)
+            trigger, = self.gw.triggers
+            self.gw.statuses[trigger, "unpublished"] = dict(status="COMPLETED_SUPPRESSED", run_id=str(uuid.uuid4()),
+                                                           batch_size=1, review_state="OPEN")
+            inbox.register_event("alice", "case-1", trigger, "unpublished", reference="change-2")
+            silent = call(url, self.alice, reviews=True)[1]["batches"][-1]["id"]
+            self.assertEqual(call(url, self.alice, review_id=silent)[0], 409)
+            body = dict(expected_decision="publish", message_id=message["id"], content_verdict="incorrect")
+            self.assertEqual(call(url, self.alice, body, review_id=silent)[0], 409)
+            self.assertFalse(self.gw.review_posts)
+            result = subprocess.check_output(cli + ["--review", batch, "--expect", "publish",
+                                                   "--message-id", message["id"], "--content-verdict", "incorrect"],
+                                             env=env, timeout=10)
+            self.assertIn(b"accepted", result)
+            self.assertEqual(self.gw.reviews, {run: dict(expected_decision="publish", content_verdict="incorrect")})
 
     def test_temporary_lookup_failure_hides_only_that_batch_and_never_authorizes_a_vote(self):
         inbox = self.inbox()

@@ -11,13 +11,14 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/api/pulse"
+	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/scheduler"
 )
 
-// Start from a real managed event, a durable suppression and its review.
+// Start from a real managed event, a durable decision and its review.
 // The creator supplies only synthetic examples in the locked suite.
-func admitBusinessBriefingRepair(t *testing.T, f businessFixture, mixed bool) wire.Campaign {
+func admitBusinessBriefingRepair(t *testing.T, f businessFixture, mixed, content bool) wire.Campaign {
 	t.Helper()
 	ctx, a := t.Context(), f.a
 	input := suiteInput()
@@ -53,14 +54,37 @@ func admitBusinessBriefingRepair(t *testing.T, f businessFixture, mixed bool) wi
 		t.Fatal("claim briefing", err)
 	}
 	checkpoint := fmt.Sprintf(`{"agent_version":1,"checkpoint_version":%d}`, api.BriefingCheckpointVersion)
-	if _, err := repo.CommitRunStep(ctx, *r, store.RunStep{Status: store.RunCompletedSuppressed, Checkpoint: json.RawMessage(checkpoint)}); err != nil {
+	status := store.RunCompletedSuppressed
+	review := api.BriefingReview{Expected: "publish"}
+	reason := "false_negative"
+	want := wire.RequireBriefingRepair | wire.RequireMissedAlert
+	if content {
+		status = store.RunCompleted
+		review.ContentVerdict = "incorrect"
+		reason = "incorrect_briefing"
+		want = wire.RequireBriefingRepair | wire.RequireIncorrectBriefing
+	}
+	step := store.RunStep{Status: status, Checkpoint: json.RawMessage(checkpoint)}
+	if content {
+		session, err := repo.Get(ctx, f.owner, room.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := api.RunEventID(r.ID, r.CheckpointStep+1, 0)
+		step.ExpectedHead = session.LastSeq
+		step.Events = []harness.SessionEvent{{ID: id, Role: api.Assistant, Modality: api.Text, Text: "Incorrect invoice ID",
+			Participant:       &api.Participant{ActorID: a.agent, ActorType: "AGENT", DisplayName: "Invoice"},
+			ExternalMessageID: "lamp:event:" + id, BotHopCount: 1,
+			Tool: json.RawMessage(`{"lamp_eval_proactive":true,"lamp_untrusted_source":"derived_answer"}`)}}
+		step.Stream = []store.RunEvent{{Type: "turn.completed", Data: json.RawMessage(fmt.Sprintf(`{"event_id":%q}`, id))}}
+	}
+	if _, err := repo.CommitRunStep(ctx, *r, step); err != nil {
 		t.Fatal(err)
 	}
 	as := api.WithInitiatingParticipant(ctx, f.actor)
-	if err := repo.ReviewBriefing(as, f.owner, r.ID, api.BriefingReview{Expected: "publish"}); err != nil {
+	if err := repo.ReviewBriefing(as, f.owner, r.ID, review); err != nil {
 		t.Fatal(err)
 	}
-	want := wire.RequireBriefingRepair | wire.RequireMissedAlert
 	votes := 1
 	if mixed {
 		chat := f.submit(f.owner, "chat", "question", 1)
@@ -73,7 +97,7 @@ func admitBusinessBriefingRepair(t *testing.T, f businessFixture, mixed bool) wi
 	f.tick()
 	rows, err := f.storage.List(ctx, a.scope, a.agent)
 	if err != nil || len(rows) != 1 || rows[0].Status != wire.Queued || rows[0].FeedbackGate != want ||
-		rows[0].BusinessFeedbackCount != votes || rows[0].BusinessFeedbackReasons["false_negative"] != 1 {
+		rows[0].BusinessFeedbackCount != votes || rows[0].BusinessFeedbackReasons[reason] != 1 {
 		t.Fatal("missing reviewed briefing requirements", err)
 	}
 	return rows[0]
@@ -82,7 +106,7 @@ func admitBusinessBriefingRepair(t *testing.T, f businessFixture, mixed bool) wi
 func TestBusinessBriefingRepairRecoveryPostgres(t *testing.T) {
 	f := newBusinessFixture(t)
 	ctx, s, a := t.Context(), f.storage, f.a
-	c := admitBusinessBriefingRepair(t, f, false)
+	c := admitBusinessBriefingRepair(t, f, false, false)
 	// Evaluate a rejection, lose the first worker, restore its baseline
 	// and measure a candidate that publishes the correct text on all trials.
 	pending := completeAgentSuiteForApproval(t, f.db, s, a, c)
@@ -104,6 +128,32 @@ func TestBusinessBriefingRepairRecoveryPostgres(t *testing.T) {
 	}
 }
 
+func TestBusinessBriefingContentRecoveryPostgres(t *testing.T) {
+	f := newBusinessFixture(t)
+	ctx, s, a := t.Context(), f.storage, f.a
+	c := admitBusinessBriefingRepair(t, f, false, true)
+	// Both arms publish. The first candidate keeps publishing the wrong
+	// text. The replacement must recover that evidence before fixing it.
+	pending := completeAgentSuiteForApproval(t, f.db, s, a, c)
+	if pending.FeedbackGate != c.FeedbackGate || pending.Winner == 0 {
+		t.Fatal("lost content proof during worker replacement")
+	}
+	for _, version := range []string{"training_decisions_v1", "training_checks_v2", "training_repairs_v3", ""} {
+		if version == "" {
+			f.exec("UPDATE evolution_campaigns SET policy=policy-'_briefing_gate' WHERE id=$1", c.ID)
+		} else {
+			f.exec(`UPDATE evolution_campaigns SET policy=jsonb_set(policy,'{_briefing_gate}',to_jsonb($2::text)) WHERE id=$1`, c.ID, version)
+		}
+		if _, err := s.Decide(ctx, a.scope, a.agent, c.ID, "approve"); !errors.Is(err, api.ErrConflict) {
+			t.Fatal("downgraded content proof authorized rollout", version, err)
+		}
+	}
+	f.exec(`UPDATE evolution_campaigns SET policy=jsonb_set(policy,'{_briefing_gate}','"training_content_v4"') WHERE id=$1`, c.ID)
+	if live, err := s.Decide(ctx, a.scope, a.agent, c.ID, "approve"); err != nil || live.Status != wire.CanaryActive {
+		t.Fatal("corrected briefing rejected", err)
+	}
+}
+
 func TestBusinessBriefingRepairGapVersionsPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		version string
@@ -116,7 +166,7 @@ func TestBusinessBriefingRepairGapVersionsPostgres(t *testing.T) {
 		t.Run(tc.version, func(t *testing.T) {
 			f := newBusinessFixture(t)
 			ctx, s, a := t.Context(), f.storage, f.a
-			c := admitBusinessBriefingRepair(t, f, true)
+			c := admitBusinessBriefingRepair(t, f, true, false)
 			// Restore the same mixed votes under the historically frozen version.
 			f.exec(`UPDATE evolution_campaigns SET policy=jsonb_set(policy,'{_briefing_gate}',to_jsonb($2::text)) WHERE id=$1`, c.ID, tc.version)
 			l, err := s.Claim(ctx, "first", time.Minute)

@@ -5,29 +5,48 @@ import (
 	"encoding/json"
 )
 
-// BriefingReview is the business user's expectation for one whole batch.
-// Runtime derives the observed decision, model revision and feedback category.
+// BriefingReview is the subscribed human's expectation for one whole batch.
+// A content verdict applies only to a wanted, published briefing. Runtime
+// verifies the actual decision and derives the feedback category.
 type BriefingReview struct {
-	Expected string `json:"expected_decision"`
+	Expected       string `json:"expected_decision"`
+	ContentVerdict string `json:"content_verdict,omitempty"`
 }
 
-func (r BriefingReview) Valid() bool { return r.Expected == "publish" || r.Expected == "suppress" }
+func (r BriefingReview) Valid() bool {
+	if r.ContentVerdict == "" {
+		return r.Expected == "publish" || r.Expected == "suppress"
+	}
+	return r.Expected == "publish" && (r.ContentVerdict == "correct" || r.ContentVerdict == "incorrect")
+}
 
-// Accept exactly one field. In particular, an ambiguous repeated decision
-// must never become an immutable vote.
+// Only omission means "no content assessment". Reject nulls, empty values,
+// duplicate keys and case aliases before recording either immutable choice.
 func (r *BriefingReview) UnmarshalJSON(raw []byte) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return ErrInvalid
 	}
-	if k, err := d.Token(); err != nil || k != "expected_decision" {
-		return ErrInvalid
-	}
 	var v BriefingReview
-	if err := d.Decode(&v.Expected); err != nil || !v.Valid() {
-		return ErrInvalid
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return ErrInvalid
+		}
+		var choice string
+		if err := d.Decode(&choice); err != nil || choice == "" {
+			return ErrInvalid
+		}
+		switch {
+		case key == "expected_decision" && v.Expected == "":
+			v.Expected = choice
+		case key == "content_verdict" && v.ContentVerdict == "":
+			v.ContentVerdict = choice
+		default:
+			return ErrInvalid
+		}
 	}
-	if t, err := d.Token(); err != nil || t != json.Delim('}') || !json.Valid(raw) {
+	if t, err := d.Token(); err != nil || t != json.Delim('}') || !json.Valid(raw) || !v.Valid() {
 		return ErrInvalid
 	}
 	*r = v

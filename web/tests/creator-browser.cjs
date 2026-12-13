@@ -39,7 +39,8 @@ async function fixture(page) {
     baseline:{...noRatings,slow_response:3},candidate:{...noRatings,wrong_tool:2},
   },briefings:{
     requires_publish:true,requires_suppress:true,
-    baseline:{pending:0,failed:2,true_positives:18,false_positives:2,true_negatives:14,false_negatives:3},
+    baseline:{pending:0,failed:2,true_positives:18,false_positives:2,true_negatives:14,false_negatives:3,
+      content_correct:16,content_incorrect:2},
     candidate:{pending:3,failed:0,true_positives:12,false_positives:1,true_negatives:10,false_negatives:2},
   }};
   const app = {app_id:"dev-"+randomUUID(), agent_id:agent, status:"ACTIVE", revision:1,created_at:stamp,updated_at:stamp};
@@ -176,7 +177,7 @@ async function fixture(page) {
       agent_suite:{version:1,sha256:sets[0].sha256,case_count:3,created_at:"2026-10-12T09:00:00Z",diagnostic_only:false},
       baseline_version:1,winning_version:2,business_feedback_count:21,
       business_feedback_reasons:{slow_response:1,wrong_tool:4,incorrect_answer:6,incomplete_task:2,missed_context:3,
-        false_positive:2,false_negative:1},
+        false_positive:2,false_negative:1,incorrect_briefing:1},
     },{
       campaign_id:campaigns[2],agent_id:agent,rollout_status:"REJECTED",policy,created_at:stamp,
       baseline_version:1,business_feedback_count:0,reason:"creator_suite_requires_two_distinct_conversations",
@@ -228,6 +229,7 @@ async function liveCanary(page,trial,checkWidth) {
   const reviews=canary.getByRole("region",{name:"Live briefing reviews"});
   const publish=reviews.getByRole("region",{name:"Expected briefing"});
   const suppress=reviews.getByRole("region",{name:"Expected silence"});
+  const content=reviews.getByRole("region",{name:"Briefing content"});
   const refresh=page.getByRole("region",{name:"Evolution Lab",exact:true}).getByRole("button",{name:"Refresh",exact:true});
   await reviews.getByText(/Promotion paused/).waitFor();
   assert.match(await canary.textContent(),/12 Q&A runs/);
@@ -243,7 +245,9 @@ async function liveCanary(page,trial,checkWidth) {
   assert.match(await suppress.textContent(),/11 \/ 20 reviewed/);
   assert.match(await suppress.textContent(),/False alarms 1/);
   assert.match(await publish.textContent(),/Missed 3/);
-  assert.match(await reviews.textContent(),/Candidate · 3 pending · 0 failed/);
+  assert.match(await reviews.textContent(),/Candidate · 3 pending decisions · 0 failed/);
+  assert.match(await content.textContent(),/Error rate · 11.1%.*2 incorrect · 18 reviewed · 0 pending/);
+  assert.match(await content.textContent(),/No reviews yet.*正文错 0 · 已复核 0 · 待补评 12/);
   assert.match(await reviews.textContent(),/Failed runs affect health checks/);
   assert.equal(await reviews.getByRole("progressbar").count(),4);
   await checkWidth(320);
@@ -256,15 +260,20 @@ async function liveCanary(page,trial,checkWidth) {
     await canary.screenshot({path:process.env.LAMP_REVIEW_SCREENSHOT,animations:"disabled"});
   }
   trial.briefings.requires_suppress=false;
-  trial.briefings.candidate.pending=0;
+  Object.assign(trial.briefings.candidate,{pending:0,content_correct:9,content_incorrect:1});
   await refresh.click();
   await suppress.getByText(/Regression check only/).waitFor();
   assert.equal(await suppress.getByRole("progressbar").count(),0);
   assert.equal(await publish.getByRole("progressbar").count(),2);
-  assert.equal(await reviews.getByText(/Promotion paused/).count(),0);
+  assert.equal(await reviews.getByText(/Promotion paused/).count(),1,"pending content alone blocks promotion");
+  assert.match(await content.textContent(),/Error rate · 10%.*正文错 1 · 已复核 10 · 待补评 2/);
   assert.match(await suppress.textContent(),/11 reviewed/);
   await checkWidth(320);
-  trial.briefings.baseline.pending=-1;
+  trial.briefings.candidate.content_correct=11;
+  await refresh.click();
+  await content.getByText("Error rate · 8.3%",{exact:true}).waitFor();
+  assert.equal(await reviews.getByText(/Promotion paused/).count(),0);
+  trial.briefings.baseline.content_correct=17;
   await refresh.click();
   await canary.getByText(/Live briefing reviews unavailable/).waitFor();
   delete trial.briefings;
@@ -781,6 +790,7 @@ async function main() {
       await page.getByText(/响应慢和未分类反馈计入触发次数/).waitFor();
       await page.getByText(/All three attempts must pass the full case/).waitFor();
       await page.getByText(/分别验证误报和漏报.*三次评测均整题通过/).waitFor();
+      await page.getByText(/试验外的简报正文差评须在训练题中复现.*同一道题/).waitFor();
       const gap=page.getByRole("note",{name:"Business feedback diagnosis",exact:true});
       assert.match(await gap.textContent(),/Baseline v2 did not reproduce missed context.*No candidate was generated/);
       assert.match(await gap.textContent(),/最终答案.*工具调用.*多轮追问.*里程碑.*输出结构.*合成事件.*发布新版测试集/);
@@ -794,8 +804,8 @@ async function main() {
       assert.match(await source.textContent(),/negative ratings from app users and verified briefing errors/);
       assert.match(await source.textContent(),/your own regression tests/);
       assert.deepEqual(await source.locator("dt").allTextContents(),
-        ["Incorrect answer","Wrong tool","Missed context","Incomplete task","False alarm · 误报","Slow response","Missed briefing · 漏报","Unclassified"]);
-      assert.deepEqual(await source.locator("dd").allTextContents(),["6","4","3","2","2","1","1","2"]);
+        ["Incorrect answer","Wrong tool","Missed context","Incomplete task","False alarm · 误报","Slow response","Missed briefing · 漏报","Incorrect briefing content · 正文错误","Unclassified"]);
+      assert.deepEqual(await source.locator("dd").allTextContents(),["6","4","3","2","2","1","1","1","1"]);
       for (const total of [3,4]) {
         const fallback=sources.filter({hasText:total+" issue reports at the start"});
         assert.match(await fallback.textContent(),/Reason counts unavailable/);

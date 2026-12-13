@@ -562,7 +562,7 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
         reason = "incomplete_task"
     if events:
         reason = "false_negative"
-        inventory.report_missed_alert(app["app_id"], audience)
+        inventory.review_inbox(app["app_id"], audience)
     else:
         creator_feedback.vote(baseline, audience, reason)
     def scheduled():
@@ -593,11 +593,15 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
             break
     check(all(len(arm) >= 2 for arm in cohorts.values()), "insufficient customer trial traffic")
     if events:
+        if getattr(model, "wrong_live_copy", False):
+            inventory.reject_wrong_copy(campaign, i + 1, cohorts[1], cohorts[promoted])
+            check(turn("after-content-rollback")[0] == 1, "a new room received the wrong copy candidate")
+            return
         inventory.promote(campaign, i + 1, cohorts[1], cohorts[promoted])
     campaign("PROMOTED")
     if events:
         print("Inventory traffic · false alarm rolled back · stale review closed · silent inbox review opened RSI · "
-              "8 reviewed decisions across 4 customers · last pending review blocked promotion", flush=True)
+              "8 reviewed decisions across 4 customers · missing content held promotion until reviewed", flush=True)
     version, _, promoted_room, promoted_headers = turn("after-promotion")
     check(version == promoted, "a new room missed the promoted release")
     promoted_job = check_job(env, ref, cases, promoted)
@@ -670,11 +674,13 @@ if __name__ == "__main__":
         scenario(env, model, turns=True)
     stock = {**version, "system_prompt": creator_event_cases.BASE}
     # Separate apps and databases preserve the 24-hour admission cooldown.
-    for unrelated in (False, True):
+    for unrelated, wrong_copy in ((False, False), (False, True), (True, False)):
         with listen(creator_event_cases.EventModel, architect=[], prompts=[], trials=[],
-                    dispatches=[], unrelated_failure=unrelated) as model:
+                    dispatches=[], unrelated_failure=unrelated, wrong_live_copy=wrong_copy) as model:
             with evolution_stack(model, agent_id=creator_event_cases.AGENT, agent_version=stock) as env:
                 scenario(env, model, events=True)
+    import creator_content
+    creator_content.run(run_job)
     support = {**version, "system_prompt": creator_schema.BASE}
     with listen(creator_schema.SupportModel, architect=[], prompts=[], trials=[]) as model:
         with evolution_stack(model, agent_id=creator_schema.AGENT, agent_version=support) as env:

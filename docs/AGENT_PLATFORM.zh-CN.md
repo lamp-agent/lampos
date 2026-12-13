@@ -170,10 +170,16 @@ Content-Type: application/json
 
 | 人工期望 | 实际发布 | 实际静默 |
 | --- | --- | --- |
-| `publish` 应提醒 | 正确提醒（TP） | 漏报（FN，`false_negative`） |
+| `publish` 应提醒 | 应发且已发（TP） | 漏报（FN，`false_negative`） |
 | `suppress` 应静默 | 误报（FP，`false_positive`） | 正确静默（TN） |
 
-上例两条事件只产生一次漏报。两个原因代码由平台推导，不能作为普通 `/feedback` 请求的 `reason`。简报复核仅判断该不该提醒，提醒文案是否准确还需用[离线事件题](CREATOR_EVAL.md#读懂提醒召回率误报率和漏报率)检验。
+上例两条事件只产生一次漏报。如果本应提醒且确实发出了通知，请让原参与者核对**这一批次实际展示的消息**。例如，库存为零且提醒里的商品编号写错时，仍选择应发布，并单独提交正文错误。
+
+```json
+{"expected_decision":"publish","content_verdict":"incorrect"}
+```
+
+`content_verdict` 只接受 `correct` 或 `incorrect`。只交决策时，正文保持未评价。原参与者可在复核窗口内用相同决策补交一次正文评价。相同内容重试或仅重试决策不会清空已有评价，改选返回 409。`REVIEWED` 仅说明决策已收到。请由业务服务器保存是否已完成正文复核，核验本地消息 ID 后再调用 Agent API，详见[业务端示例](../examples/business-server/README.md)。平台推导简报的三个原因代码，普通 `/feedback` 不接受这些代码。
 
 ## 让反馈推动改进
 
@@ -193,11 +199,12 @@ Content-Type: application/json
 
 ### 哪些反馈可以自动建案
 
-[调度器](../scheduler/business_evolution.go)仅从已授权的灰度应用中选择当前发布版本的合格信号。旧房间若仍使用旧版本，反馈不会转给新版本。**灰度期间登记的简报批次只参与本次试验**，即使分配到基线组也不再用于建案。试验外正确的简报决策不产生负反馈。建案时只检查最新套件的题型覆盖，能否复现要等基线跑完才知道。
+[调度器](../scheduler/business_evolution.go)仅从已授权的灰度应用中选择当前发布版本的合格信号。旧房间若仍使用旧版本，反馈不会转给新版本。**灰度期间登记的简报批次只参与本次试验**，即使分配到基线组也不再用于建案。试验外的发送决策正确时，明确的正文差评仍可计为一个独立负反馈。建案时只检查最新套件的题型覆盖，能否复现要等基线跑完才知道。
 
 | 合格信号 | 最新可灰度套件至少包含 |
 | --- | --- |
 | 对话差评，含未分类票 | 一道对话题 |
+| 已发且应发的正文错误 `incorrect_briefing` | 一道应发布的事件题 |
 | 试验外误报 `false_positive` | 一道应静默的事件题（`expect_suppressed: true`） |
 | 试验外漏报 `false_negative` | 一道应发布的事件题（`expect_suppressed` 为 false 或省略） |
 
@@ -219,9 +226,9 @@ Content-Type: application/json
 
 对每类对话问题和每个简报误判方向，候选至少要在一道对应的复现题上三次整题通过。修复漏报时，发布的正文也要通过评分。所有训练题与留出题的简报决策仍须逐次正确。若包含 `incorrect_answer`，逐题核对所有训练对话的末答错误次数，均不得增加。若包含 `missed_context`，对多轮训练对话执行同样检查。具体出题方法见[创建者评测手册](CREATOR_EVAL.md#为自动演化设计复现题)。
 
-新自动建案只要含简报误判就使用 `training_repairs_v3`，保留同批对话检查。只有对话问题需要复现时沿用 `training_checks_v2`。慢响应和未分类票计入建案总数，不增加复现要求。手动建案与升级前已建的活动沿用原规则。
+含 `incorrect_briefing` 的新活动使用 `training_content_v4`。基线必须在训练题中出现应发、已发且正文未通过评分的试次。候选必须在对应复现题上三次整题通过。改为静默、修复别的题或只改善预算都不能替代。每道训练题和留出题的正文错误次数都不能上升。含简报决策错误但没有正文差评时沿用 `training_repairs_v3`，保留同批对话检查。只有对话问题需要复现时沿用 `training_checks_v2`。慢响应和未分类票计入建案总数，不增加复现要求。手动建案与升级前已建的活动沿用原规则。
 
-基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。[滚动升级](RSI_ITERATION.md#upgrade-the-feedback-gate)时先升级所有活动读取、评测与发布校验进程，最后升级调度器。
+基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。升级请按 [0041 停写指南](UPGRADE_0041.md)执行，恢复调度前先确保所有消费者均支持新规则。
 
 [多代演化](RSI_ITERATION.md)使用失败训练样本、可选纠正与往代修复和回退统计。标准答案与保留样本用于独立验收。相同候选不应反复占用评分预算。达到门槛后按授权进入审批或自动灰度。
 
@@ -239,7 +246,10 @@ Content-Type: application/json
 | --- | --- | --- |
 | `requires_publish` 为真 | TP + FN | 漏报率 FN / (TP + FN) |
 | `requires_suppress` 为真 | TN + FP | 误报率 FP / (TN + FP) |
+| 正文复核 | `content_correct` + `content_incorrect` | `content_incorrect` / 已评正文数，分母为零时保持未知 |
 | 事件执行结果 | TP + FN + TN + FP + failed | 执行失败率 failed / 该组样本数，失败和隔离计入 failed，取消不计 |
+
+正文计数为零时可省略。两组的 `TP − content_correct − content_incorrect` 都要为零才能晋升。正文待评与决策待定分开统计。任一组有正文错误，就按两组已复核正文的错误率独立检查，样本不足时等待，已证实的退化仍可回滚。如果套件要求发布，启用统计检验且容差为正时，即使两组都没有发现正文错误，也要用两组各自的已评正文检验样本是否充分。漏报不能充当正文样本。关闭统计检验或容差为零时，两组均无正文错误仍须积累至少 `min_canary_runs` 条已评候选正文。旧版决策不会被自动当作正文正确。
 
 未完成、尚未人工复核或结果不确定的批次计入 `pending`。任一组仍有待定批次就不能晋升。假设两类提醒决策都必需且最低样本数为 20，即使候选已复核 39 个应提醒批次和 1 个应静默批次，仍缺 19 个应静默批次。
 
@@ -283,7 +293,7 @@ python3 -B examples/lumi/register.py --with-briefings
 `make platform-e2e` 中可逐项核对的业务场景如下。
 
 - [简报状态](../deploy/tests/creator_events.py)把四条事件合成两个批次，一次静默、一次提醒，另有一条在分派前取消。同批回执指向同一个运行，全部重试不增加调用。只有工具题的套件仍能投递简报，不能登记人工复核。
-- [库存复核](../deploy/tests/creator_briefings.py)检查原参与者、并发重试、改选冲突和隐私隔离。候选误报触发回滚，原试验的待复核批次关闭。用户通过业务端的本地批次 ID 确认基线漏报，IM 历史保持不变，自动建案只计一票。下一轮四名客户复核八个批次，最后一条静默决策待复核期间不能晋升。
+- [库存复核](../deploy/tests/creator_briefings.py)检查原参与者、并发重试、改选冲突和隐私隔离。候选误报触发回滚，原试验的待复核批次关闭。用户通过业务端的本地批次 ID 确认基线漏报，IM 历史保持不变，自动建案只计一票。下一轮四名客户复核八个批次，最后一条静默决策待复核期间不能晋升。补齐决策后，还要补齐缺少的正文评价。另一组在两个商品编号错误时自动回滚。[正文修复实验](../deploy/tests/creator_content.py)从试验外的一条正文差评启动，拒绝笼统提醒与错误静默，只让修复商品编号的候选进入审批。
 - [Lumi 注册](../deploy/tests/creator_platform.py)使用 `--tenant-visible --with-briefings --evaluate` 重试同一操作，检查八题完成、四道日历题两次正确提醒和两次正确静默，以及首页选择和独立 IM。
 - [反馈对照](../deploy/tests/creator_feedback.py)检查有无分类、重试冲突、跨用户隔离与架构师收到的统计。[工具对照](../deploy/tests/creator_tools.py)核对离线零业务请求与线上签名调用。[四轮对照](../deploy/tests/creator_turns.py)固定末轮回复，检验 12 个中间检查点中的 6 个错误能否全部修复且没有回退。
 

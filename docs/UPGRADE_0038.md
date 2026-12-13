@@ -1,6 +1,6 @@
 # LampOS PostgreSQL upgrade to 0038
 
-> Historical procedure for release 0038. Follow the [0040 upgrade guide](UPGRADE_0040.md)
+> Historical procedure for release 0038. Follow the [0041 upgrade guide](UPGRADE_0041.md)
 > for the current release. Keep writers stopped between versions.
 
 **Schedule a maintenance window.** This release uses PostgreSQL 17 with

@@ -2,7 +2,7 @@
 
 Use this recipe when you run the consumer application and want to manage its Agent in Agent Hub. It creates one `COMPANION` through the [creator SDK](../../sdk/README.md) and publishes four synthetic cases. There is no database seeding, special platform Agent ID, application key or automatic rollout. The initial blueprint has no tools or computer access.
 
-Use Python 3.10+ from the repository root. Start a PostgreSQL 0040 deployment with evaluation control enabled. Set `LAMP_GATEWAY` to the public Gateway origin and provide `LAMP_CREATOR_TOKEN` through your secret manager. This is the publisher's personal access token. Do not pass an app key or an initial login ticket.
+Use Python 3.10+ from the repository root. Start a PostgreSQL 0041 deployment with evaluation control enabled. Set `LAMP_GATEWAY` to the public Gateway origin and provide `LAMP_CREATOR_TOKEN` through your secret manager. This is the publisher's personal access token. Do not pass an app key or an initial login ticket.
 
 Choose one visibility **before** the first publication.
 

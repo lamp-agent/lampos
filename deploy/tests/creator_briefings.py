@@ -19,9 +19,10 @@ sys.path.insert(0, str(ROOT / "examples" / "business-server"))
 from server import Handler as InboxHandler, Inbox
 
 
-def counts(*, pending=0, tp=0, tn=0, fp=0, fn=0):
+def counts(*, pending=0, tp=0, tn=0, fp=0, fn=0, good=0, bad=0):
     return {"pending": pending, "failed": 0, "true_positives": tp, "true_negatives": tn,
-            "false_positives": fp, "false_negatives": fn}
+            "false_positives": fp, "false_negatives": fn,
+            **({"content_correct": good} if good else {}), **({"content_incorrect": bad} if bad else {})}
 
 
 def check_unreproduced(env, model, headers, evolution):
@@ -94,7 +95,7 @@ class Inventory:
 
         until(projected, "business briefing review counts", seconds=30)
 
-    def observe(self, participant, available, observed):
+    def observe(self, participant, available, observed, *, incorrect=False):
         _, room, headers, _ = participant
         sid = room.rsplit("/", 1)[1]
         app = LamposBusinessClient(self.env.gateway, app_key=headers["X-Lamp-App-Key"],
@@ -119,22 +120,28 @@ class Inventory:
         self.model.dispatches.clear()
         history = app.get_session_events(sid)
         if observed == "publish":
+            expected_copy = "Restock unrelated-SKU." if incorrect else "Restock " + item + "."
             check(history[:-1] == original and history[-1].get("proactive") is True and
-                  history[-1].get("text") == "Restock " + item + "." and "run_id" not in history[-1],
+                  history[-1].get("text") == expected_copy and "run_id" not in history[-1],
                   "wrong inventory brief or disclosed internal receipt")
         else:
             check(history == original, "silent event changed the customer room")
         return Batch(app, tid, revision, eid, rid, terminal, history, item)
 
     @patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
-    def review(self, participant, available, expected, observed, *, pending=None, submit=None):
+    def review(self, participant, available, expected, observed, *, pending=None, submit=None, content=None):
         question, room, headers, _ = participant
         sid = room.rsplit("/", 1)[1]
-        batch = self.observe(participant, available, observed)
+        batch = self.observe(participant, available, observed, incorrect=content == "incorrect")
         rid = batch.run
         run = self.env.gateway + "/v1/agent-api/runs/" + rid
         url = run + "/briefing-review"
         body = {"expected_decision": expected}
+        kwargs = {}
+        if content is not None:
+            check(expected == observed == "publish", "content without a correct decision")
+            body["content_verdict"] = content
+            kwargs["content_verdict"] = content
         other = {**headers, "X-Lamp-Actor-ID": "other-reader", "X-Lamp-Actor-Type": "HUMAN"}
         check(status(url, headers=other, data=body) in (403, 404), "a different actor reviewed the brief")
         bot = {**headers, "X-Lamp-Actor-ID": headers["X-Lamp-User-ID"], "X-Lamp-Actor-Type": "AGENT"}
@@ -154,10 +161,16 @@ class Inventory:
         # Two independent deliveries of the same review must not double
         # the vote, even when it starts a campaign or triggers rollback.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            sdk_write = pool.submit(batch.app.review_briefing, rid, expected_decision=expected)
+            sdk_write = pool.submit(batch.app.review_briefing, rid, expected_decision=expected, **kwargs)
             check(status(url, headers=headers, data=body) == 204, "concurrent review receipt rejected")
             sdk_write.result(timeout=15)
         check(status(url, headers=headers, data=body) == 204, "subscriber could not retry a decision")
+        if content:
+            change = "incorrect" if content == "correct" else "correct"
+            check(status(url, headers=headers, data={**body, "content_verdict": change}) == 409,
+                  "conflicting content changed an existing vote")
+            check(status(url, headers=headers, data={"expected_decision": expected}) == 204,
+                  "decision retry cleared a content verdict")
         opposite = "suppress" if expected == "publish" else "publish"
         check(status(url, headers=headers, data={"expected_decision": opposite}) == 409,
               "subscriber changed a committed decision")
@@ -167,6 +180,7 @@ class Inventory:
         check(batch.app.get_session_events(sid) == batch.history, "review changed customer history")
         batch.cancel()
         batch.check_state("REVIEWED")
+        return batch
 
     @patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
     def reject(self, campaign, chats, baseline, candidate):
@@ -187,9 +201,12 @@ class Inventory:
         outstanding.check_state("CLOSED")
 
     @patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
-    def report_missed_alert(self, app_id, headers):
+    def review_inbox(self, app_id, headers, *, wrong_copy=None, expected_reply="pending"):
         # Only the business backend knows the platform session and run IDs.
-        # Its customer reviews silence by a local batch ID, with no IM reply.
+        # A customer reviews by local batch ID. A verdict on a delivered
+        # notice also requires its exact business message ID.
+        published = wrong_copy is not None
+        observed = "publish" if published else "suppress"
         owner, token = headers["X-Lamp-User-ID"], secrets.token_hex(32)
         key, slug = headers["X-Lamp-App-Key"], "inventory"
         external = f"desk:{owner}:{slug}"
@@ -213,7 +230,7 @@ class Inventory:
                 until(lambda: call(run, headers=headers)["status"] == "COMPLETED", "inbox question")
                 original = call(im, token=token)
                 first, reply = original["messages"]
-                check(first["id"] == reply["reply_to"] == sent["message_id"] and reply["text"] == "pending",
+                check(first["id"] == reply["reply_to"] == sent["message_id"] and reply["text"] == expected_reply,
                       "customer room did not receive the baseline answer")
 
                 def submit(batch):
@@ -221,34 +238,68 @@ class Inventory:
                     page = call(reviews, token=token)
                     item, = page["batches"]
                     review_id = item["id"]
+                    review_url = reviews + "/" + review_id
                     self.private.add(review_id)
                     check(len(review_id) == 32 and review_id not in (batch.run, batch.trigger, batch.external,
                                                                     first["id"], reply["id"])
-                          and item == {"id": review_id, "references": [reference], "actual_decision": "suppress",
+                          and item == {"id": review_id, "references": [reference], "actual_decision": observed,
                                        "review_state": "OPEN"} and not page["more"],
-                          "silent batch lacked a local review or disclosed internal metadata")
-                    check(call(im, token=token) == original, "silent batch appeared in business IM")
-                    check(status(reviews + "/" + review_id, token=token,
-                                 data={"expected_decision": "publish"}) == 204, "customer review rejected")
+                          "batch lacked a local review or disclosed internal metadata")
+                    current = call(im, token=token)
+                    vote = {"expected_decision": "publish"}
+                    if published:
+                        notice = current["messages"][-1]
+                        check(current["messages"][:-1] == original["messages"] and notice["kind"] == "briefing"
+                              and notice["text"] == wrong_copy, "wrong notification in customer IM")
+                        self.private.add(notice["id"])
+                        check(call(review_url, token=token) == {"message_id": notice["id"], "text": wrong_copy},
+                              "batch did not resolve to the published business message")
+                        vote.update(content_verdict="incorrect", message_id=notice["id"])
+                        check(status(review_url, token=token, data={**vote, "message_id": reply["id"]}) == 404,
+                              "a different message was accepted as the briefing")
+                        batch.check_state("OPEN")
+                    else:
+                        check(current == original, "silent batch appeared in business IM")
+                    for _ in range(2):
+                        check(status(review_url, token=token, data=vote) == 204, "customer review rejected")
                     item["review_state"] = "REVIEWED"
-                    check(call(reviews, token=token) == page and call(im, token=token) == original,
+                    check(call(reviews, token=token) == page and call(im, token=token) == current,
                           "review changed local IDs or IM history")
 
-                self.review((run, session, headers, slug), 0, "publish", "suppress", submit=submit)
-                check(call(im, token=token) == original, "idempotent reviews added messages")
+                self.review((run, session, headers, slug), 0, "publish", observed, submit=submit,
+                            content="incorrect" if published else None)
+                check(call(im, token=token)["cursor"] == original["cursor"] + int(published),
+                      "idempotent reviews added messages")
 
     def promote(self, campaign, chats, baseline, candidate):
         # Two distinct customers per arm. A healthy conversational cohort and
         # enough positive reviews cannot substitute for a missing quiet review.
         self.progress(campaign, chats, counts(), counts())
         self.review(baseline[0], 0, "publish", "suppress")
-        self.review(candidate[0], 0, "publish", "publish")
-        self.review(baseline[1], 2, "publish", "publish")
-        self.review(candidate[1], 2, "publish", "publish")
-        self.progress(campaign, chats, counts(tp=1, fn=1), counts(tp=2))
+        self.review(candidate[0], 0, "publish", "publish", content="correct")
+        self.review(baseline[1], 2, "publish", "publish", content="correct")
+        missing = self.review(candidate[1], 2, "publish", "publish")
+        self.progress(campaign, chats, counts(tp=1, fn=1, good=1), counts(tp=2, good=1))
         self.review(baseline[0], 5, "suppress", "suppress")
         self.review(candidate[0], 5, "suppress", "suppress")
         self.review(baseline[1], 8, "suppress", "suppress")
         self.review(candidate[1], 8, "suppress", "suppress",
-                    pending=lambda: self.progress(campaign, chats, counts(tp=1, fn=1, tn=2),
-                                                  counts(tp=2, tn=1, pending=1)))
+                    pending=lambda: self.progress(campaign, chats, counts(tp=1, fn=1, tn=2, good=1),
+                                                  counts(tp=2, tn=1, good=1, pending=1)))
+        # All 8 decisions are now complete. No unknown body may pass the gate.
+        self.progress(campaign, chats, counts(tp=1, fn=1, tn=2, good=1), counts(tp=2, good=1, tn=2))
+        for _ in range(2):
+            missing.app.review_briefing(missing.run, expected_decision="publish", content_verdict="correct")
+
+    def reject_wrong_copy(self, campaign, chats, baseline, candidate):
+        self.review(baseline[0], 0, "publish", "suppress")
+        # Until the baseline publication is reviewed, the two arms cannot
+        # be compared. Both bad copies must count as true positives.
+        self.review(candidate[0], 0, "publish", "publish", content="incorrect")
+        self.review(candidate[1], 2, "publish", "publish", content="incorrect")
+        self.progress(campaign, chats, counts(fn=1), counts(tp=2, bad=2))
+        self.review(baseline[1], 2, "publish", "publish", content="correct")
+        result = campaign("ROLLED_BACK")
+        check("incorrect_briefing" in result.get("reason", "") and "trial" not in result and
+              "unrelated-SKU" not in json.dumps(result), "content regression lacked an isolated rollback")
+        print("Inventory · both publications correct decisions · 2 wrong item identifiers · rolled back", flush=True)

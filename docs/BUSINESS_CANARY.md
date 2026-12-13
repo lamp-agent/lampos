@@ -7,7 +7,7 @@ snapshot of the counts. Customer messages, live event payloads, tool output,
 participant IDs and room IDs stay out of the training cases and the
 architect's feedback input.
 
-Use the [PostgreSQL deployment](UPGRADE_0040.md) with a scheduler, a Runtime
+Use the [PostgreSQL deployment](UPGRADE_0041.md) with a scheduler, a Runtime
 and `lamp-evolved`. The app backend uses the Gateway under `/v1/agent-api`.
 The creator can use the same prefix with a personal bearer token or the
 authenticated `/bff/v1` routes in Evolution Lab.
@@ -181,7 +181,21 @@ current baseline or the original active canary. It and identical retries
 return 204 while access remains authorized. A changed decision, unfinished
 run or first review after the trial closes can return 409. The service
 derives any mismatch from the committed outcome.
-Both labels are reserved for aggregate counts. The ordinary `/feedback`
+When publication was warranted and the participant actually received the
+notice, ask them to check the exact message. For a wrong item ID, submit
+`{"expected_decision":"publish","content_verdict":"incorrect"}`. Use
+`correct` for an accurate message. You may complete an earlier decision by
+sending the same decision with the verdict while its review window is
+open. Each verdict is immutable. Replaying the decision alone preserves
+the verdict. `REVIEWED` acknowledges the decision and does not imply that
+the body was checked. Keep that distinction in your IM store.
+
+For a [working example](../examples/business-server/README.md), see how
+the business server checks the local message ID and room before sending
+the verdict. An incorrect body contributes `incorrect_briefing` even
+though the decision remains a true positive.
+
+All three labels are reserved for aggregate counts. The ordinary `/feedback`
 endpoint continues to accept only the five optional reasons above.
 
 [Enrollment](../scheduler/briefing_review.go) occurs at admission under
@@ -227,10 +241,11 @@ restored baseline.
 | --- | --- |
 | Negative conversation rating, with or without a reason | At least one conversation case |
 | Unnecessary briefing (`false_positive`) | At least one event case expecting silence |
+| Wrong text on a warranted publication (`incorrect_briefing`) | At least one event case expecting publication |
 | Missed briefing (`false_negative`) | At least one event case expecting publication |
 
 An event-only suite therefore cannot start a campaign from conversation
-ratings. Correctly reviewed briefings supply no negative signal.
+ratings. A correct decision alone supplies no negative signal.
 
 When `signal_threshold` is met and no campaign is open, the scheduler
 consumes up to 64 eligible votes in the same transaction that creates the
@@ -249,8 +264,8 @@ fragment of a campaign response.
 ```
 
 The third vote has no category. Each classified vote contributes to one
-bucket. With briefing mismatches the map can include `false_positive` or
-`false_negative` alongside conversation reasons. The response omits
+bucket. With briefing mismatches the map can include `false_positive`,
+`false_negative` or `incorrect_briefing` alongside conversation reasons. The response omits
 `business_feedback_reasons` when all votes are unclassified. Manual
 campaigns have a zero count and no reason map. The
 [checkpoint](../evolution/storage/postgres.go) preserves the original
@@ -266,7 +281,13 @@ that failure. Because the batch includes `incorrect_answer`, final-answer
 failures also cannot increase on any training conversation. A tool-only
 fix with an unchanged wrong answer cannot satisfy this batch.
 
-Any reviewed briefing error in a new automatic campaign selects
+A verified `incorrect_briefing` selects `training_content_v4`. The
+baseline must publish a wrong answer to an event that calls for a
+notification. The candidate must pass the same case on all three trials.
+Silence cannot repair a wrong message. No other training or held-out event
+can acquire more content failures. Mixed batches keep all other checks.
+
+Without a content error, a reviewed decision mismatch selects
 [`training_repairs_v3`](RSI_ITERATION.md#reproduce-a-reviewed-error).
 Mixed batches retain all required conversation checks. For each briefing
 direction, the candidate must pass all three trials on a training case
@@ -276,13 +297,12 @@ votes add no reproduction requirement.
 
 If any required conversation category is missing, the
 campaign stops before synthesis with `business_feedback_not_reproduced`.
-If only briefing directions are missing, it stops with
+If only briefing evidence is missing, it stops with
 `briefing_feedback_not_reproduced`. Check `diagnosis_summary` and
 publish new synthetic cases. The original votes stay consumed.
 
-For [rolling upgrades](RSI_ITERATION.md#upgrade-the-feedback-gate), update
-all campaign readers, workers and rollout verifiers before the scheduler
-can admit v3 campaigns. Existing campaigns keep their original rules.
+Use the [0041 maintenance window](UPGRADE_0041.md). Upgrade all campaign
+readers, workers and rollout verifiers before restarting the scheduler. Existing campaigns keep their original rules.
 
 ## Compare negative ratings during a trial
 
@@ -332,7 +352,8 @@ also requires statistical evidence.
 
 The statistical test uses only the rates measured in each population.
 For briefings these are execution failure, missed alerts among expected
-alerts and false alarms among expected silences. An unused metric is
+alerts, false alarms among expected silences and incorrect content among
+reviewed true positives. An unused metric is
 excluded. With a zero margin, even an observed tie at zero on a required
 rate can leave the trial undecided. Set `max_canary_days` to bound the
 observation period.
@@ -345,6 +366,19 @@ observation period.
   sample.
 * Mixed suites must pass both sets of checks. See the
   [briefing denominators and example](RSI_ITERATION.md#inspect-a-business-trial).
+
+Both arms need a verdict on every true positive. Subtract `content_correct`
+and `content_incorrect` from `true_positives` to find outstanding copies.
+Absent counters mean zero. A decision without a verdict stays outside the
+content denominator. It does not increase `pending`. If either arm reports
+a wrong message, compare the two error rates using the configured sample
+minimum and tolerance. For a suite requiring publication, a positive
+statistical margin requires evidence from both arms even if nobody
+reported an error. A missed notification cannot increase the sample
+size for this check. With the statistical gate off or a zero margin,
+two error-free arms require at least `min_canary_runs` assessed candidate
+messages in addition to the ordinary decision checks. Legacy clients
+that never submit verdicts can stall a trial. Set a finite deadline.
 
 Expiration without a decision rolls back the candidate. Only a verified
 winning revision can be promoted.

@@ -79,7 +79,32 @@
     },
     {
       "path": "/runs/{run_id}/briefing-review", "status": 204, "body": {"expected_decision": "suppress"}
+    },
+    {
+      "path": "/runs/{run_id}/briefing-review", "status": 204, "body": {"expected_decision": "publish", "content_verdict": "correct"}
+    },
+    {
+      "path": "/runs/{run_id}/briefing-review", "status": 204, "body": {"expected_decision": "publish", "content_verdict": "incorrect"}
     }
+  ],
+  "invalidBriefingReviews": [
+    {"expected_decision": "publish", "content_verdict": ""},
+    {"expected_decision": "publish", "content_verdict": null},
+    {"expected_decision": "publish", "content_verdict": false},
+    {"expected_decision": "publish", "content_verdict": "CORRECT"},
+    {"expected_decision": "publish", "content_verdict": "incorrect_briefing"},
+    {"expected_decision": "publish", "content_verdict": "incorrect "},
+    {"expected_decision": "suppress", "content_verdict": "correct"},
+    {"expected_decision": "suppress", "content_verdict": "incorrect"}
+  ],
+  "validBriefingContentCounts": [
+    {}, {"content_correct": 0, "content_incorrect": 0}, {"content_correct": 1}, {"content_incorrect": 1},
+    {"true_positives": 3, "content_correct": 1, "content_incorrect": 1}
+  ],
+  "invalidBriefingContentCounts": [
+    {"content_correct": null}, {"content_incorrect": false}, {"content_correct": -1},
+    {"content_incorrect": 0.5}, {"content_correct": "0"}, {"content_incorrect": -1},
+    {"content_correct": 1, "content_incorrect": 1}, {"true_positives": 0, "content_incorrect": 1}
   ],
   "eventQueued": {
     "job_id": "50000000-0000-4000-8000-000000000005", "agent_id": "writer", "agent_version": 2,

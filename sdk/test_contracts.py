@@ -189,6 +189,15 @@ def verify_trial_feedback(agent, fixtures):
     feedback = {"baseline": empty, "candidate": {**empty, "unclassified": 1, "wrong_tool": 1}}
     active = {**trial, "feedback": feedback}
     validator.validate(campaign)
+    reasons = dict.fromkeys([*schemas["FeedbackReason"]["enum"], "false_positive", "false_negative", "incorrect_briefing"], 1)
+    validator.validate({**campaign, "business_feedback_count": len(reasons), "business_feedback_reasons": reasons})
+    arm = jsonschema.Draft202012Validator(schemas["CanaryBriefingArm"])
+    counts = trial["briefings"]["baseline"]
+    for fields in fixtures["validBriefingContentCounts"]:
+        arm.validate({**counts, **fields})
+    for key in ("content_correct", "content_incorrect"):
+        if any(arm.is_valid({**counts, key: invalid}) for invalid in (None, -1, True, 0.5, "1")):
+            raise AssertionError(f"Invalid {key} count accepted")
     validator.validate({**campaign, "trial": fixtures["trial"]})
     validator.validate({**campaign, "trial": active})
     invalid_feedback = [
@@ -233,14 +242,15 @@ def verify_event_assessments(agent, fixtures):
             raise AssertionError("A list must omit evaluation details")
     review = paths["/runs/{run_id}/briefing-review"]["post"]
     body = validator(review["requestBody"]["content"]["application/json"]["schema"])
-    if "409" not in review["responses"] or any(body.is_valid(value) for value in (
+    if not {"400", "409"}.issubset(review["responses"]) or any(body.is_valid(value) for value in (
         {}, {"expected_decision": None}, {"expected_decision": "false_positive"},
         {"expected_decision": "publish", "reason": "incorrect_answer"},
+        {"content_verdict": "correct"}, *fixtures["invalidBriefingReviews"],
     )):
         raise AssertionError("Invalid briefing review contract")
     feedback = paths["/runs/{run_id}/feedback"]["post"]
     body = validator(feedback["requestBody"]["content"]["application/json"]["schema"])
-    if any(body.is_valid({"rating": "negative", "reason": r}) for r in ("false_positive", "false_negative")):
+    if any(body.is_valid({"rating": "negative", "reason": r}) for r in ("false_positive", "false_negative", "incorrect_briefing")):
         raise AssertionError("Briefing classifications cannot be submitted as ordinary feedback")
 
 

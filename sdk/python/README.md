@@ -92,7 +92,14 @@ def review_batch(shop, batch, expected):
     if batch.get("review_state") != "OPEN":
         raise ValueError("This batch is not open for review")
     shop.review_briefing(batch["run_id"], expected_decision=expected)
+
+def review_content(shop, batch, verdict):
+    if batch["status"] != "COMPLETED" or batch.get("review_state") not in ("OPEN", "REVIEWED"):
+        raise ValueError("A published briefing is required")
+    shop.review_briefing(batch["run_id"], expected_decision="publish", content_verdict=verdict)
 ```
+
+Call `review_content` only when the human expected publication. Pass `"correct"` or `"incorrect"` with the initial decision or in a later authorized review. `REVIEWED` records the decision and stays unchanged after content assessment. Retrying the decision alone preserves an existing verdict.
 
 Ask whether the whole batch should have prompted a brief. Pass `"publish"` or `"suppress"` only after review. Several events can share a run. To inspect recent activity, call `shop.list_session_runs(session_id, limit=50)`. The optional `status` filter supports `WAITING_USER_INPUT` and `WAITING_APPROVAL`. Omit it for all states. Use the receipt lookup to identify an exact batch.
 

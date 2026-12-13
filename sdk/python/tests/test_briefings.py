@@ -103,12 +103,18 @@ class BriefingTests(unittest.TestCase):
                          {"recall": None, "miss_rate": None, "false_positive_rate": 0})
 
     def test_review_is_a_separate_actor_bound_decision(self):
-        self.assertEqual(set(BUSINESS_FEEDBACK_REASONS) - set(FEEDBACK_REASONS), {"false_positive", "false_negative"})
+        derived = {"false_positive", "false_negative", "incorrect_briefing"}
+        self.assertEqual(set(BUSINESS_FEEDBACK_REASONS) - set(FEEDBACK_REASONS), derived)
         conflict = HTTPError("https://example.test", 409, "conflict", {}, io.BytesIO(b'{}'))
         with patch("urllib.request.OpenerDirector.open", side_effect=[response(status=204), response(status=204), conflict]) as send:
-            for reason in ("false_positive", "false_negative"):
+            for reason in derived:
                 with self.assertRaises(ValueError):
                     self.actor.negative_feedback(FIXTURE["run"], reason=reason)
+                with self.assertRaises(ValueError):
+                    self.client.negative_feedback(FIXTURE["run"], reason=reason)
+            for fields in FIXTURE["invalidBriefingReviews"]:
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    self.actor.review_briefing(FIXTURE["run"], **fields)
             for value in ("", None, [], "PUBLISH", "wrong_tool", "false_positive"):
                 with self.assertRaises(ValueError):
                     self.actor.review_briefing(FIXTURE["run"], expected_decision=value)
@@ -130,6 +136,42 @@ class BriefingTests(unittest.TestCase):
                 self.assertEqual(req.full_url, "https://example.test/v1/agent-api" + case["path"].format(run_id=FIXTURE["run"]))
                 self.assertEqual(req.get_header("X-lamp-actor-id"), "owner")
                 self.assertEqual(json.loads(req.data), case["body"])
+
+    def test_content_can_follow_a_decision_without_changing_it(self):
+        run = FIXTURE["run"]
+        for recorded, changed in ((4, 5), (5, 4)):
+            conflict = HTTPError("https://example.test", 409, "conflict", {}, io.BytesIO(b'{}'))
+            replies = [response(status=204) for _ in range(4)] + [conflict]
+            with patch("urllib.request.OpenerDirector.open", side_effect=replies) as send:
+                self.actor.review_briefing(run, expected_decision="publish")
+                for _ in range(2):
+                    self.actor.review_briefing(run, **CASES[recorded]["body"])
+                self.actor.review_briefing(run, expected_decision="publish")
+                with self.assertRaises(LamposError) as error:
+                    self.actor.review_briefing(run, **CASES[changed]["body"])
+                self.assertEqual(error.exception.status, 409)
+                self.assertEqual([json.loads(call.args[0].data) for call in send.call_args_list],
+                                 [CASES[i]["body"] for i in (2, recorded, recorded, 2, changed)])
+        # Only the Gateway can verify whether the run actually published.
+        suppressed = HTTPError("https://example.test", 409, "conflict", {}, io.BytesIO(b'{}'))
+        with patch("urllib.request.OpenerDirector.open", side_effect=suppressed), self.assertRaises(LamposError) as error:
+            self.actor.review_briefing(run, expected_decision="publish", content_verdict="incorrect")
+        self.assertEqual(error.exception.status, 409)
+
+    def test_trial_content_counts_cover_only_true_positives(self):
+        for side in ("baseline", "candidate"):
+            for valid, key in ((True, "validBriefingContentCounts"), (False, "invalidBriefingContentCounts")):
+                for fields in FIXTURE[key]:
+                    row = deepcopy(FIXTURE["campaigns"][0])
+                    row["business_feedback_reasons"]["incorrect_briefing"] = 1
+                    row["trial"]["briefings"][side].update(fields)
+                    with self.subTest(side=side, fields=fields), patch("urllib.request.urlopen", return_value=response([row])):
+                        if valid:
+                            self.assertEqual(self.client.list_evolution_campaigns("writer"), [row])
+                        else:
+                            with self.assertRaises(LamposError) as error:
+                                self.client.list_evolution_campaigns("writer")
+                            self.assertEqual((error.exception.status, error.exception.code), (502, "invalid_response"))
 
     def test_lookup_finds_one_suppressed_run_shared_by_two_events(self):
         trigger = FIXTURE["eventTrigger"]["id"]

@@ -3,6 +3,8 @@ package gateway
 import (
 	"errors"
 	"testing"
+
+	"github.com/lamp-agent/lampos/pkg/lifecycle"
 )
 
 func newBriefingUpgradeProbe(t *testing.T) upgradeProbe {
@@ -46,12 +48,13 @@ func (p upgradeProbe) rejectBriefingWrite(t *testing.T, query, state string) {
 
 func TestUpgrade0039BriefingReviews(t *testing.T) {
 	p := newBriefingUpgradeProbe(t)
-	p.rejectPartial(t, "UPDATE lamp_schema_version SET version=40 WHERE id=1")
+	p.rejectPartial(t, "UPDATE lamp_schema_version SET version=$1 WHERE id=1", lifecycle.PostgreSQLVersion)
 	p.migrate(40, "up", "")
 	p.expect(`SELECT count(*)=0 FROM evolution_briefing_reviews`)
+	p.migrate(41, "up", "")
 	for _, stmt := range []string{
 		"ALTER TABLE evolution_briefing_reviews RENAME COLUMN expected_decision TO missing",
-		"ALTER INDEX evolution_briefing_pending RENAME TO missing",
+		"ALTER INDEX evolution_briefing_pending_errors RENAME TO missing",
 		"ALTER INDEX evolution_briefing_campaign RENAME TO missing",
 		"ALTER TABLE evolution_briefing_reviews DROP CONSTRAINT evolution_briefing_reviews_pkey",
 		"ALTER TABLE evolution_briefing_reviews DROP CONSTRAINT evolution_briefing_reviews_run_id_fkey",
@@ -59,6 +62,7 @@ func TestUpgrade0039BriefingReviews(t *testing.T) {
 	} {
 		p.rejectPartial(t, stmt)
 	}
+	p.migrate(41, "down", "")
 
 	// A late admission pins the event suite even after a text-only publication.
 	const busy = "finish business event campaigns before rollback"
@@ -155,9 +159,11 @@ INSERT INTO trigger_firings(trigger_id,slot_key,run_id)
    AND run_id=(SELECT run_id FROM trigger_firings WHERE slot_key='batch:11:13'))=2
  AND count(*) FILTER (WHERE seq_no=16 AND consumed_at IS NULL AND payload='{"pending":true}')=1
  AND NOT EXISTS (SELECT FROM evolution_briefing_reviews) FROM trigger_event_buffer`)
+	p.migrate(41, "up", "")
 	p.rejectPartial(t, "ALTER TABLE trigger_event_buffer RENAME COLUMN batch_size TO missing")
 	p.rejectPartial(t, "ALTER TABLE trigger_event_buffer ALTER CONSTRAINT trigger_event_buffer_run_id_fkey NOT DEFERRABLE")
 	p.rejectPartial(t, "DROP INDEX trigger_buffer_run")
+	p.migrate(41, "down", "")
 	for _, fields := range []string{
 		"run_id=NULL", "batch_size=NULL", "batch_size=0", "batch_size=33",
 		"payload='{}'", "consumed_at=NULL,payload='{}'",
