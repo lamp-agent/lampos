@@ -32,7 +32,6 @@ import (
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 	resiliencehost "github.com/lamp-agent/lampos/pkg/resilience/host"
 	"github.com/lamp-agent/lampos/providers"
-	"github.com/lib/pq"
 )
 
 type bundleStore interface {
@@ -240,10 +239,9 @@ func (d *deployment) start(parent context.Context, logger *slog.Logger, standalo
 	}
 	worker.Browser = browser
 	ctx, cancel := context.WithCancel(parent)
-	listener := pq.NewListener(pgpool.DirectDSN(dsn, os.Getenv), 100*time.Millisecond, 5*time.Second, nil)
-	if err := listener.Listen("lamp_evolution_watch"); err != nil {
+	listener, err := pgpool.Listen(ctx, pgpool.DirectDSN(dsn, os.Getenv), "lamp_evolution_watch")
+	if err != nil {
 		cancel()
-		listener.Close()
 		return nil, nil, errors.New("could not subscribe to evolution notifications")
 	}
 	keepDB, cleanupEnv = true, false

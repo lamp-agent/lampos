@@ -17,7 +17,6 @@ import (
 	"github.com/lamp-agent/lampos/pkg/outbox"
 	"github.com/lamp-agent/lampos/pkg/pgpool"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
-	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -198,15 +197,17 @@ func (h *Host) Run(ctx context.Context, postgresDSN string) {
 // The durable pulse recovers receipts after disconnects. LISTEN also wakes the
 // projection promptly so canary error detection need not wait for a timer tick.
 func (h *Host) observeEvolution(ctx context.Context, dsn string) {
-	listener := pq.NewListener(pgpool.DirectDSN(dsn, os.Getenv), 100*time.Millisecond, 5*time.Second, nil)
-	cancel := context.AfterFunc(ctx, func() { _ = listener.Close() })
-	defer func() {
-		cancel()
-		_ = listener.Close()
-	}()
-	if err := listener.Listen("lamp_evolution_observe"); err != nil {
-		return
+	direct := pgpool.DirectDSN(dsn, os.Getenv)
+	listener, err := pgpool.Listen(ctx, direct, "lamp_evolution_observe")
+	for err != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		listener, err = pgpool.Listen(ctx, direct, "lamp_evolution_observe")
 	}
+	defer listener.Close()
 	for {
 		for ctx.Err() == nil {
 			result, err := h.pulse.applyOne(ctx, h.pulse.collectEvolution)
