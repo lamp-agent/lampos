@@ -78,7 +78,16 @@ func connectorSchema(required, optional string) json.RawMessage {
 		"subject": text(998), "to": text(2048), "body": text(64 << 10), "title": text(512),
 		"summary": text(1024), "description": text(32 << 10), "attendees": list, "labels": list, "text": text(2000),
 	}
-	properties := map[string]any{}
+	properties := map[string]any{
+		"account_label": map[string]any{
+			"type": "string", "maxLength": 160,
+			"description": "Exact account label chosen by the user. An empty label selects the default account only.",
+		},
+		"connection_id": map[string]any{
+			"type": "string", "pattern": connectorID.String(),
+			"description": "Exact OAuth connection UUID. If a label is also specified, both must match.",
+		},
+	}
 	for _, name := range strings.Fields(required + " " + optional) {
 		properties[name] = fields[name]
 	}
@@ -152,9 +161,9 @@ func (c *connectorTools) lookup(name string) (connectorTool, bool) {
 	return connectorTool{}, false
 }
 
-// The unlabeled connection is the owner's default account. Without a default,
-// never choose between two eligible accounts on the owner's behalf.
-func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op connectorTool) (vault.Request, error) {
+// A selector never falls back to another account. Preserve the default read
+// path, but writes with multiple accounts need an explicit choice at approval.
+func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op connectorTool, args connectorArguments) (vault.Request, error) {
 	bound, actor, err := identity.BoundPersonalRun(ctx, "tool:"+op.definition.Name)
 	if err != nil || bound != owner {
 		return vault.Request{}, api.ErrForbidden
@@ -164,9 +173,15 @@ func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op c
 		return vault.Request{}, err
 	}
 	var selected vault.Request
-	matches := 0
+	matches, active := 0, 0
+	var defaultAccount vault.Request
 	for _, conn := range connections {
 		if conn.Provider != op.provider || conn.Status != "ACTIVE" {
+			continue
+		}
+		active++
+		if args.ConnectionID != "" && args.ConnectionID != conn.ID ||
+			args.AccountLabel != nil && *args.AccountLabel != conn.AccountLabel {
 			continue
 		}
 		i := slices.IndexFunc(op.scopes, func(scope string) bool { return slices.Contains(conn.Scopes, scope) })
@@ -177,11 +192,17 @@ func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op c
 			ConnectionID: conn.ID, Provider: op.provider, Scopes: []string{op.scopes[i]}}
 		matches++
 		if conn.AccountLabel == "" {
-			return selected, nil
+			defaultAccount = selected
 		}
 	}
 	if matches == 0 {
 		return vault.Request{}, api.ErrForbidden
+	}
+	if op.effect == api.ExternalMutation && active > 1 && args.ConnectionID == "" && args.AccountLabel == nil {
+		return vault.Request{}, fmt.Errorf("%w: specify an account_label or connection_id for this action", api.ErrConflict)
+	}
+	if defaultAccount.ConnectionID != "" {
+		return defaultAccount, nil
 	}
 	if matches > 1 {
 		return vault.Request{}, fmt.Errorf("%w: multiple eligible connector accounts", api.ErrConflict)
@@ -190,34 +211,36 @@ func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op c
 }
 
 type connectorArguments struct {
-	Query       string   `json:"query"`
-	MaxResults  int      `json:"max_results"`
-	MessageID   string   `json:"message_id"`
-	To          string   `json:"to"`
-	Subject     string   `json:"subject"`
-	Body        string   `json:"body"`
-	ThreadID    string   `json:"thread_id"`
-	TimeMin     string   `json:"time_min"`
-	TimeMax     string   `json:"time_max"`
-	Summary     string   `json:"summary"`
-	Start       string   `json:"start"`
-	End         string   `json:"end"`
-	Description string   `json:"description"`
-	Attendees   []string `json:"attendees"`
-	Owner       string   `json:"owner"`
-	Repo        string   `json:"repo"`
-	State       string   `json:"state"`
-	PullNumber  int      `json:"pull_number"`
-	IssueNumber int      `json:"issue_number"`
-	Title       string   `json:"title"`
-	Labels      []string `json:"labels"`
-	PageID      string   `json:"page_id"`
-	BlockID     string   `json:"block_id"`
-	Text        string   `json:"text"`
-	TeamKey     string   `json:"team_key"`
-	Limit       int      `json:"limit"`
-	TeamID      string   `json:"team_id"`
-	Priority    *int     `json:"priority"`
+	AccountLabel *string  `json:"account_label"`
+	ConnectionID string   `json:"connection_id"`
+	Query        string   `json:"query"`
+	MaxResults   int      `json:"max_results"`
+	MessageID    string   `json:"message_id"`
+	To           string   `json:"to"`
+	Subject      string   `json:"subject"`
+	Body         string   `json:"body"`
+	ThreadID     string   `json:"thread_id"`
+	TimeMin      string   `json:"time_min"`
+	TimeMax      string   `json:"time_max"`
+	Summary      string   `json:"summary"`
+	Start        string   `json:"start"`
+	End          string   `json:"end"`
+	Description  string   `json:"description"`
+	Attendees    []string `json:"attendees"`
+	Owner        string   `json:"owner"`
+	Repo         string   `json:"repo"`
+	State        string   `json:"state"`
+	PullNumber   int      `json:"pull_number"`
+	IssueNumber  int      `json:"issue_number"`
+	Title        string   `json:"title"`
+	Labels       []string `json:"labels"`
+	PageID       string   `json:"page_id"`
+	BlockID      string   `json:"block_id"`
+	Text         string   `json:"text"`
+	TeamKey      string   `json:"team_key"`
+	Limit        int      `json:"limit"`
+	TeamID       string   `json:"team_id"`
+	Priority     *int     `json:"priority"`
 }
 
 type connectorCall struct {
@@ -370,7 +393,10 @@ func (c *connectorTools) invoke(ctx context.Context, owner api.Scope, tool conne
 	if err != nil {
 		return nil, err
 	}
-	req, err := c.leaseRequest(ctx, owner, tool)
+	if a.AccountLabel != nil && *a.AccountLabel != "" && !validLoginID(*a.AccountLabel, 160) {
+		return nil, api.ErrInvalid
+	}
+	req, err := c.leaseRequest(ctx, owner, tool, a)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", api.ErrToolNotDispatched, err)
 	}

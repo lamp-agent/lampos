@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
@@ -31,6 +30,9 @@ const LiveKitTopic = "lamp.v1"
 type LiveKitPacket struct {
 	Media providers.RealtimeEvent
 	Data  []byte
+	// Set by the local transport only. A browser cannot spoof a downgrade
+	// by submitting a managed control of the same name.
+	VisionUnavailable bool
 }
 
 type LiveKitMediaTransport interface {
@@ -47,20 +49,20 @@ const liveKitSampleRate = 24000
 var liveKitPCM = providers.MediaFormat{MIME: "audio/pcm", SampleRateHz: liveKitSampleRate, Channels: 1}
 
 type liveKitTransport struct {
-	room        *lksdk.Room
-	track       *lksdk.LocalTrack
-	encoder     *liveKitAudioEncoder
-	identity    string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	inputs      chan LiveKitPacket
-	videoQueued atomic.Bool
-	mu          sync.Mutex
-	sid         string
-	closing     bool
-	tracks      map[livekit.TrackSource]int
-	wg          sync.WaitGroup
-	close       sync.Once
+	room     *lksdk.Room
+	track    *lksdk.LocalTrack
+	encoder  *liveKitAudioEncoder
+	identity string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	inputs   *liveKitInbox
+	mu       sync.Mutex
+	sid      string
+	resumed  chan struct{}
+	closing  bool
+	tracks   map[livekit.TrackSource]int
+	wg       sync.WaitGroup
+	close    sync.Once
 }
 
 // DialLiveKit joins the SFU with the server participant's room-scoped JWT.
@@ -71,26 +73,62 @@ func DialLiveKit(ctx context.Context, url, token, identity string) (LiveKitMedia
 	}
 	life, cancel := context.WithCancel(ctx)
 	t := &liveKitTransport{identity: identity, ctx: life, cancel: cancel, encoder: enc,
-		inputs: make(chan LiveKitPacket, 128), tracks: make(map[livekit.TrackSource]int)}
+		inputs: newLiveKitInbox(), tracks: make(map[livekit.TrackSource]int)}
 	cb := lksdk.NewRoomCallback()
 	cb.OnDisconnected = cancel
+	cb.OnReconnecting = t.reconnecting
+	cb.OnReconnected = t.reconnected
 	cb.OnParticipantDisconnected = func(p *lksdk.RemoteParticipant) {
-		if p.Identity() == identity {
+		if p.Identity() != identity {
+			return
+		}
+		// The SDK removes all participants on a signal restart. Its callbacks
+		// can arrive after the room has already been repopulated.
+		t.mu.Lock()
+		restarting := t.resumed != nil
+		t.mu.Unlock()
+		if !restarting && !t.accept(t.room.GetParticipantByIdentity(identity)) {
 			cancel()
 		}
 	}
 	cb.OnTrackPublished = func(pub *lksdk.RemoteTrackPublication, p *lksdk.RemoteParticipant) {
 		if t.accept(p) && supportedSource(pub.Source()) {
+			if pub.Source() != livekit.TrackSource_MICROPHONE && pub.MimeType() != "" &&
+				!strings.EqualFold(pub.MimeType(), webrtc.MimeTypeVP8) {
+				t.push(LiveKitPacket{VisionUnavailable: true})
+				return
+			}
 			if err := pub.SetSubscribed(true); err != nil {
-				cancel()
+				t.subscriptionFailed(pub.Source())
+			}
+		}
+	}
+	cb.OnTrackSubscriptionFailed = func(sid string, p *lksdk.RemoteParticipant) {
+		if !t.accept(p) {
+			return
+		}
+		for _, pub := range p.TrackPublications() {
+			if pub.SID() == sid && supportedSource(pub.Source()) {
+				t.subscriptionFailed(pub.Source())
+				return
 			}
 		}
 	}
 	cb.OnTrackSubscribed = t.subscribe
 	cb.OnDataPacket = func(packet lksdk.DataPacket, from lksdk.DataReceiveParams) {
 		data, ok := packet.(*lksdk.UserDataPacket)
-		if ok && data.Topic == LiveKitTopic && len(data.Payload) <= 2048 && t.accept(from.Sender) {
-			t.push(LiveKitPacket{Data: bytes.Clone(data.Payload)}, false)
+		if !ok || !t.accept(from.Sender) {
+			return
+		}
+		switch data.Topic {
+		case LiveKitTopic:
+			if len(data.Payload) > 0 && len(data.Payload) <= 2048 {
+				t.push(LiveKitPacket{Data: bytes.Clone(data.Payload)})
+			}
+		case LiveKitVisionTopic:
+			if image, ok := t.inputs.image.append(data.Payload, time.Now()); ok {
+				t.push(image)
+			}
 		}
 	}
 	t.room = lksdk.NewRoom(cb)
@@ -124,21 +162,90 @@ func supportedSource(source livekit.TrackSource) bool {
 	return source == livekit.TrackSource_MICROPHONE || source == livekit.TrackSource_CAMERA || source == livekit.TrackSource_SCREEN_SHARE
 }
 
+func (t *liveKitTransport) subscriptionFailed(source livekit.TrackSource) {
+	if source == livekit.TrackSource_MICROPHONE {
+		t.cancel() // An unsupported microphone cannot sustain a call.
+		return
+	}
+	t.push(LiveKitPacket{VisionUnavailable: true})
+}
+
 func (t *liveKitTransport) accept(p *lksdk.RemoteParticipant) bool {
-	if p == nil || p.Identity() != t.identity {
+	if p == nil {
+		return false
+	}
+	return t.acceptParticipant(p.Identity(), p.SID())
+}
+
+func (t *liveKitTransport) acceptParticipant(identity, sid string) bool {
+	if identity != t.identity || sid == "" {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sid == "" {
-		t.sid = p.SID()
+		t.sid = sid
 	}
 	// A replacement session using the same identity cannot inherit the bridge.
-	if t.sid != p.SID() {
+	if t.sid != sid {
 		t.cancel()
 		return false
 	}
-	return !t.closing
+	return !t.closing && t.ctx.Err() == nil
+}
+
+func (t *liveKitTransport) reconnecting() {
+	t.mu.Lock()
+	if t.resumed == nil {
+		t.resumed = make(chan struct{})
+	}
+	t.mu.Unlock()
+	t.inputs.image.reset()
+}
+
+func (t *liveKitTransport) reconnected() {
+	p := t.room.GetParticipantByIdentity(t.identity)
+	t.mu.Lock()
+	pinned := t.sid != ""
+	t.mu.Unlock()
+	if pinned && !t.accept(p) {
+		t.cancel()
+		return
+	}
+	t.mu.Lock()
+	if t.resumed != nil {
+		close(t.resumed)
+		t.resumed = nil
+	}
+	t.mu.Unlock()
+}
+
+// Do not publish into a replacement session on a transient SFU restart.
+// The caller's original deadline and room/org watchers remain authoritative.
+func (t *liveKitTransport) writable(ctx context.Context) error {
+	t.mu.Lock()
+	wait := t.resumed
+	t.mu.Unlock()
+	if wait != nil {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.ctx.Done():
+			return io.EOF
+		case <-timer.C:
+			return context.DeadlineExceeded
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.ctx.Err() != nil || !t.accept(t.room.GetParticipantByIdentity(t.identity)) {
+		return io.EOF
+	}
+	return nil
 }
 
 func (t *liveKitTransport) subscribe(track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, p *lksdk.RemoteParticipant) {
@@ -166,25 +273,15 @@ func (t *liveKitTransport) subscribe(track *webrtc.TrackRemote, pub *lksdk.Remot
 			t.readAudio(track)
 		case source != livekit.TrackSource_MICROPHONE && strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeVP8):
 			t.readVideo(track, p, source)
+		default:
+			t.subscriptionFailed(source)
 		}
 	}()
 }
 
-func (t *liveKitTransport) push(p LiveKitPacket, video bool) {
-	if video && !t.videoQueued.CompareAndSwap(false, true) {
-		return
-	}
-	select {
-	case <-t.ctx.Done():
-	case t.inputs <- p:
-		return
-	default:
-		if !video {
-			t.cancel()
-		}
-	}
-	if video {
-		t.videoQueued.Store(false)
+func (t *liveKitTransport) push(p LiveKitPacket) {
+	if t.ctx.Err() == nil && !t.inputs.enqueue(p, time.Now()) {
+		t.cancel()
 	}
 }
 
@@ -212,7 +309,7 @@ func (t *liveKitTransport) readAudio(track *webrtc.TrackRemote) {
 			for i, v := range buf[:n] {
 				binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
 			}
-			t.push(LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.AudioChunk, Data: pcm, Format: liveKitPCM}}, false)
+			t.push(LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.AudioChunk, Data: pcm, Format: liveKitPCM}})
 		}
 	}
 }
@@ -222,10 +319,10 @@ func (t *liveKitTransport) readVideo(track *webrtc.TrackRemote, p *lksdk.RemoteP
 	if source == livekit.TrackSource_SCREEN_SHARE {
 		kind = providers.ScreenFrame
 	}
-	b := samplebuilder.New(32, &codecs.VP8Packet{}, 90000)
+	b := samplebuilder.New(192, &codecs.VP8Packet{}, 90000, samplebuilder.WithMaxTimeDelay(500*time.Millisecond))
 	var lastPLI, lastSample time.Time
 	for t.ctx.Err() == nil {
-		if time.Since(lastPLI) >= time.Second {
+		if time.Since(lastSample) >= time.Second && time.Since(lastPLI) >= time.Second {
 			p.WritePLI(track.SSRC())
 			lastPLI = time.Now()
 		}
@@ -235,12 +332,12 @@ func (t *liveKitTransport) readVideo(track *webrtc.TrackRemote, p *lksdk.RemoteP
 		}
 		b.Push(packet)
 		for sample := b.Pop(); sample != nil; sample = b.Pop() {
-			if time.Since(lastSample) < 500*time.Millisecond || t.videoQueued.Load() {
+			if time.Since(lastSample) < 500*time.Millisecond {
 				continue
 			}
 			if raw := liveKitJPEG(sample.Data); raw != nil {
 				lastSample = time.Now()
-				t.push(LiveKitPacket{Media: providers.RealtimeEvent{Kind: kind, Data: raw, Format: providers.MediaFormat{MIME: "image/jpeg"}}}, true)
+				t.push(LiveKitPacket{Media: providers.RealtimeEvent{Kind: kind, Data: raw, Format: providers.MediaFormat{MIME: "image/jpeg"}}})
 			}
 		}
 	}
@@ -268,36 +365,20 @@ func liveKitJPEG(raw []byte) []byte {
 }
 
 func (t *liveKitTransport) Receive(ctx context.Context) (LiveKitPacket, error) {
-	select {
-	case <-ctx.Done():
-		return LiveKitPacket{}, ctx.Err()
-	case <-t.ctx.Done():
-		return LiveKitPacket{}, io.EOF
-	case p := <-t.inputs:
-		if p.Media.Kind == providers.VideoFrame || p.Media.Kind == providers.ScreenFrame {
-			t.videoQueued.Store(false)
-		}
-		return p, nil
-	}
+	return t.inputs.receive(ctx, t.ctx)
 }
 
 func (t *liveKitTransport) PublishData(ctx context.Context, raw []byte) error {
-	if err := ctx.Err(); err != nil {
+	if err := t.writable(ctx); err != nil {
 		return err
-	}
-	if t.ctx.Err() != nil {
-		return io.EOF
 	}
 	return t.room.LocalParticipant.PublishDataPacket(&lksdk.UserDataPacket{Payload: raw, Topic: LiveKitTopic},
 		lksdk.WithDataPublishReliable(true), lksdk.WithDataPublishDestination([]string{t.identity}))
 }
 
 func (t *liveKitTransport) PublishAudio(ctx context.Context, pcm []byte, at time.Time) error {
-	if err := ctx.Err(); err != nil {
+	if err := t.writable(ctx); err != nil {
 		return err
-	}
-	if t.ctx.Err() != nil {
-		return io.EOF
 	}
 	var buf [1275]byte
 	n, err := t.encoder.encode(pcm, buf[:])

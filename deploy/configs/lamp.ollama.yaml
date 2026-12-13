@@ -3,7 +3,6 @@ listen: "0.0.0.0:8080"
 interop_public_origin: "http://127.0.0.1:8080"
 sync_call_context: true
 session_cache_ttl: 24h
-dev_mock_hands: true
 context_policy:
   active_tool_threshold: 12
   max_inline_tool_bytes: 8192
@@ -48,6 +47,7 @@ providers:
       api_key_env: ""
       model: qwen3:8b
       timeout: 120s
+      first_token_timeout: 45s
       max_concurrency: 2
     simulated-call:
       protocol: scripted-loopback

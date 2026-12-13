@@ -179,7 +179,7 @@ func (p *liveKitPeer) awaitClient(ctx context.Context) error {
 }
 
 func (p *liveKitPeer) Ready(ctx context.Context) error {
-	return p.wire.PublishData(ctx, []byte(`{"type":"call.ready"}`))
+	return p.wire.PublishData(ctx, []byte(`{"type":"call.ready","vision":["vp8","lamp.jpeg.v1"],"resume":true}`))
 }
 
 func (p *liveKitPeer) Receive(ctx context.Context) (providers.RealtimeEvent, error) {
@@ -187,6 +187,12 @@ func (p *liveKitPeer) Receive(ctx context.Context) (providers.RealtimeEvent, err
 		packet, err := p.wire.Receive(ctx)
 		if err != nil {
 			return providers.RealtimeEvent{}, err
+		}
+		if packet.VisionUnavailable {
+			if err := p.wire.PublishData(ctx, []byte(`{"type":"call.vision.fallback","topic":"lamp.jpeg.v1"}`)); err != nil {
+				return providers.RealtimeEvent{}, err
+			}
+			continue
 		}
 		if packet.Data == nil {
 			e := packet.Media
@@ -201,6 +207,14 @@ func (p *liveKitPeer) Receive(ctx context.Context) (providers.RealtimeEvent, err
 		}
 		switch header.Type {
 		case "client.ready":
+			// The bridge verifies the original SFU participant and SID before
+			// accepting a retry. Never re-admit the call or reset its deadline.
+			if decodeCallJSON(bytes.NewReader(packet.Data), &header) != nil {
+				return providers.RealtimeEvent{}, api.ErrInvalid
+			}
+			if err := p.Ready(ctx); err != nil {
+				return providers.RealtimeEvent{}, err
+			}
 			continue
 		case "client.set_mode", "client.barge_in", "client.playback", string(providers.CommitAudio):
 			e, err := p.controls.receiveManaged(ctx, websocket.MessageText, packet.Data)
@@ -269,6 +283,11 @@ func (p *liveKitPeer) writeAudio(ctx context.Context) error {
 				return ctx.Err()
 			case <-timer.C:
 			}
+		}
+		// An interrupt may have arrived during pacing.
+		if cut := p.cut.Load(); cut != nil && *cut == p.turn {
+			p.pcm = p.pcm[:0]
+			return nil
 		}
 		at := time.Now()
 		if err := p.wire.PublishAudio(ctx, p.pcm[:liveKitPCMFrame], at); err != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/engine"
+	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -36,6 +37,8 @@ type NativeEvalOptions struct {
 	// registers the same mandatory middleware as its service build.
 	Plugins                   *plugin.Registry
 	arena                     bool
+	creatorTrial              bool
+	toolContinuationMode      string
 	RewindFixture             wirehands.EvalRewindFixture
 	cassette                  *replay.Cassette
 	Repository                store.Repository
@@ -49,6 +52,9 @@ type NativeEvalOptions struct {
 	agentSkills  *skills.Registry
 	profiles     ProfileConfig
 	checkAgent   func(context.Context) error
+	trialQuota   quota.Ledger
+	trialLimits  quota.Limits
+	trialCost    *creatorTrialCost
 
 	weaveDB      *sql.DB
 	scratchAgent func(context.Context, api.Scope, registry.Snapshot) (*sql.DB, error)
@@ -91,6 +97,9 @@ type nativeInput struct {
 }
 
 type nativeEpisode struct {
+	fixtures                            *fixtureReplay
+	briefing                            bool
+	trialQueue                          *fixtureQueue
 	opts                                NativeEvalOptions
 	req                                 eval.EpisodeRequest
 	repo, store                         store.Repository
@@ -298,6 +307,7 @@ func (e *nativeEpisode) open(ctx context.Context, fixture providers.ChatProvider
 	}
 	cfg := engine.Config{Plugins: e.opts.Plugins, Store: e.store, Memory: e.store, Primary: p, Worker: engine.DefaultWorkerProfile(), Chat: e.modelResolver(fixture), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	cfg.Artifacts = &evalArtifactMeter{Store: artifacts.NewMemoryWithSessions(e.store), episode: e}
+	cfg.Quota, cfg.QuotaLimits = e.opts.trialQuota, e.opts.trialLimits
 	if n := e.req.Variant.KeepFullToolTurns; n != nil {
 		cfg.KeepFullToolTurns = *n
 	}
@@ -305,6 +315,11 @@ func (e *nativeEpisode) open(ctx context.Context, fixture providers.ChatProvider
 		setup(&cfg)
 	}
 	e.configureSelectedAgent(&cfg, e.repo)
+	if e.fixtures != nil || e.briefing {
+		if err := e.configureFixtureQueue(&cfg); err != nil {
+			return err
+		}
+	}
 	// The scheduler and authenticated business ingress construct their own
 	// run envelopes. Set the same ablations on both isolated trial profiles so
 	// these paths and their children exercise the matrix even with empty input
@@ -381,7 +396,18 @@ func (e *nativeEpisode) turn(ctx context.Context, prompt string) error {
 	if e.h == nil {
 		return errors.New("evaluation harness not opened")
 	}
-	if err := e.h.RunTurn(ctx, e.owner, e.session.ID, engine.TurnInput{Text: prompt, Overrides: e.overrides}, func(ev engine.Event) error {
+	if e.fixtures != nil {
+		if err := e.fixtureTurn(ctx, prompt); err != nil {
+			return err
+		}
+	} else if err := e.directTurn(ctx, prompt); err != nil {
+		return err
+	}
+	return e.collectAnswer(ctx)
+}
+
+func (e *nativeEpisode) directTurn(ctx context.Context, prompt string) error {
+	return e.h.RunTurn(ctx, e.owner, e.session.ID, engine.TurnInput{Text: prompt, Overrides: e.overrides}, func(ev engine.Event) error {
 		if ev.Type == "tool.result" {
 			if e.onToolResult != nil {
 				e.onToolResult(ev)
@@ -395,15 +421,20 @@ func (e *nativeEpisode) turn(ctx context.Context, prompt string) error {
 			}
 		}
 		return ctx.Err()
-	}); err != nil {
-		return err
-	}
+	})
+}
+
+func (e *nativeEpisode) collectAnswer(ctx context.Context) error {
 	w, err := e.store.Recall(ctx, e.owner, e.session.ID)
 	if err != nil {
 		return err
 	}
 	for i := len(w.Events) - 1; i >= 0; i-- {
 		event := w.Events[i]
+		if event.Role == api.User {
+			// Never award the current turn credit for a prior reply.
+			break
+		}
 		if event.Role == api.Assistant && event.Modality == api.Text {
 			e.answer = event.Text
 			e.observe("session.answer", map[string]any{"seq": event.Seq, "role": event.Role, "modality": event.Modality})
@@ -416,6 +447,11 @@ func (e *nativeEpisode) turn(ctx context.Context, prompt string) error {
 func (e *nativeEpisode) result() (eval.EpisodeResult, error) {
 	if e.h != nil {
 		e.h.Close()
+	}
+	if e.fixtures != nil {
+		// The scheduler may still be unwinding a canceled inference. Join
+		// it before counting proposed calls or taking the final trace.
+		e.fixtures.finish()
 	}
 	output := e.output
 	if output == nil {

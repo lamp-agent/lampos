@@ -1,0 +1,500 @@
+{
+  "session": "10000000-0000-4000-8000-000000000001",
+  "run": "20000000-0000-4000-8000-000000000002",
+  "key": "30000000-0000-4000-8000-000000000003",
+  "eventTrigger": {
+    "id": "40000000-0000-4000-8000-000000000004",
+    "session_id": "10000000-0000-4000-8000-000000000001",
+    "agent_id": "order-desk", "kind": "EVENT_STREAM", "operation_id": "track-48",
+    "instruction": "Report delivery delays.", "coalesce_window_ms": 30000, "max_batch_size": 2,
+    "revision": 1, "status": "ACTIVE", "signed_events": false,
+    "created_at": "2026-01-01T12:01:00Z", "updated_at": "2026-01-01T12:01:00Z"
+  },
+  "eventReceipt": {"external_event_id": "shipment-48-3", "duplicate": false},
+  "eventDuplicate": {"external_event_id": "shipment-48-3", "duplicate": true},
+  "eventBuffered": {"status": "BUFFERED"},
+  "eventCanceled": {"status": "CANCELED"},
+  "eventBatch": {"status": "COMPLETED_SUPPRESSED", "run_id": "20000000-0000-4000-8000-000000000002", "batch_size": 2},
+  "eventRunStatuses": [
+    "QUEUED", "RUNNING", "WAITING_REMOTE_JOB", "WAITING_TIMER", "WAITING_SUBAGENTS", "WAITING_USER_INPUT",
+    "WAITING_APPROVAL", "COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"
+  ],
+  "eventReviewStates": ["OPEN", "REVIEWED", "CLOSED", "INELIGIBLE"],
+  "eventReviewOpen": {"status": "COMPLETED_SUPPRESSED", "run_id": "20000000-0000-4000-8000-000000000002", "batch_size": 2, "review_state": "OPEN"},
+  "eventReviewed": {"status": "COMPLETED_SUPPRESSED", "run_id": "20000000-0000-4000-8000-000000000002", "batch_size": 2, "review_state": "REVIEWED"},
+  "eventReviewLookups": [
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-3", "include_review": true}, "status": 200, "response": "eventBuffered"},
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-3", "include_review": true}, "status": 200, "response": "eventReviewOpen"},
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-4", "include_review": true}, "status": 200, "response": "eventReviewed"}
+  ],
+  "eventRuns": [{
+    "session_id": "10000000-0000-4000-8000-000000000001", "id": "20000000-0000-4000-8000-000000000002",
+    "dot_id": "30000000-0000-4000-8000-000000000003", "origin": "PROACTIVE_EVENT_BATCH", "run_kind": "TURN",
+    "status": "COMPLETED_SUPPRESSED", "checkpoint_step": 1, "lease_epoch": 1,
+    "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:06Z"
+  }],
+  "batchLookups": [
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-3"}, "status": 200, "response": "eventBuffered"},
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-3"}, "status": 200, "response": "eventBatch"},
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-4"}, "status": 200, "response": "eventBatch"},
+    {"path": "/triggers/{trigger_id}/event-status", "body": {"external_event_id": "shipment-48-5"}, "status": 200, "response": "eventCanceled"},
+    {"path": "/sessions/{session_id}/runs", "method": "GET", "query": "?limit=50", "status": 200, "response": "eventRuns"}
+  ],
+  "businessEvents": [
+    {
+      "path": "/triggers", "status": 201, "response": "eventTrigger",
+      "body": {
+        "session_id": "10000000-0000-4000-8000-000000000001",
+        "agent_id": "order-desk", "kind": "EVENT_STREAM", "operation_id": "track-48",
+        "instruction": "Report delivery delays.", "coalesce_window_ms": 30000, "max_batch_size": 2
+      }
+    },
+    {"path": "/triggers/{trigger_id}", "method": "GET", "status": 200, "response": "eventTrigger"},
+    {
+      "path": "/triggers", "method": "GET", "status": 200, "response": "eventPage",
+      "query": "?agent_id=order-desk&session_id=10000000-0000-4000-8000-000000000001&kind=EVENT_STREAM&limit=10&after=30000000-0000-4000-8000-000000000003"
+    },
+    {
+      "path": "/triggers/{trigger_id}/events", "status": 202, "response": "eventReceipt",
+      "body": {"external_event_id": "shipment-48-3", "trigger_revision": 1, "payload": {"order": "48", "notes": ["延迟", null, false]}}
+    },
+    {
+      "path": "/triggers/{trigger_id}/events", "status": 202, "response": "eventDuplicate",
+      "body": {"external_event_id": "shipment-48-3", "trigger_revision": 1, "payload": {"order": "48", "notes": ["延迟", null, false]}}
+    },
+    {"path": "/triggers/{trigger_id}", "method": "GET", "status": 200, "response": "eventTrigger"},
+    {"path": "/triggers/{trigger_id}", "method": "DELETE", "status": 204, "if_match": "\"1\""}
+  ],
+  "eventAssessments": [
+    {
+      "path": "/agents/{agent_id}/eval-jobs", "status": 202, "response": "eventQueued",
+      "body": {"operation_id": "50000000-0000-4000-8000-000000000055", "agent_version": 2,
+               "suite_version": 3, "suite_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"}
+    },
+    {
+      "path": "/agents/{agent_id}/eval-jobs/{job_id}", "method": "GET", "status": 200, "response": "eventGraded"
+    },
+    {
+      "path": "/runs/{run_id}/briefing-review", "status": 204, "body": {"expected_decision": "publish"}
+    },
+    {
+      "path": "/runs/{run_id}/briefing-review", "status": 204, "body": {"expected_decision": "suppress"}
+    }
+  ],
+  "eventQueued": {
+    "job_id": "50000000-0000-4000-8000-000000000005", "agent_id": "writer", "agent_version": 2,
+    "suite_version": 3, "suite_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+    "status": "QUEUED", "total": 6, "completed": 0, "passed": 0, "failed": 0, "errors": 0,
+    "event_metrics": {
+      "total": 5, "pending": 5, "errors": 0, "unknown": 0,
+      "true_positives": 0, "false_positives": 0, "true_negatives": 0, "false_negatives": 0,
+      "recall": null, "false_positive_rate": null, "miss_rate": null
+    },
+    "created_at": "2026-01-02T03:04:06Z", "updated_at": "2026-01-02T03:04:06Z"
+  },
+  "eventGraded": {
+    "job_id": "50000000-0000-4000-8000-000000000005", "agent_id": "writer", "agent_version": 2,
+    "suite_version": 3, "suite_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+    "status": "COMPLETED", "total": 6, "completed": 6, "passed": 2, "failed": 4, "errors": 0,
+    "event_metrics": {
+      "total": 5, "pending": 0, "errors": 0, "unknown": 0,
+      "true_positives": 1, "false_positives": 1, "true_negatives": 1, "false_negatives": 2,
+      "recall": 0.3333333333333333, "false_positive_rate": 0.5, "miss_rate": 0.6666666666666666
+    },
+    "cases": [
+      {"id": "wording", "status": "FAILED", "steps": 1, "elapsed_ms": 20, "model": "fixture", "event_decision": "publish", "error_code": "answer_mismatch", "output": "Wrong ID"},
+      {"id": "noise", "status": "FAILED", "steps": 1, "elapsed_ms": 21, "model": "fixture", "event_decision": "publish", "error_code": "event_decision_mismatch", "output": "Unwanted"},
+      {"id": "quiet", "status": "PASSED", "steps": 1, "elapsed_ms": 22, "model": "fixture", "event_decision": "suppress"},
+      {"id": "late", "status": "FAILED", "steps": 1, "elapsed_ms": 23, "model": "fixture", "event_decision": "suppress", "error_code": "event_decision_mismatch"},
+      {"id": "missing", "status": "FAILED", "steps": 1, "elapsed_ms": 24, "model": "fixture", "event_decision": "suppress", "error_code": "event_decision_mismatch"},
+      {"id": "ordinary", "status": "PASSED", "steps": 1, "elapsed_ms": 25, "model": "fixture", "output": "Ready"}
+    ],
+    "created_at": "2026-01-02T03:04:06Z", "updated_at": "2026-01-02T03:04:07Z"
+  },
+  "schemaAssessments": [
+    {
+      "path": "/agents/{agent_id}/eval-suites", "status": 201, "response": "schemaSuite",
+      "body": {
+        "operation_id": "60000000-0000-4000-8000-000000000033", "expected_version": 0,
+        "cases": [
+          {
+            "id": "route", "prompt": "Return ready as a JSON boolean field.", "followups": ["Return the route as JSON."],
+            "turn_checks": [{
+              "turn": 1, "grader": "json_schema",
+              "answer": "{\"type\":\"object\",\"properties\":{\"ready\":{\"type\":\"boolean\",\"const\":true}},\"required\":[\"ready\"],\"additionalProperties\":false}"
+            }],
+            "grader": "json_schema",
+            "answer": " { \"type\":\"object\", \"properties\":{\"route\":{\"type\":\"string\",\"enum\":[\"billing\",\"access\"]}}, \"required\":[\"route\"], \"additionalProperties\":false } "
+          },
+          {
+            "id": "wrong-type", "prompt": "Return the count as a JSON number field.", "grader": "json_schema",
+            "answer": "{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"count\"],\"additionalProperties\":false}"
+          },
+          {
+            "id": "malformed", "prompt": "Return the flag as JSON.", "grader": "json_schema",
+            "answer": "{\"type\":\"object\",\"properties\":{\"flag\":{\"type\":\"boolean\"}},\"required\":[\"flag\"],\"additionalProperties\":false}"
+          },
+          {"id": "legacy", "prompt": "Return 42 as JSON.", "grader": "json_equal", "answer": "42"},
+          {
+            "id": "scores", "prompt": "Return the scores as a JSON array field.", "grader": "json_schema",
+            "answer": "{\"type\":\"object\",\"properties\":{\"scores\":{\"type\":\"array\",\"items\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"maxItems\":4}},\"required\":[\"scores\"],\"additionalProperties\":false}"
+          }
+        ]
+      }
+    },
+    {"path": "/agents/{agent_id}/eval-jobs/{job_id}", "method": "GET", "status": 200, "response": "schemaGraded"}
+  ],
+  "schemaSuite": {
+    "version": 1, "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "case_count": 5, "diagnostic_only": false, "created_at": "2026-01-03T03:04:05Z"
+  },
+  "schemaGraded": {
+    "job_id": "80000000-0000-4000-8000-000000000033", "agent_id": "writer", "agent_version": 2,
+    "suite_version": 1, "suite_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "status": "COMPLETED", "total": 5, "completed": 5, "passed": 1, "failed": 4, "errors": 0,
+    "cases": [
+      {"id": "route", "status": "FAILED", "steps": 2, "elapsed_ms": 30, "model": "fixture",
+       "checked_turns": [1], "failed_turns": [1], "error_code": "turn_checks_mismatch",
+       "json_schema_matched": true, "output": "{\"route\":\"billing\"}"},
+      {"id": "wrong-type", "status": "FAILED", "steps": 1, "elapsed_ms": 31, "model": "fixture",
+       "json_schema_matched": false, "error_code": "json_schema_mismatch", "output": "{\"count\":\"4\"}"},
+      {"id": "malformed", "status": "FAILED", "steps": 1, "elapsed_ms": 32, "model": "fixture",
+       "json_schema_matched": false, "error_code": "invalid_json_output", "output": "{\"flag\":"},
+      {"id": "legacy", "status": "FAILED", "steps": 1, "elapsed_ms": 33, "model": "fixture",
+       "error_code": "invalid_json_output", "output": "forty-two"},
+      {"id": "scores", "status": "PASSED", "steps": 1, "elapsed_ms": 34, "model": "fixture",
+       "json_schema_matched": true, "output": "{\"scores\":[0.75]}"}
+    ],
+    "created_at": "2026-01-03T03:04:06Z", "updated_at": "2026-01-03T03:04:07Z"
+  },
+  "validCaseVerdicts": [
+    {"status": "PASSED"},
+    {"status": "FAILED"},
+    {"status": "ERROR", "error_code": "trial_failed"},
+    {"status": "PASSED", "checked_turns": [1,3], "json_schema_matched": true},
+    {"status": "FAILED", "checked_turns": [1,2,3], "failed_turns": [1,3], "error_code": "turn_checks_mismatch"},
+    {"status": "FAILED", "checked_turns": [1,3], "failed_turns": [3], "json_schema_matched": true, "error_code": "turn_checks_mismatch"},
+    {"status": "FAILED", "checked_turns": [2], "failed_turns": [2], "json_schema_matched": false, "error_code": "json_schema_mismatch"},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": [1], "json_schema_matched": true, "error_code": "step_limit_exceeded"},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": [1], "json_schema_matched": false, "error_code": "answer_and_step_limit"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "tool_calls_mismatch", "tool_calls_expected": 1},
+    {"status": "FAILED", "json_schema_matched": false, "error_code": "tool_and_answer_mismatch", "tool_calls_expected": 1},
+    {"status": "FAILED", "json_schema_matched": false, "error_code": "event_decision_mismatch", "event_decision": "suppress"},
+    {"status": "FAILED", "error_code": "invalid_json_output"}
+  ],
+  "invalidCaseVerdicts": [
+    {"status": "PASSED", "json_schema_matched": false},
+    {"status": "ERROR", "json_schema_matched": true},
+    {"status": "FAILED", "json_schema_matched": null},
+    {"status": "FAILED", "json_schema_matched": 1},
+    {"status": "ERROR", "checked_turns": [1]},
+    {"status": "PASSED", "checked_turns": [1], "failed_turns": [1]},
+    {"status": "PASSED", "checked_turns": [1], "event_decision": "publish"},
+    {"status": "PASSED", "checked_turns": []},
+    {"status": "PASSED", "checked_turns": null},
+    {"status": "PASSED", "checked_turns": "1"},
+    {"status": "PASSED", "checked_turns": [true]},
+    {"status": "PASSED", "checked_turns": [0]},
+    {"status": "PASSED", "checked_turns": [1.5]},
+    {"status": "PASSED", "checked_turns": [4]},
+    {"status": "PASSED", "checked_turns": [1,1]},
+    {"status": "PASSED", "checked_turns": [3,1]},
+    {"status": "FAILED", "failed_turns": [1]},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": []},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": [true]},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": [1,1]},
+    {"status": "FAILED", "checked_turns": [1,3], "failed_turns": [3,1]},
+    {"status": "FAILED", "checked_turns": [1,3], "failed_turns": [2]},
+    {"status": "FAILED", "checked_turns": [1], "error_code": "turn_checks_mismatch"},
+    {"status": "FAILED", "checked_turns": [1], "failed_turns": [1], "json_schema_matched": false, "error_code": "turn_checks_mismatch"},
+    {"status": "FAILED", "error_code": "json_schema_mismatch"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "json_schema_mismatch"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "invalid_json_output"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "answer_mismatch"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "answer_and_step_limit"},
+    {"status": "FAILED", "json_schema_matched": true, "error_code": "tool_and_answer_mismatch"},
+    {"status": "FAILED", "json_schema_matched": false, "error_code": "tool_calls_mismatch"},
+    {"status": "FAILED", "json_schema_matched": false, "error_code": "step_limit_exceeded"}
+  ],
+  "validJSONReferences": [
+    "null", "false", "-0", " 1e1000 ", "-3.0E-9999999999999999999999999999",
+    "[{\"a\":1,\"A\":2},{\"a\":null},9007199254740993]",
+    "{\"value\": \"\\ud83d\\ude9a\", \"brackets\": \"}{\\\"[1e2]\"}"
+  ],
+  "invalidJSONReferences": [
+    "NaN", "-Infinity", "1e", "{} {}", "[1,]", "{\"count\":0,\"count\":1}",
+    "[{\"nested\":{\"x\":1,\"\\u0078\":2}}]", "{\"\\ud800\":1}", "{\"x\":[\"\\udfff\"]}",
+    "{\"🚚\":1,\"\\ud83d\\ude9a\":2}"
+  ],
+  "invalidSchemaNodes": [
+    null, true, [], {}, {"$ref": "#"}, {"type": "null"}, {"type": ["string"]},
+    {"type": "string", "pattern": "x"}, {"type": "string", "enum": []},
+    {"type": "string", "enum": ["a","a"]}, {"type": "string", "enum": ["a", null]},
+    {"type": "string", "enum": ["a"], "const": "a"}, {"type": "string", "const": 5},
+    {"type": "string", "minLength": 1, "const": ""}, {"type": "string", "maxLength": 1, "enum": ["ab"]},
+    {"type": "string", "minLength": 3, "maxLength": 2}, {"type": "string", "maxLength": 4097},
+    {"type": "boolean", "const": "false"}, {"type": "boolean", "enum": [true]},
+    {"type": "integer", "minimum": false}, {"type": "integer", "maximum": 1000000001},
+    {"type": "number", "minimum": -1000000001}, {"type": "number", "minimum": 4, "maximum": 3},
+    {"type": "number", "const": 1}, {"type": "array", "maxItems": 2},
+    {"type": "array", "items": {"type": "boolean"}}, {"type": "array", "items": [{}], "maxItems": 2},
+    {"type": "array", "items": {"type": "boolean"}, "maxItems": 0},
+    {"type": "array", "items": {"type": "boolean"}, "maxItems": 65},
+    {"type": "array", "items": {"type": "boolean"}, "maxItems": 2, "minItems": 3},
+    {"type": "object", "properties": {"x":{"type":"boolean"}}, "required": ["x"]},
+    {"type": "object", "properties": {"x":{"type":"boolean"}}, "required": ["x"], "additionalProperties": true},
+    {"type": "object", "properties": {"x":{"type":"boolean"}}, "required": ["x","x"], "additionalProperties": false},
+    {"type": "object", "properties": {"x":{"type":"boolean"}}, "required": ["y"], "additionalProperties": false},
+    {"type": "object", "properties": {"x":{"type":"boolean"}}, "required": [], "additionalProperties": false},
+    {"type": "object", "properties": {"a\u0000b":{"type":"boolean"}}, "required": ["a\u0000b"], "additionalProperties": false},
+    {"type": "object", "properties": {" x":{"type":"boolean"}}, "required": [" x"], "additionalProperties": false}
+  ],
+  "requests": [
+    {
+      "path": "/v1/me",
+      "method": "GET",
+      "response": "loopbackUser"
+    },
+    {
+      "path": "/sessions/{session_id}/messages",
+      "response": "queued",
+      "key": "turn-1",
+      "body": {"text": "Hi", "mode": "queue", "attachment_ids": ["a"], "response_directives": "Brief", "overrides": {"max_steps": 2}}
+    },
+    {
+      "path": "/agents/{agent_id}/messages",
+      "response": "receipt",
+      "body": {"text": "Hi", "session_id": "10000000-0000-4000-8000-000000000001"}
+    },
+    {
+      "path": "/runs/{run_id}/hitl",
+      "response": "runRecord",
+      "body": {"interaction_id": "review", "call_id": "invoke", "decision": "MODIFY_AND_APPROVE", "modified_args": {"limit": 5}}
+    },
+    {
+      "path": "/runs/{run_id}/hitl",
+      "response": "runRecord",
+      "body": {"interaction_id": "review", "call_id": "invoke", "decision": "REJECT", "feedback": "Wrong document"}
+    },
+    {
+      "path": "/runs/{run_id}/respond",
+      "response": "runRecord",
+      "body": {"interaction_id": "question", "call_id": "ask", "option_ids": ["one"], "freeform": "Additional context"}
+    },
+    {
+      "path": "/runs/{run_id}/feedback",
+      "status": 204,
+      "body": {"rating": "negative", "reason": "missed_context"}
+    },
+    {
+      "path": "/runs/{run_id}/feedback",
+      "status": 204,
+      "body": {"rating": "negative"}
+    },
+    {
+      "path": "/sessions/{session_id}/steer",
+      "response": "steer",
+      "key": "steer-1",
+      "body": {"text": "Shorter"}
+    },
+    {
+      "path": "/runs/{run_id}/cancel",
+      "response": "canceled",
+      "query": "?clear_queue=true"
+    },
+    {
+      "path": "/sessions/{session_id}/fork",
+      "response": "fork",
+      "body": {"operation_id": "fork", "seq_no": 5, "expected_revision": 0, "expected_head_seq_no": 5, "fork_workspace": false}
+    },
+    {
+      "path": "/sessions/{session_id}/rewind/preview",
+      "response": "preview",
+      "body": {"mode": "CONVERSATION_ONLY", "target_seq_no": 3}
+    },
+    {
+      "path": "/sessions/{session_id}/rewind",
+      "response": "rewind",
+      "body": {"operation_id": "restore", "mode": "CONVERSATION_ONLY", "target_seq_no": 3, "expected_revision": 1, "expected_head_seq_no": 5}
+    },
+    {
+      "path": "/sessions/{session_id}/timeline-operations/{operation_id}",
+      "response": "rewind",
+      "method": "GET"
+    },
+    {
+      "path": "/v1/realtime/calls",
+      "response": "call",
+      "body": {"mode": "VOICE_ONLY"}
+    },
+    {
+      "path": "/v1/realtime/calls",
+      "response": "video",
+      "body": {"mode": "VIDEO_CALL", "sync_call_context": false, "binary_audio": true, "transport": "auto"}
+    },
+    {
+      "path": "/agents/{agent_id}/evolution/trigger",
+      "key": "30000000-0000-4000-8000-000000000003",
+      "body": {},
+      "response": "campaign"
+    },
+    {
+      "path": "/agents/{agent_id}/evolution/campaigns",
+      "method": "GET",
+      "response": "campaigns"
+    },
+    {
+      "path": "/agents/{agent_id}/evolution/{campaign_id}/start-trial",
+      "response": "trial"
+    },
+    {
+      "path": "/v1/connectors",
+      "method": "GET",
+      "response": "catalog"
+    },
+    {
+      "path": "/memory/items",
+      "method": "GET",
+      "query": "?q=Project+%E8%93%9D&kind=SEMANTIC&history=true&limit=5&axis=evidence&from=2026-01-01T00%3A00%3A00Z&until=2026-01-08T00%3A00%3A00Z",
+      "response": "memories"
+    },
+    {
+      "path": "/agents/{agent_id}/eval-suites",
+      "body": {
+        "operation_id": "60000000-0000-4000-8000-000000000006",
+        "expected_version": 0,
+        "cases": [{"id": "context", "prompt": "Remember project 42.", "followups": ["Use project_name to reply with its name only."],
+                   "turn_checks": [{"turn": 1, "answer": "Acknowledged."}],
+                   "tool_calls": [{"turn": 2, "name": "project_name", "arguments": "{\"id\":\"42\"}", "result": "{\"name\":\"Maple\"}"}],
+                   "answer": "Maple", "correction": "Preserve capitalization."}]
+      },
+      "response": "suite"
+    },
+    {
+      "path": "/agents/{agent_id}/eval-jobs",
+      "body": {
+        "operation_id": "70000000-0000-4000-8000-000000000007",
+        "agent_version": 2, "suite_version": 1,
+        "suite_sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2"
+      },
+      "response": "job"
+    },
+    {
+      "path": "/agents/{agent_id}/eval-jobs/{job_id}",
+      "method": "GET",
+      "response": "graded"
+    },
+    {
+      "path": "/agents/{agent_id}/evolution/trigger",
+      "key": "90000000-0000-4000-8000-000000000009",
+      "body": {"suite_version": 1, "suite_sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2"},
+      "response": "pinned"
+    }
+  ],
+  "suite": {
+    "version": 1, "sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2",
+    "case_count": 1, "diagnostic_only": true, "created_at": "2026-01-02T03:04:05Z"
+  },
+  "job": {
+    "job_id": "80000000-0000-4000-8000-000000000008",
+    "agent_id": "writer", "agent_version": 2,
+    "suite_version": 1, "suite_sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2",
+    "status": "QUEUED", "total": 1, "completed": 0, "passed": 0, "failed": 0, "errors": 0,
+    "created_at": "2026-01-02T03:04:06Z", "updated_at": "2026-01-02T03:04:06Z"
+  },
+  "graded": {
+    "job_id": "80000000-0000-4000-8000-000000000008",
+    "agent_id": "writer", "agent_version": 2,
+    "suite_version": 1, "suite_sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2",
+    "status": "COMPLETED", "total": 1, "completed": 1, "passed": 0, "failed": 1, "errors": 0,
+    "cases": [{"id": "context", "status": "FAILED", "steps": 3, "elapsed_ms": 30,
+               "checked_turns": [1], "failed_turns": [1], "error_code": "turn_checks_mismatch",
+               "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+               "continuation_mode": "checkpoint", "replayed_batches": 0,
+               "output": "Maple", "model": "fixture", "reasoning_effort": "high",
+               "input_tokens": 240, "output_tokens": 20, "cost_micros": 0}],
+    "created_at": "2026-01-02T03:04:06Z", "updated_at": "2026-01-02T03:04:07Z"
+  },
+  "pinned": {
+    "campaign_id": "90000000-0000-4000-8000-000000000009",
+    "agent_id": "writer", "baseline_version": 2, "business_feedback_count": 0,
+    "agent_suite": {"version": 1, "sha256": "45b50e1afbad7aef235455e4f5b7e92176b69bbce2eebb9d802441ad1f9625c2",
+                    "case_count": 1, "diagnostic_only": true, "created_at": "2026-01-02T03:04:05Z"},
+    "policy": {"enabled": true, "mode": "SUGGEST_ONLY", "allowed_targets": ["PROMPT"]},
+    "rollout_status": "QUEUED",
+    "created_at": "2026-01-02T03:04:08Z", "updated_at": "2026-01-02T03:04:08Z"
+  },
+  "queued": {"session_id": "10000000-0000-4000-8000-000000000001", "run_id": "20000000-0000-4000-8000-000000000002", "stream_url": "/v1/agent-api/sessions/10000000-0000-4000-8000-000000000001/stream", "queue_id": "20000000-0000-4000-8000-000000000002"},
+  "receipt": {"session_id": "10000000-0000-4000-8000-000000000001", "run_id": "20000000-0000-4000-8000-000000000002", "stream_url": "/v1/agent-api/sessions/10000000-0000-4000-8000-000000000001/stream"},
+  "runRecord": {"session_id": "10000000-0000-4000-8000-000000000001", "id": "20000000-0000-4000-8000-000000000002", "dot_id": "30000000-0000-4000-8000-000000000003", "status": "QUEUED", "checkpoint_step": 4, "lease_epoch": 2, "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z"},
+  "canceled": {"session_id": "10000000-0000-4000-8000-000000000001", "id": "20000000-0000-4000-8000-000000000002", "dot_id": "30000000-0000-4000-8000-000000000003", "status": "CANCELED", "checkpoint_step": 4, "lease_epoch": 2, "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z"},
+  "steer": {"session_id": "10000000-0000-4000-8000-000000000001", "id": "30000000-0000-4000-8000-000000000003", "run_id": "20000000-0000-4000-8000-000000000002", "text": "Shorter", "status": "PENDING"},
+  "fork": {"session_id": "10000000-0000-4000-8000-000000000001", "operation_id": "fork", "child_session_id": "30000000-0000-4000-8000-000000000003", "kind": "FORK", "target_seq_no": 5, "stage": "COMPLETED", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z"},
+  "preview": {"active_head_seq_no": 5, "last_seq_no": 5, "lineage_revision": 1, "items": []},
+  "rewind": {"session_id": "10000000-0000-4000-8000-000000000001", "operation_id": "restore", "kind": "REWIND", "mode": "CONVERSATION_ONLY", "target_seq_no": 3, "stage": "COMPLETED", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z"},
+  "call": {"call_id": "30000000-0000-4000-8000-000000000003", "token": "fixture-only", "signaling_url": "/v1/realtime/calls/30000000-0000-4000-8000-000000000003/ws", "expires_at": "2026-01-02T03:04:05Z", "transport": "websocket", "sync_call_context": true},
+  "video": {"call_id": "30000000-0000-4000-8000-000000000003", "token": "fixture-only", "signaling_url": "/v1/realtime/calls/30000000-0000-4000-8000-000000000003/ws", "expires_at": "2026-01-02T03:04:05Z", "transport": "websocket", "sync_call_context": false},
+  "campaigns": [{
+    "campaign_id": "31000000-0000-4000-8000-000000000003",
+    "agent_id": "writer", "baseline_version": 2,
+    "business_feedback_count": 5,
+    "business_feedback_reasons": {"incorrect_answer": 1, "missed_context": 1, "false_positive": 1, "false_negative": 1},
+    "policy": {"enabled": true, "mode": "AUTO_CANARY", "allowed_targets": ["PROMPT"]},
+    "rollout_status": "CANARY_ACTIVE",
+    "trial": {
+      "business_traffic": true, "baseline_runs": 3, "candidate_runs": 4,
+      "briefings": {
+        "requires_publish": true, "requires_suppress": true,
+        "baseline": {"pending": 0, "failed": 0, "true_positives": 1, "false_positives": 1, "true_negatives": 0, "false_negatives": 1},
+        "candidate": {"pending": 1, "failed": 1, "true_positives": 1, "false_positives": 0, "true_negatives": 1, "false_negatives": 0}
+      }
+    },
+    "created_at": "2026-01-03T03:04:05Z", "updated_at": "2026-01-03T03:04:05Z"
+  }],
+  "campaign": {
+    "campaign_id": "30000000-0000-4000-8000-000000000003",
+    "agent_id": "writer",
+    "baseline_version": 2,
+    "business_feedback_count": 0,
+    "policy": {"enabled": true, "mode": "SUGGEST_ONLY", "allowed_targets": ["PROMPT"]},
+    "rollout_status": "QUEUED",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z"
+  },
+  "loopbackUser": {
+    "loopback_chat": true,
+    "user": {"id": "owner", "tenant_id": "local"},
+    "dot": {"id": "30000000-0000-4000-8000-000000000003", "user_id": "owner"},
+    "primary_session": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "dot_id": "30000000-0000-4000-8000-000000000003",
+      "agent_id": "dot-default", "agent_version": 1,
+      "kind": "PRIMARY_DOT", "status": "ACTIVE",
+      "fork_point_seq_no": 0, "active_head_seq_no": 0, "last_seq_no": 0, "lineage_revision": 0
+    }
+  },
+  "trial": {"baseline_runs": 0, "candidate_runs": 0, "archived": false},
+  "memories": {
+    "evidence_time_available": true,
+    "items": [{
+      "id": "50000000-0000-4000-8000-000000000005",
+      "kind": "SEMANTIC", "scope": "USER_GLOBAL", "agent_id": "",
+      "fact": "Project 蓝", "salience": 5,
+      "valid_from": "2026-01-02T00:00:00Z",
+      "ingested_at": "2026-01-03T00:00:00Z",
+      "superseded_at": "2026-01-04T00:00:00Z",
+      "evidence": {"session_id": "10000000-0000-4000-8000-000000000001", "start_seq": 3, "end_seq": 5}
+    }]
+  },
+  "catalog": {
+    "providers": ["github", "google", "slack", "linear", "notion"],
+    "configured_providers": ["google"],
+    "connections": [{
+      "id": "40000000-0000-4000-8000-000000000004",
+      "account_label": "work",
+      "provider": "google",
+      "status": "ACTIVE",
+      "scopes": ["calendar.readonly"]
+    }]
+  }
+}

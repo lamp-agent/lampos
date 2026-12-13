@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.7
 FROM golang:1.24.13-bookworm AS build
 WORKDIR /src
 # Final upstream community release, RELEASE.2025-10-15T17-29-55Z.

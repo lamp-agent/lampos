@@ -12,6 +12,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/evaltrace"
+	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/harvester"
 	"github.com/lamp-agent/lampos/harness"
@@ -74,10 +75,14 @@ type replayOptions struct {
 
 type replayInput struct {
 	specialistChat bool
+	catalog        fixtureCatalog
+	EventPayload   json.RawMessage         `json:"event_payload,omitempty"`
+	ToolFixtures   []wire.AgentToolFixture `json:"tool_fixtures,omitempty"`
 	harvester.State
 	PromptSpeaker *harvester.Speaker `json:"prompt_speaker,omitempty"`
 	Prompt        string             `json:"prompt"`
 	Followups     []string           `json:"followups,omitempty"`
+	CaptureTurns  bool               `json:"capture_turns,omitempty"`
 	History       []replayLine       `json:"history"`
 	Memories      []replayMemory     `json:"initial_memories"`
 	Overrides     replayOptions      `json:"overrides"`
@@ -138,6 +143,19 @@ func (d *NativeEvalDriver) harvestEpisode(ctx context.Context, req eval.EpisodeR
 	var in replayInput
 	if err := json.Unmarshal(req.Input, &in); err != nil {
 		return eval.EpisodeResult{}, err
+	}
+	if in.EventPayload != nil {
+		return d.briefingEpisode(ctx, req)
+	}
+	if in.CaptureTurns && (len(in.Followups) < 1 || len(in.Followups) > 3 || (!d.opts.creatorTrial && !d.opts.arena)) {
+		return eval.EpisodeResult{}, api.ErrInvalid
+	}
+	if in.ToolFixtures != nil {
+		trial, err := d.fixtureDriver(&in)
+		if err != nil {
+			return eval.EpisodeResult{}, err
+		}
+		return trial.runReplay(ctx, req, in)
 	}
 	return d.runReplay(ctx, req, in)
 }
@@ -206,6 +224,9 @@ func (d *NativeEvalDriver) runReplay(ctx context.Context, req eval.EpisodeReques
 	if err != nil {
 		return eval.EpisodeResult{}, err
 	}
+	if len(in.ToolFixtures) > 0 {
+		ep.fixtures = &fixtureReplay{ep: ep, catalog: in.catalog, calls: in.ToolFixtures, turn: 1, used: make([]bool, len(in.ToolFixtures))}
+	}
 	o.DisabledMiddleware = v.DisabledMiddleware
 	o.Model, o.MaxRecentTurns, o.CodeModeEnabled = v.Model, v.MaxRecentTurns, v.CodeModeEnabled
 	// The trace names source capabilities as evidence. Only local, scoped
@@ -259,13 +280,26 @@ func (d *NativeEvalDriver) runReplay(ctx context.Context, req eval.EpisodeReques
 	if err == nil {
 		err = ep.turn(ctx, attributedText(in.Prompt, in.PromptSpeaker))
 	}
+	// Only sealed creator suites opt in to grading earlier replies. The
+	// driver never receives the oracle or the set of turns under test.
+	var intermediate []string
 	for _, next := range in.Followups {
 		if err != nil {
 			break
 		}
+		if in.CaptureTurns {
+			intermediate = append(intermediate, ep.answer)
+		}
+		// If the next call is interrupted, the last successful intermediate
+		// reply must not become the episode's public final output.
+		ep.answer = ""
+		if ep.fixtures != nil {
+			ep.fixtures.nextTurn()
+		}
 		err = ep.turn(ctx, next)
 	}
 	result, collectErr := ep.result()
+	result.IntermediateAnswers = intermediate
 	if domain && err == nil && collectErr == nil {
 		result.PresentationText = trialSpecialistDetail(d.opts.agent.Version, result.PresentationText)
 		result.Output, collectErr = json.Marshal(result.PresentationText)
@@ -281,6 +315,11 @@ func (e *nativeEpisode) openReplay(ctx context.Context, o engine.RunOverrides, c
 			cfg.Primary.Persona = capture.Persona
 		}
 		cfg.Primary.ToolNames, cfg.Primary.SkillNames = e.replayCapabilities()
+		if e.fixtures != nil {
+			cfg.Tools = e.fixtures
+			cfg.Primary.ComputerAccess = false
+			cfg.Primary.CodeModeEnabled = false
+		}
 		if o.ModelRole != "" {
 			cfg.Primary.ModelRole = o.ModelRole
 		}

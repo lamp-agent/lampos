@@ -38,7 +38,9 @@ type block struct {
 	Input        json.RawMessage `json:"input,omitempty"`
 	ToolUseID    string          `json:"tool_use_id,omitempty"`
 	Content      []block         `json:"content,omitempty"`
-	Thinking     string          `json:"thinking,omitempty"`
+	Thinking     *string         `json:"thinking,omitempty"`
+	Signature    string          `json:"signature,omitempty"`
+	Data         string          `json:"data,omitempty"`
 	CacheControl *cacheControl   `json:"cache_control,omitempty"`
 }
 
@@ -68,7 +70,7 @@ type toolChoice struct {
 
 type thinking struct {
 	Type         string `json:"type"`
-	BudgetTokens int64  `json:"budget_tokens"`
+	BudgetTokens int64  `json:"budget_tokens,omitempty"`
 	Display      string `json:"display"`
 }
 
@@ -112,6 +114,9 @@ func (p *Client) body(q model.ChatRequest, stream bool) (requestBody, error) {
 	if err != nil {
 		return body, err
 	}
+	budget := min(p.endpoint.ThinkingBudgetTokens, body.MaxTokens-1)
+	forced := body.ToolChoice != nil && (body.ToolChoice.Type == "any" || body.ToolChoice.Type == "tool")
+	enabled := !forced && (p.endpoint.AdaptiveThinking || budget >= 1024)
 	for _, m := range q.Messages {
 		blocks, err := messageBlocks(m)
 		if err != nil {
@@ -119,6 +124,9 @@ func (p *Client) body(q model.ChatRequest, stream bool) (requestBody, error) {
 		}
 		if len(blocks) == 0 {
 			continue
+		}
+		if enabled && m.Continuation != nil {
+			blocks = restoreBlocks(q, m, blocks)
 		}
 		if p.endpoint.CacheControl && m.CacheBreakpoint {
 			blocks[len(blocks)-1].CacheControl = &cacheControl{Type: "ephemeral"}
@@ -141,19 +149,20 @@ func (p *Client) body(q model.ChatRequest, stream bool) (requestBody, error) {
 	if breakpoints > 4 {
 		return body, errors.New("Anthropic accepts at most four cache breakpoints")
 	}
-	// Manual thinking cannot force a tool call. Projected tool results also
-	// lack the signed thinking blocks required to continue native reasoning.
-	// Keep projected tool turns usable without storing provider reasoning.
-	budget := min(p.endpoint.ThinkingBudgetTokens, body.MaxTokens-1)
-	forced := body.ToolChoice != nil && (body.ToolChoice.Type == "any" || body.ToolChoice.Type == "tool")
 	last := body.Messages[len(body.Messages)-1]
 	inToolLoop := slices.ContainsFunc(last.Content, func(b block) bool { return b.Type == "tool_result" })
-	if budget >= 1024 && !forced && !inToolLoop && last.Role != api.Assistant {
+	// Manual mode requires the final assistant turn to begin with a signed
+	// block. Migrated or incompatible history still works in ordinary mode.
+	if enabled && last.Role != api.Assistant && (p.endpoint.AdaptiveThinking || !inToolLoop || body.canContinue()) {
 		display := "omitted"
 		if p.endpoint.ExposeReasoningSummary {
 			display = "summarized"
 		}
-		body.Thinking = &thinking{Type: "enabled", BudgetTokens: budget, Display: display}
+		if p.endpoint.AdaptiveThinking {
+			body.Thinking = &thinking{Type: "adaptive", Display: display}
+		} else {
+			body.Thinking = &thinking{Type: "enabled", BudgetTokens: budget, Display: display}
+		}
 	}
 	return body, nil
 }

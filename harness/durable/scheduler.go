@@ -373,6 +373,18 @@ func (s *Scheduler) runLease(parent context.Context, run store.Run) {
 		s.endStep()
 		if err != nil {
 			executionErr = err
+			if errors.Is(err, store.ErrSessionWriteCapacity) && ctx.Err() == nil {
+				// The writer was never admitted. Relinquish the lease without
+				// counting this as a crash, and cool down this local slot.
+				s.release(ctx, run)
+				cancel(nil)
+				select {
+				case <-s.stopped.Done():
+				case <-parent.Done():
+				case <-time.After(250 * time.Millisecond):
+				}
+				return
+			}
 			if ctx.Err() == nil && !errors.Is(err, store.ErrStaleLeaseFence) {
 				s.cfg.Logger.ErrorContext(ctx, "durable step did not finish", "run_id", run.ID, "lease_epoch", run.LeaseEpoch, "error_kind", fmt.Sprintf("%T", err))
 			}
@@ -385,6 +397,9 @@ func (s *Scheduler) runLease(parent context.Context, run store.Run) {
 		}
 		if next.Status != store.RunRunning {
 			run.Status = next.Status
+			// This transition may have advanced a session queue, released a
+			// child slot or resolved a swarm barrier in the same transaction.
+			s.Wake()
 			return
 		}
 		if next.ID != run.ID || next.Owner != run.Owner || next.SessionID != run.SessionID || next.LeaseOwner != run.LeaseOwner ||

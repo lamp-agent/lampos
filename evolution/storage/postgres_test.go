@@ -85,6 +85,14 @@ type fundedAgent struct {
 
 func seedAgent(t *testing.T, db *sql.DB) fundedAgent {
 	t.Helper()
+	return seedAgentWithTools(t, db, []api.RemoteToolSpec{})
+}
+func seedAgentWithTools(t *testing.T, db *sql.DB, tools []api.RemoteToolSpec) fundedAgent {
+	t.Helper()
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := fundedAgent{scope: api.Scope{TenantID: "tenant", UserID: "owner"}, agent: "private-reviewer"}
 	if err := db.QueryRow("INSERT INTO users(tenant_id,subject,tenant_subject) VALUES(sha256(convert_to($1,'UTF8')),$2,convert_to($1,'UTF8')) RETURNING id", a.scope.TenantID, a.scope.UserID).Scan(&a.user); err != nil {
 		t.Fatal(err)
@@ -100,8 +108,8 @@ func seedAgent(t *testing.T, db *sql.DB) fundedAgent {
 	if _, err = tx.Exec("INSERT INTO agent_definitions(id,owner_user_id,visibility,archetype) VALUES($1,$2,'PRIVATE','TASK_SPECIALIST')", a.agent, a.user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(`INSERT INTO agent_versions(agent_id,version,system_prompt,model_role_overrides,harness_defaults,tool_policy,mounted_skills,sandbox_policy,memory_policy,handoff_agent_ids,ifc_policy,block_unaligned,allowed_egress_domains)
-		VALUES($1,1,$2,'{}','{"max_steps":6}','{}','[]','NONE','NONE','[]',$3,true,'["reports.example"]')`, a.agent, strings.Repeat("Review carefully. ", 10), api.IFCCleanRoom); err != nil {
+	if _, err = tx.Exec(`INSERT INTO agent_versions(agent_id,version,system_prompt,model_role_overrides,harness_defaults,tool_policy,mounted_skills,sandbox_policy,memory_policy,handoff_agent_ids,ifc_policy,block_unaligned,allowed_egress_domains,remote_tools)
+		VALUES($1,1,$2,'{}','{"max_steps":6}','{}','[]','NONE','NONE','[]',$3,true,'["reports.example"]',$4)`, a.agent, strings.Repeat("Review carefully. ", 10), api.IFCCleanRoom, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec("INSERT INTO user_agent_bindings(user_id,agent_id)VALUES($1,$2)", a.user, a.agent); err != nil {

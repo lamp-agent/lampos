@@ -41,6 +41,10 @@ func NewHandler(ctrl pulse.Control, verifier WorkloadVerifier) http.Handler {
 			return
 		}
 		method := r.PathValue("method")
+		if method != "EventStatus" && q.Lookup != (pulse.EventStatusQuery{}) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if role == identity.Runtime && !runtimeRequest(method, q) || role == identity.Gateway && q.Caller.Fence != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -68,6 +72,13 @@ func NewHandler(ctrl pulse.Control, verifier WorkloadVerifier) http.Handler {
 				return
 			}
 			out, err = ctrl.Ingest(ctx, q.Caller, q.ID, q.Body, q.Signature)
+		case "EventStatus":
+			reader, ok := ctrl.(pulse.EventStatusReader)
+			if !ok {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			out, err = reader.EventStatus(ctx, q.Caller, q.ID, q.Lookup)
 		default:
 			w.WriteHeader(404)
 			return
@@ -77,6 +88,8 @@ func NewHandler(ctrl pulse.Control, verifier WorkloadVerifier) http.Handler {
 			switch {
 			case errors.Is(err, pulse.ErrRevisionConflict):
 				f = fault.HTTP(412, "revision_conflict", err)
+			case errors.Is(err, pulse.ErrPendingEvents):
+				f = fault.HTTP(409, "trigger_pending_events", err)
 			case errors.Is(err, pulse.ErrBufferFull):
 				f = fault.HTTP(429, "trigger_buffer_full", err)
 			case errors.Is(err, pulse.ErrNotFound):

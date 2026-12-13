@@ -154,7 +154,7 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 		allocations = append(allocations, allocation)
 	}
 	var err error
-	req.Checkpoint, err = json.Marshal(s.c)
+	req.Checkpoint, err = s.c.encode()
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 		// Retry the same fenced ticket instead of failing an otherwise valid run.
 		return fmt.Errorf("%w: reserve swarm allocation: %w", errCheckpointIO, err)
 	}
-	err = db.StartSwarm(store.WithDispatchLimits(ctx, s.h.cfg.MaxWorkers, s.h.cfg.QueueCapacity), s.run, req)
+	err = db.StartSwarm(s.h.cfg.dispatchContext(ctx), s.run, req)
 	if err != nil {
 		if errors.Is(err, store.ErrStaleLeaseFence) {
 			return err
@@ -213,7 +213,7 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 	s.run.LeaseExpiresAt = time.Time{}
 	s.run.Checkpoint = req.Checkpoint
 	s.run.CheckpointStep++
-	s.h.scheduler.Wake()
+	s.h.NotifyRunReady(ctx, s.run.Owner)
 	return nil
 }
 

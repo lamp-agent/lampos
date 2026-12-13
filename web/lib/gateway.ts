@@ -53,6 +53,8 @@ export interface Session {
 }
 
 export interface Me {
+  lumi_home?: { agent_id: string; version: number; primary_session_id?: string };
+  loopback_chat?: boolean;
   user: { id: string; tenant_id: string };
   dot: { id: string; user_id: string };
   primary_session: Session;
@@ -65,6 +67,7 @@ export interface HistoryEvent {
   seq_no: number;
   run_id?: string;
   subtype?: string;
+  personal_pulse?: boolean;
   role: "system" | "user" | "assistant" | "tool";
   modality: string;
   call?: { call_id: string; turn_id: string; ttfa_ms?: number };
@@ -105,6 +108,9 @@ interface Tokens {
 export const tokenKey = "lamp.session.v1";
 const deviceKey = "lamp.device.v1";
 let renewal: Promise<Tokens> | undefined;
+// A late 401 may be retried after a token rotation in the same login. It
+// must never resend the preceding viewer's request as the next viewer.
+let loginGeneration = 0;
 
 export function device() {
   let id = localStorage.getItem(deviceKey);
@@ -123,20 +129,23 @@ function tokens(): Tokens | null {
 export function hasLogin() { return Boolean(tokens()?.access_token); }
 
 export function signOut() {
+  loginGeneration++;
+  renewal = undefined;
   sessionStorage.removeItem(tokenKey);
   window.dispatchEvent(new Event("lamp:signed-out"));
 }
 
 export class GatewayError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 async function responseError(r: Response) {
   const problem = await r.json().catch(() => ({}));
-  if (problem.code === "invalid_skill_markdown" && typeof problem.message === "string") {
-    return new GatewayError(r.status, problem.message);
+  const code = typeof problem?.code === "string" ? problem.code : typeof problem?.error === "string" ? problem.error : undefined;
+  if (code === "invalid_skill_markdown" && typeof problem.message === "string") {
+    return new GatewayError(r.status, problem.message, code);
   }
-  return new GatewayError(r.status, typeof problem.error === "string" ? problem.error : typeof problem.code === "string" ? problem.code : "Gateway request failed (" + r.status + ")");
+  return new GatewayError(r.status, typeof problem?.error === "string" ? problem.error : code || "Gateway request failed (" + r.status + ")", code);
 }
 
 async function exchange(path: string, data: object) {
@@ -148,7 +157,11 @@ async function exchange(path: string, data: object) {
 }
 
 export async function signIn(data: { handle?: string; device_fingerprint?: string; bootstrap_token?: string }) {
+  const generation = loginGeneration;
   const value = await exchange("passwordless", data);
+  if (generation !== loginGeneration) throw new Error("Session changed.");
+  loginGeneration++;
+  renewal = undefined;
   sessionStorage.setItem(tokenKey, JSON.stringify(value));
 }
 
@@ -170,17 +183,18 @@ export async function oidcProviders(signal: AbortSignal): Promise<OIDCProvider[]
 
 function refresh(current: Tokens) {
   if (!renewal) {
+    const generation = loginGeneration;
     renewal = (async () => {
       const res = await fetch("/bff/v1/auth/refresh", jsonBody({ refresh_token: current.refresh_token }));
       if (!res.ok) {
-        if ((res.status === 401 || res.status === 403) && tokens()?.refresh_token === current.refresh_token) signOut();
+        if (generation === loginGeneration && (res.status === 401 || res.status === 403) && tokens()?.refresh_token === current.refresh_token) signOut();
         throw await responseError(res);
       }
       const value: Tokens = await res.json();
-      if (!value.access_token || !value.refresh_token || tokens()?.refresh_token !== current.refresh_token) throw new Error("Session changed.");
+      if (generation !== loginGeneration || !value.access_token || !value.refresh_token || tokens()?.refresh_token !== current.refresh_token) throw new Error("Session changed.");
       sessionStorage.setItem(tokenKey, JSON.stringify(value));
       return value;
-    })().finally(() => { renewal = undefined; });
+    })().finally(() => { if (generation === loginGeneration) renewal = undefined; });
   }
   return renewal;
 }
@@ -203,15 +217,25 @@ export async function prewarmSession(session: string, draft: string, signal: Abo
 }
 
 export async function request(path: string, init: RequestInit = {}) {
+  const generation = loginGeneration;
   const current = tokens();
   if (!current?.access_token) throw new Error("Sign in to open the workspace.");
-  const send = (token: string) => {
+  const send = async (token: string) => {
+    if (generation !== loginGeneration) throw new Error("Session changed.");
     const headers = new Headers(init.headers);
     headers.set("Authorization", "Bearer " + token);
-    return fetch("/bff/v1" + path, { ...init, headers, cache: "no-store" });
+    const response = await fetch("/bff/v1" + path, { ...init, headers, cache: "no-store" });
+    if (generation !== loginGeneration) {
+      await response.body?.cancel();
+      throw new Error("Session changed.");
+    }
+    return response;
   };
   let res = await send(current.access_token);
   if (res.status === 401) {
+    await res.body?.cancel();
+    init.signal?.throwIfAborted();
+    if (generation !== loginGeneration) throw new Error("Session changed.");
     const latest = tokens();
     if (!latest) throw new Error("Session ended.");
     const replacement = latest.access_token !== current.access_token ? latest : await refresh(current);

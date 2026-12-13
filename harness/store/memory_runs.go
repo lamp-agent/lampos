@@ -2,8 +2,10 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +49,7 @@ func (m *Memory) streamLocked(r Run, e RunEvent) {
 
 func (m *Memory) storeStatusLocked(r Run) Run {
 	if terminalRun(r.Status) {
+		r.Checkpoint = clearReplayState(r.Checkpoint)
 		if j := m.mediaJobs[m.runs[r.ID].PendingRemoteJobID]; j != nil && j.state == "PENDING" {
 			j.state = "CANCELED"
 			j.PollToken = ""
@@ -150,8 +153,9 @@ func (m *Memory) createRun(ctx context.Context, child *harness.Session, input Ru
 		}
 		r.delegated, r.dispatchLimit = true, limits.workers
 		if limits.workers > 0 {
-			active, reserved, waiting := m.dispatchUsageLocked(ctx)
-			if (r.Mode == harness.Immediate && active+reserved >= limits.workers) || (r.Mode == harness.Queued && waiting >= limits.waiting) {
+			tenants, cluster := m.dispatchUsageLocked(ctx)
+			load := dispatchLoad{tenant: tenants[r.Owner.TenantID], cluster: cluster}
+			if !load.admit(r.Mode, limits) {
 				return Run{}, api.ErrConflict
 			}
 		}
@@ -189,23 +193,29 @@ func (m *Memory) createRun(ctx context.Context, child *harness.Session, input Ru
 	return updated, nil
 }
 
-func (m *Memory) dispatchUsageLocked(ctx context.Context) (active, reserved, waiting int) {
+func (m *Memory) dispatchUsageLocked(ctx context.Context) (map[string]dispatchUsage, dispatchUsage) {
+	tenants := make(map[string]dispatchUsage)
+	var cluster dispatchUsage
 	for _, r := range m.runs {
-		if !r.delegated || !sameDispatchPool(ctx, r.Owner) {
+		if !r.delegated || (r.Status != RunRunning && r.Status != RunQueued) || !sameDispatchPool(ctx, r.Owner) {
 			continue
 		}
+		t := tenants[r.Owner.TenantID]
 		switch r.Status {
 		case RunRunning:
-			active++
+			t.active++
+			cluster.active++
 		case RunQueued:
 			if r.Mode == harness.Immediate {
-				reserved++
+				t.reserved++
+				cluster.reserved++
 			} else {
-				waiting++
+				t.waiting++
 			}
 		}
+		tenants[r.Owner.TenantID] = t
 	}
-	return
+	return tenants, cluster
 }
 
 func (m *Memory) GetRun(ctx context.Context, o api.Scope, id string) (Run, error) {
@@ -271,6 +281,10 @@ func (m *Memory) ClaimRun(ctx context.Context, worker string, ttl time.Duration)
 	if err != nil {
 		return nil, err
 	}
+	limits, err := childLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -278,11 +292,11 @@ func (m *Memory) ClaimRun(ctx context.Context, worker string, ttl time.Duration)
 	}
 	m.expireSwarmsLocked(ctx, 32)
 	now := time.Now()
-	active, reserved, _ := m.dispatchUsageLocked(ctx)
+	tenants, cluster := m.dispatchUsageLocked(ctx)
 	level := defcon.Current()
 	blockedSessions := make(map[string]bool)
 	blockedParents := make(map[string]bool)
-	for _, id := range m.claimOrderLocked() {
+	for _, id := range m.claimOrderLocked(tenants) {
 		r := m.runs[id]
 		if !mayWorkFor(ctx, r.Owner) {
 			continue
@@ -310,14 +324,16 @@ func (m *Memory) ClaimRun(ctx context.Context, worker string, ttl time.Duration)
 		eligible := r.Status == RunQueued || (r.Status == RunRunning && !r.LeaseExpiresAt.After(now)) ||
 			((r.Status == RunWaitingTimer || r.Status == RunWaitingRemoteJob) && !r.WakeAt.IsZero() && !r.WakeAt.After(now))
 		if r.dispatchLimit > 0 && r.Status != RunRunning {
-			blocked = blocked || active >= r.dispatchLimit || (r.Mode == harness.Queued && active+reserved >= r.dispatchLimit)
+			load := dispatchLoad{tenant: tenants[r.Owner.TenantID], cluster: cluster}
+			blocked = blocked || !load.claim(r.Mode, r.dispatchLimit, limits)
 		}
-		if blocked || !eligible {
+		if blocked || !eligible || futureCheckpoint(r.Checkpoint, r.Origin, r.Input) {
 			continue
 		}
 		recovery := advanceClaim(&r, limit)
 		r.LeaseOwner, r.LeaseExpiresAt, r.WakeAt = worker, now.Add(ttl), time.Time{}
 		if r.Status == RunQuarantined {
+			r.Checkpoint = clearReplayState(r.Checkpoint)
 			r.LeaseOwner, r.LeaseExpiresAt = "", time.Time{}
 		}
 		r.UpdatedAt = now.UTC()
@@ -348,23 +364,31 @@ func (m *Memory) ClaimRun(ctx context.Context, worker string, ttl time.Duration)
 
 // An in-flight maintenance job still owns its session. Unclaimed maintenance
 // yields to foreground runs, including work admitted later in the same room.
-func (m *Memory) claimOrderLocked() []string {
-	var activeMaintenance, foreground, maintenance []string
+func (m *Memory) claimOrderLocked(tenants map[string]dispatchUsage) []string {
+	var active, foreground, maintenance []string
 	for _, id := range m.runOrder {
 		r := m.runs[id]
 		if terminalRun(r.Status) {
 			continue
 		}
 		switch {
+		case r.Status == RunRunning:
+			active = append(active, id)
 		case r.Kind != KindMemoryWeave:
 			foreground = append(foreground, id)
-		case r.Status == RunRunning:
-			activeMaintenance = append(activeMaintenance, id)
 		default:
 			maintenance = append(maintenance, id)
 		}
 	}
-	return append(append(activeMaintenance, foreground...), maintenance...)
+	// Stable sorting preserves enqueue order for every parent and session.
+	lessBusy := func(a, b string) int {
+		return cmp.Compare(tenants[m.runs[a].Owner.TenantID].active, tenants[m.runs[b].Owner.TenantID].active)
+	}
+	if len(tenants) != 0 {
+		slices.SortStableFunc(foreground, lessBusy)
+		slices.SortStableFunc(maintenance, lessBusy)
+	}
+	return append(append(active, foreground...), maintenance...)
 }
 
 func (m *Memory) leaseLocked(ctx context.Context, claim Run) (Run, error) {

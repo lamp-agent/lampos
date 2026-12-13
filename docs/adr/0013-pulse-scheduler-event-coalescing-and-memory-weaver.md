@@ -22,14 +22,25 @@ The scheduler configuration controls polling (default one second), batch size (3
 
 ## Manage a trigger
 
+Read `available` from [`GET /v1/system/Capabilities`](../../api/openapi/v1/gateway.yaml) or the [`GET /bff/v1/system/Capabilities` relay](../../api/openapi/v1/bff.yaml) before displaying scheduling controls. The response describes the local deployment. It grants no permissions and does not probe a remote service.
+
+| Capability | Client behavior |
+| --- | --- |
+| `pulse_triggers` | Offer persistent timers and event subscriptions. In split deployments configure the same scheduler on Gateway and Runtime. |
+| `pulse_config_only` | In the combined memory fixture, offer a temporary configuration editor. Even an `ACTIVE` entry has no executing worker. Restarting clears it. Disable event delivery, signing and snapshots. |
+| Neither of the above | Treat execution as unavailable or unknown. A successful list request alone cannot establish that a timer will run. |
+| `pulse_personal_snapshots` | At least one fixed read is configured alongside persistent scheduling. Check the account's read-only scopes and the current Agent grant before offering a specific operation. |
+
 The neutral Agent API exposes `/v1/agent-api/triggers`. Authenticate with the usual user credential or an application's owner/actor-bound credentials. Select a session owned by that caller and name its Agent. A business app needs a live allowlist grant for the target. Trigger IDs identify records and grant no authority on their own. A room participant cannot control a different participant's subscription by sharing a room owner.
 
-An event subscription is appropriate when domain services can publish changes. For a watch that cannot receive events, a cron trigger can check for changes periodically. For an externally sourced event use a unique `external_event_id`, preserve it on retry and retain the original payload. When HMAC is configured, sign the exact bytes sent to the event endpoint. Authentication and signature checks both apply.
+The corresponding browser path is `/bff/v1/triggers`. When organization RBAC applies, viewers may inspect their own triggers. Mutations, event ingestion and each personal execution step require at least the member role, including after worker takeover.
+
+Use an event subscription when a domain service can publish changes. For an externally sourced event use a unique `external_event_id`, preserve it on retry and retain the original payload. When HMAC is configured, sign the exact bytes sent to the event endpoint. Authentication and signature checks both apply.
 
 For example, send this object to `POST /v1/agent-api/triggers`, substituting an authorized session UUID.
 
 ```json
-{"session_id":"65ae7595-f734-4bb8-8c14-446632743441","agent_id":"dot-default","kind":"CRON","instruction":"Report actionable overnight failures","cron":"0 8 * * 1-5","timezone":"Asia/Shanghai","misfire_policy":"FIRE_ONCE_NOW","max_catchup_seconds":3600,"operation_id":"weekday-brief-v1"}
+{"session_id":"65ae7595-f734-4bb8-8c14-446632743441","agent_id":"dot-default","kind":"CRON","instruction":"Remind me to review overnight failures.","cron":"0 8 * * 1-5","timezone":"Asia/Shanghai","misfire_policy":"FIRE_ONCE_NOW","max_catchup_seconds":3600,"operation_id":"weekday-brief-v1"}
 ```
 
 Use a stable operation ID to retry a create. Read the trigger's ETag and send the same quoted revision in `If-Match` on update or cancellation. Cron defaults to UTC. The default catch-up window is one hour. Within that window `FIRE_ONCE_NOW` admits one missed firing and advances to the next future slot. `SKIP_MISSED` allows sub-minute polling delay and skips older slots. Event publishers POST `{"external_event_id":"change-854","payload":{"state":"ready"}}` to `/v1/agent-api/triggers/{trigger_id}/events`. The full body limit is 64 KiB. A signed subscription requires `X-Lamp-Signature-256` with `sha256=` followed by the hex HMAC-SHA256 digest of those exact bytes. Provision `stream_signing_keys` in the scheduler settings with a tenant or app, Agent allowlist, reference and secret environment-variable name. [Request and response schemas](../../api/openapi/v1/agent-api.yaml)
@@ -42,7 +53,9 @@ Use `schedule_wakeup` in reminder mode for an independent future action. Give it
 
 ## Proactive output
 
-A watch may need a model call and tools to decide whether an update matters. It uses the Agent's current grants and normal approval and quota checks. Tools that require a committed user-origin event cannot treat a scheduled instruction as that user input. The runtime keeps drafts and tool traffic out of visible history and SSE. Numeric model usage remains available.
+A personal run analyzes its instruction and the current event batch or explicitly selected snapshot. The model can report a finding to the owner or suppress it. It has no general tool access and cannot send messages to third parties. Only a personal cron trigger can request a fixed snapshot of Gmail unread counts or the next 24 hours of Calendar events. Runtime verifies the account, trigger revision and Agent grant before reading.
+
+A business watch may use the Agent's current tools under its application grant and normal approval and quota checks. Tools that require a committed user-origin event cannot treat a scheduled instruction as that user input. The runtime keeps drafts and tool traffic out of visible history and SSE. Numeric model usage remains available.
 
 Calling `suppress_proactive_output(reason)` completes the run with `COMPLETED_SUPPRESSED`. A valid suppression takes precedence over sibling proposals in the same tool batch, so they cause no external effects. The user sees no assistant message and the business app receives no `proactive.message` notification.
 

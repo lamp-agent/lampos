@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/pulse"
@@ -13,9 +16,11 @@ import (
 	"github.com/lamp-agent/lampos/pkg/fault"
 )
 
+const eventStatusRoute = "POST " + agentAPIPrefix + "/triggers/{trigger_id}/event-status"
+
 func (s *service) mountPulse(mux *http.ServeMux) {
 	const base = agentAPIPrefix + "/triggers"
-	for _, pattern := range []string{"GET " + base, "POST " + base, "GET " + base + "/{trigger_id}", "PUT " + base + "/{trigger_id}", "DELETE " + base + "/{trigger_id}", "POST " + base + "/{trigger_id}/events"} {
+	for _, pattern := range []string{"GET " + base, "POST " + base, "GET " + base + "/{trigger_id}", "PUT " + base + "/{trigger_id}", "DELETE " + base + "/{trigger_id}", "POST " + base + "/{trigger_id}/events", eventStatusRoute} {
 		mux.HandleFunc(pattern, s.authenticated(s.pulseHTTP))
 	}
 }
@@ -30,6 +35,7 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 	p := pulse.Caller{Owner: owner}
 	app, isApp := appCaller(ctx)
 	if isApp {
+		p.AnalysisOnly = app.Policy.Managed
 		p.ActorID, p.ActorType = app.Actor, app.ActorType
 		if p.ActorType == "" {
 			p.ActorType = "HUMAN"
@@ -37,6 +43,10 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 	}
 	allows := func(id string) bool { return !isApp || slices.Contains(app.Policy.Allowed, id) }
 	id := r.PathValue("trigger_id")
+	if r.Pattern == eventStatusRoute {
+		s.eventStatusHTTP(w, r, p, id, app.Policy.Allowed)
+		return
+	}
 	checkGrant := func() bool {
 		if !isApp {
 			return true
@@ -46,7 +56,7 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 			pulseError(w, err)
 			return false
 		}
-		if !allows(row.AgentID) {
+		if !allows(row.AgentID) || p.AnalysisOnly && (row.Kind != pulse.EventStream || row.SignedEvents) {
 			fail(w, api.ErrForbidden)
 			return false
 		}
@@ -80,6 +90,10 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 			return
 		}
 		signatures := r.Header.Values("X-Lamp-Signature-256")
+		if p.AnalysisOnly && len(signatures) != 0 {
+			fail(w, api.ErrForbidden)
+			return
+		}
 		if len(signatures) > 1 || len(r.Header.Get("X-Lamp-Signature-256")) > 80 {
 			fail(w, api.ErrInvalid)
 			return
@@ -88,6 +102,18 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 		if err != nil {
 			pulseBodyError(w, err)
 			return
+		}
+		if p.AnalysisOnly {
+			var ev pulse.Event
+			if decodeCallJSON(bytes.NewReader(raw), &ev) != nil || ev.TriggerRevision < 1 ||
+				!bytes.HasPrefix(bytes.TrimSpace(ev.Payload), []byte("{")) {
+				fail(w, api.ErrInvalid)
+				return
+			}
+			if ev.Adapter != "" {
+				fail(w, api.ErrForbidden)
+				return
+			}
 		}
 		rc, err := s.pulse.Ingest(ctx, p, id, raw, r.Header.Get("X-Lamp-Signature-256"))
 		if err != nil {
@@ -107,7 +133,7 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 			pulseError(w, err)
 			return
 		}
-		if !allows(row.AgentID) {
+		if !allows(row.AgentID) || p.AnalysisOnly && (row.Kind != pulse.EventStream || row.SignedEvents) {
 			fail(w, api.ErrForbidden)
 			return
 		}
@@ -122,6 +148,10 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 		}
 	}
 	filter := pulse.Filter{SessionID: query.Get("session_id"), AgentID: query.Get("agent_id"), Kind: query.Get("kind"), After: query.Get("after")}
+	if p.AnalysisOnly && (filter.Kind != pulse.EventStream || !validCallID(filter.SessionID) || !api.ValidAgentID(filter.AgentID)) {
+		fail(w, api.ErrInvalid)
+		return
+	}
 	if filter.AgentID != "" && !allows(filter.AgentID) {
 		fail(w, api.ErrForbidden)
 		return
@@ -139,11 +169,94 @@ func (s *service) pulseHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 		pulseError(w, err)
 		return
 	}
-	rows = slices.DeleteFunc(rows, func(t pulse.Trigger) bool { return !allows(t.AgentID) })
+	rows = slices.DeleteFunc(rows, func(t pulse.Trigger) bool {
+		return !allows(t.AgentID) || p.AnalysisOnly && (t.SessionID != filter.SessionID ||
+			t.AgentID != filter.AgentID || t.Kind != pulse.EventStream || t.SignedEvents)
+	})
 	for i := range rows {
 		rows[i].HMACSecretRef = ""
 	}
 	writeWorkbenchList(w, rows)
+}
+
+func (s *service) eventStatusHTTP(w http.ResponseWriter, r *http.Request, p pulse.Caller, id string, allowed []string) {
+	// A managed app has exactly one Agent. Pin it on the lookup so polling
+	// needs one Scheduler authorization and never fetches the instruction.
+	if !p.AnalysisOnly || p.ActorType != "HUMAN" || len(allowed) != 1 || !api.ValidAgentID(allowed[0]) ||
+		len(r.Header.Values("X-Lamp-Signature-256")) != 0 {
+		fail(w, api.ErrForbidden)
+		return
+	}
+	if !validCallID(id) || r.URL.RawQuery != "" {
+		fail(w, api.ErrInvalid)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, client.MaxEventBytes))
+	if err != nil {
+		pulseBodyError(w, err)
+		return
+	}
+	q, ok := decodeEventStatusLookup(raw, allowed[0])
+	if !ok {
+		fail(w, api.ErrInvalid)
+		return
+	}
+	reader, ok := s.pulse.(pulse.EventStatusReader)
+	if !ok {
+		pulseError(w, api.ErrUnavailable)
+		return
+	}
+	status, err := reader.EventStatus(r.Context(), p, id, q)
+	// During a rolling upgrade the Scheduler may reject the opt-in or
+	// silently omit the new field. Check local readers as well as RPC.
+	if errors.Is(err, api.ErrInvalid) || err == nil && !status.ValidFor(q) {
+		err = api.ErrUnavailable
+	}
+	if err != nil {
+		pulseError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+// Read scalar tokens so null cannot silently become false. Only the app's
+// installed Agent can be used, regardless of the request body.
+func decodeEventStatusLookup(raw []byte, agent string) (pulse.EventStatusQuery, bool) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	q := pulse.EventStatusQuery{AgentID: agent}
+	start, err := d.Token()
+	if err != nil || start != json.Delim('{') || !utf8.Valid(raw) {
+		return q, false
+	}
+	var seenReview bool
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return q, false
+		}
+		value, err := d.Token()
+		if err != nil {
+			return q, false
+		}
+		switch key {
+		case "external_event_id":
+			id, ok := value.(string)
+			if !ok || q.ExternalEventID != "" || !api.ValidExternalID(id) {
+				return q, false
+			}
+			q.ExternalEventID = id
+		case "include_review":
+			include, ok := value.(bool)
+			if !ok || seenReview {
+				return q, false
+			}
+			seenReview, q.IncludeReview = true, include
+		default:
+			return q, false
+		}
+	}
+	end, err := d.Token()
+	return q, err == nil && end == json.Delim('}') && q.ExternalEventID != "" && d.Decode(new(json.RawMessage)) == io.EOF
 }
 
 func (s *service) mutatePulse(w http.ResponseWriter, r *http.Request, p pulse.Caller, id string, revision int64, allows func(string) bool) {
@@ -167,6 +280,29 @@ func (s *service) mutatePulse(w http.ResponseWriter, r *http.Request, p pulse.Ca
 	if !allows(spec.AgentID) {
 		fail(w, api.ErrForbidden)
 		return
+	}
+	if p.AnalysisOnly {
+		if id != "" || spec.Kind != pulse.EventStream || spec.HMACSecretRef != "" || spec.Snapshot != nil {
+			fail(w, api.ErrForbidden)
+			return
+		}
+		if !validCallID(spec.SessionID) || !api.ValidExternalID(spec.OperationID) {
+			fail(w, api.ErrInvalid)
+			return
+		}
+	}
+	if snap := spec.Snapshot; snap != nil {
+		if spec.Kind != pulse.Cron || snap.Kind != pulse.SnapshotCalendar && snap.Kind != pulse.SnapshotGmail {
+			fail(w, api.ErrInvalid)
+			return
+		}
+		// Do not save a subscription the deployment cannot run. This
+		// configuration check does not replace the scheduler's account
+		// binding or Runtime's authorization at the time of the read.
+		if !s.config.supportsPulseSnapshotKind(snap.Kind) {
+			fail(w, api.ErrForbidden)
+			return
+		}
 	}
 	var row pulse.Trigger
 	var err error
@@ -200,6 +336,8 @@ func pulseError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, pulse.ErrRevisionConflict):
 		callProblem(w, 412, "trigger_revision_changed")
+	case errors.Is(err, pulse.ErrPendingEvents):
+		callProblem(w, 409, "trigger_pending_events")
 	case errors.Is(err, pulse.ErrNotFound):
 		callProblem(w, 404, "trigger_not_found")
 	case errors.Is(err, pulse.ErrBufferFull):

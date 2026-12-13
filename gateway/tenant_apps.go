@@ -37,6 +37,7 @@ type appPolicy struct {
 	ID      string   `json:"app_id"`
 	Allowed []string `json:"allowed_agent_ids"`
 	Daily   int64    `json:"daily_token_quota"`
+	Managed bool     `json:"developer_managed,omitempty"`
 }
 type tenantApp struct {
 	appPolicy
@@ -97,7 +98,7 @@ func loadTenantApp(c TenantAppConfig, getenv func(string) string) (tenantApp, er
 			return tenantApp{}, errors.New("invalid tenant application webhook or signing secret")
 		}
 	}
-	return tenantApp{appPolicy: appPolicy{c.ID, names, c.Daily}, settings: c, key: sha256.Sum256([]byte(raw)), signing: []byte(secret)}, nil
+	return tenantApp{appPolicy: appPolicy{ID: c.ID, Allowed: names, Daily: c.Daily}, settings: c, key: sha256.Sum256([]byte(raw)), signing: []byte(secret)}, nil
 }
 
 func (s *service) initTenantApps(ctx context.Context, getenv func(string) string) error {
@@ -152,6 +153,10 @@ func (s *service) provisionTenantApps(ctx context.Context, getenv func(string) s
 		for _, id := range ids {
 			a := reg.apps[id]
 			c := a.settings
+			var retired bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM developer_app_key_history WHERE key_fingerprint=sha256($1::bytea))`, a.key[:]).Scan(&retired); err != nil || retired {
+				return fmt.Errorf("tenant application %s: unavailable credential", id)
+			}
 			allowed, _ := json.Marshal(a.Allowed)
 			var override any
 			if c.InteropConfig != nil {
@@ -168,13 +173,13 @@ func (s *service) provisionTenantApps(ctx context.Context, getenv func(string) s
 			args := []any{id, c.Name, a.key[:], c.WebhookURL, sealed, string(allowed), a.Daily, c.Status, c.Revision, override, c.DataRegion}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tenant_apps(id,name,api_key_hash,webhook_url,webhook_signing_secret,allowed_agent_ids,daily_token_quota,status,revision,interop_config,data_region)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) ON CONFLICT(id) DO UPDATE SET
-    name=EXCLUDED.name,api_key_hash=EXCLUDED.api_key_hash,webhook_url=EXCLUDED.webhook_url,webhook_signing_secret=EXCLUDED.webhook_signing_secret,allowed_agent_ids=EXCLUDED.allowed_agent_ids,daily_token_quota=EXCLUDED.daily_token_quota,status=EXCLUDED.status,revision=EXCLUDED.revision,interop_config=EXCLUDED.interop_config,updated_at=now() WHERE tenant_apps.revision<EXCLUDED.revision AND tenant_apps.data_region=EXCLUDED.data_region`, args...)
+    name=EXCLUDED.name,api_key_hash=EXCLUDED.api_key_hash,webhook_url=EXCLUDED.webhook_url,webhook_signing_secret=EXCLUDED.webhook_signing_secret,allowed_agent_ids=EXCLUDED.allowed_agent_ids,daily_token_quota=EXCLUDED.daily_token_quota,status=EXCLUDED.status,revision=EXCLUDED.revision,interop_config=EXCLUDED.interop_config,updated_at=now() WHERE NOT tenant_apps.developer_managed AND tenant_apps.revision<EXCLUDED.revision AND tenant_apps.data_region=EXCLUDED.data_region`, args...)
 			if err != nil {
 				return fmt.Errorf("provision tenant application %s: database rejected configuration", id)
 			}
 			var matches, newer, exact bool
 			var stored []byte
-			err = tx.QueryRowContext(ctx, `SELECT revision>$9,webhook_signing_secret=$5,webhook_signing_secret,(name=$2 AND api_key_hash=$3 AND webhook_url=$4 AND allowed_agent_ids=$6::jsonb AND daily_token_quota=$7 AND status=$8 AND interop_config IS NOT DISTINCT FROM $10::jsonb AND data_region=$11) FROM tenant_apps WHERE id=$1`, args...).Scan(&newer, &exact, &stored, &matches)
+			err = tx.QueryRowContext(ctx, `SELECT revision>$9,webhook_signing_secret=$5,webhook_signing_secret,(name=$2 AND api_key_hash=$3 AND webhook_url=$4 AND allowed_agent_ids=$6::jsonb AND daily_token_quota=$7 AND status=$8 AND interop_config IS NOT DISTINCT FROM $10::jsonb AND data_region=$11) FROM tenant_apps WHERE id=$1 AND NOT developer_managed`, args...).Scan(&newer, &exact, &stored, &matches)
 			if err == nil && newer {
 				continue
 			}
@@ -201,8 +206,16 @@ func (s *service) provisionTenantApps(ctx context.Context, getenv func(string) s
 }
 
 type appLookup struct {
-	ID     string `json:"id,omitempty"`
-	Digest []byte `json:"digest,omitempty"`
+	ID              string `json:"id,omitempty"`
+	Digest          []byte `json:"digest,omitempty"`
+	SupportsManaged bool   `json:"supports_developer_apps,omitempty"`
+}
+
+// A pre-upgrade runtime only knows SHA256(raw header). Its lookup must not
+// authenticate a restricted key as an unrestricted operator credential.
+func developerAppVerifier(digest []byte) []byte {
+	hash := sha256.Sum256(append([]byte("\x00lamp/developer-app/v1\x00"), digest...))
+	return hash[:]
 }
 
 func (s *service) localAppPolicy(ctx context.Context, q appLookup) (appPolicy, error) {
@@ -213,6 +226,9 @@ func (s *service) localAppPolicy(ctx context.Context, q appLookup) (appPolicy, e
 	}
 	if (q.ID == "") == (len(q.Digest) == 0) || q.ID != "" && !validAppID(q.ID) || len(q.Digest) != 0 && len(q.Digest) != 32 {
 		return p, api.ErrInvalid
+	}
+	if q.SupportsManaged && q.ID != "" {
+		return p, api.ErrForbidden
 	}
 	if reg.store.DB == nil {
 		if q.ID != "" {
@@ -230,20 +246,40 @@ func (s *service) localAppPolicy(ctx context.Context, q appLookup) (appPolicy, e
 		return p, api.ErrForbidden
 	}
 	var fields []byte
-	query := "SELECT id,allowed_agent_ids,daily_token_quota FROM tenant_apps WHERE status='ACTIVE' AND "
-	var arg any = q.ID
+	query := `SELECT a.id,a.allowed_agent_ids,a.daily_token_quota,a.developer_managed,count(*) OVER() FROM tenant_apps a
+		WHERE a.status='ACTIVE' AND (NOT a.developer_managed OR lamp_business_agent_authorized(a.id,a.developer_agent_id,a.developer_user_id)) AND `
+	var args []any
 	if q.ID != "" {
-		query += "id=$1"
+		query += "a.id=$1"
+		args = []any{q.ID}
+	} else if q.SupportsManaged {
+		query += "((NOT a.developer_managed AND a.api_key_hash=$1) OR (a.developer_managed AND a.api_key_hash=$2))"
+		args = []any{q.Digest, developerAppVerifier(q.Digest)}
 	} else {
-		query += "api_key_hash=$1"
-		arg = q.Digest
+		query += "NOT a.developer_managed AND a.api_key_hash=$1"
+		args = []any{q.Digest}
 	}
-	err := reg.store.DB.QueryRowContext(ctx, query, arg).Scan(&p.ID, &fields, &p.Daily)
+	var matches int
+	err := reg.store.DB.QueryRowContext(ctx, query, args...).Scan(&p.ID, &fields, &p.Daily, &p.Managed, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, api.ErrForbidden
 	}
 	if err != nil {
 		return p, err
+	}
+	if matches != 1 {
+		return appPolicy{}, api.ErrForbidden
+	}
+	if p.Managed && s.config.OrganizationRBAC.Enabled {
+		var owner api.Scope
+		err = reg.store.DB.QueryRowContext(ctx, `SELECT u.tenant_subject,u.subject FROM tenant_apps a JOIN users u ON u.id=a.developer_user_id
+			WHERE a.id=$1 AND a.status='ACTIVE' AND NOT u.erasing`, p.ID).Scan(&owner.TenantID, &owner.UserID)
+		if err != nil || owner.Validate() != nil {
+			return appPolicy{}, api.ErrForbidden
+		}
+		if err = s.guardOrgRole(ctx, owner, "member"); err != nil {
+			return appPolicy{}, err
+		}
 	}
 	err = json.Unmarshal(fields, &p.Allowed)
 	return p, err

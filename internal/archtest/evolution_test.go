@@ -30,7 +30,7 @@ var synthesizer = boundary{
 		"io":                              {"EOF"},
 		"reflect":                         {"DeepEqual"},
 		module + "api":                    nil,
-		module + "api/evolution":          strings.Fields("HarnessTuning ParetoFeedback Policy Prompt Proposal SkillCrystallization Synthesis SynthesisRequest"),
+		module + "api/evolution":          strings.Fields("CanonicalEventPayload HarnessTuning ParetoFeedback Policy Prompt Proposal SkillCrystallization Synthesis SynthesisRequest ValidBusinessFeedbackReasons"),
 		module + "api/skillbundle":        strings.Fields("MediaType ObjectKey ValidName"),
 		module + "eval/harvester":         strings.Fields("Message RedactSecretsAndPII"),
 		module + "harness/skills/bundler": strings.Fields("Build Bundle CanonicalFile"),
@@ -61,9 +61,9 @@ var evaluator = boundary{
 		"fmt":                    {"Sprintf"},
 		"io":                     {"EOF"},
 		module + "api":           nil,
-		module + "api/evolution": strings.Fields("ArenaRequest Candidate ParetoFeedback Passed Rejected Scorecard"),
-		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver RunResult SecurityCounts TrialError TrialPassed TrialStatus"),
-		module + "eval/runner":   {"Options", "Run"},
+		module + "api/evolution": strings.Fields("AgentSuiteCase ArenaRequest FeedbackGate Candidate ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask Scorecard ValidAnswerSchema ValidEventDecision"),
+		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver RunResult SecurityCounts TrialError TrialFailed TrialPassed TrialStatus"),
+		module + "eval/runner":   {"DatasetHash", "Options", "Run"},
 		module + "eval/graders":  {"LLMJudgeGrader", "Pipeline", "ValidRubricCase"},
 		anchorCatalog:            {"Loader"},
 	},
@@ -223,6 +223,24 @@ func TestArenaUsesFrozenGrader(t *testing.T) {
 		}
 		if got := evaluator.checkUses(file); (len(got) == 0) != want {
 			t.Errorf("%s: %v", expr, got)
+		}
+	}
+}
+
+func TestArenaReceivesDecisionRequirementsOnly(t *testing.T) {
+	const header = "package sample\nimport e \"" + module + "api/evolution\"\nvar result = e."
+	for expr, allowed := range map[string]bool{
+		"FeedbackGate(0)": true, "RequireMissedAlert": true, "RequireUnwantedAlert": true,
+		"RequireWrongTool": true, "RequireIncorrectAnswer": true, "RequireMissedContext": true, "RequireIncompleteTask": true,
+		"FeedbackRequirements": false,
+		"ReviewedDecisions":    false, "Campaign{}": false, "BriefingTrial{}": false, "Lease{}": false,
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "arena.go", header+expr, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issues := evaluator.checkUses(file); (len(issues) == 0) != allowed {
+			t.Errorf("unexpected Arena access for %s: %v", expr, issues)
 		}
 	}
 }

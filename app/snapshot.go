@@ -15,25 +15,34 @@ const snapshotWindow = 128
 // sealed pages are immutable. Every UI sequence belongs to exactly one page
 // even when two processes ingest simultaneously or a card completes late.
 type records struct {
-	ctx   context.Context
-	key   string
-	local *bolt.Bucket
-	sql   *sql.Tx
+	ctx       context.Context
+	key       string
+	local     *bolt.Bucket
+	sql       *sql.Tx
+	pageBytes int
 }
 
 func (r records) events(after uint64, limit int) ([]UIEvent, error) {
 	out := make([]UIEvent, 0)
+	size := 0
+	fits := func(b []byte) bool {
+		return r.pageBytes <= 0 || len(out) == 0 || size+len(b) <= r.pageBytes
+	}
 	add := func(b []byte) error {
 		var e UIEvent
 		if err := json.Unmarshal(b, &e); err != nil {
 			return err
 		}
 		out = append(out, e)
+		size += len(b)
 		return nil
 	}
 	if r.local != nil {
 		c := r.local.Cursor()
 		for k, v := c.Seek(sequenceKey(after + 1)); len(k) == 8 && len(out) < limit; k, v = c.Next() {
+			if !fits(v) {
+				break
+			}
 			if err := add(v); err != nil {
 				return nil, err
 			}
@@ -49,6 +58,9 @@ func (r records) events(after uint64, limit int) ([]UIEvent, error) {
 	for rows.Next() {
 		if err = rows.Scan(&raw); err != nil {
 			return nil, err
+		}
+		if !fits(raw) {
+			break
 		}
 		if err = add(raw); err != nil {
 			return nil, err

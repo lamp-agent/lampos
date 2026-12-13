@@ -203,7 +203,7 @@ var neutralEvents = map[string]eventProjection{
 	"model.started":                   {"agent.model.started", "step"},
 	"model.usage":                     {"agent.model.usage", "step usage"},
 	"turn.started":                    {"agent.run.started", "step event_id"},
-	"turn.completed":                  {"agent.run.completed", "step event_id text"},
+	"turn.completed":                  {"agent.run.completed", "step event_id text personal_pulse"},
 	"turn.failed":                     {"agent.run.failed", "step event_id code"},
 	"tool.call":                       {"agent.tool.proposed", toolFields},
 	"tool.result":                     {"agent.tool.completed", toolFields + " result"},

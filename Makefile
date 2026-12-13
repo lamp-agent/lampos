@@ -45,6 +45,10 @@ eval-smoke:
 evolution-e2e:
 	python3 deploy/tests/phase19_evolution.py
 
+.PHONY: platform-e2e
+platform-e2e:
+	python3 deploy/tests/creator_platform.py
+
 .PHONY: browser-workflow-e2e
 browser-workflow-e2e:
 	@test "$$(uname -s)" = Linux && test "$$(id -u)" = 0 || { echo 'Use an isolated Linux guest as root for this fixture.' >&2; exit 1; }

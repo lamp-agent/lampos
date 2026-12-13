@@ -45,9 +45,10 @@ const pgOwnedDot = "SELECT d.id FROM dots d JOIN users u ON u.id=d.user_id WHERE
 // Resolve the stable behavior pin only while that revision remains eligible.
 const sessionPinJoin = ` LEFT JOIN agent_versions pin ON pin.agent_id=s.agent_id AND pin.version=s.evolution_version
  AND NOT pin.rolled_back AND pin.lifecycle_state IN ('ACTIVE','CANARY','ARCHIVED')
- AND EXISTS(SELECT 1 FROM agent_definitions definition JOIN users creator ON creator.id=definition.owner_user_id
+ AND CASE WHEN s.app_id IS NOT NULL THEN lamp_business_session_authorized(s.id)
+ ELSE EXISTS(SELECT 1 FROM agent_definitions definition JOIN users creator ON creator.id=definition.owner_user_id
  JOIN dots room ON room.id=s.dot_id JOIN users participant ON participant.id=room.user_id AND participant.tenant_id=creator.tenant_id
- WHERE definition.id=s.agent_id) `
+ WHERE definition.id=s.agent_id) END `
 
 // A revoked immutable pin must never silently fall through to the active release.
 const sessionAgentJoin = ` JOIN agent_versions v ON v.agent_id=s.agent_id AND

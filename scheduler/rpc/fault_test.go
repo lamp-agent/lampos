@@ -56,3 +56,16 @@ func TestFailureSurvivesSchedulerRPC(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingEventsConflictSurvivesRPC(t *testing.T) {
+	server := httptest.NewServer(rpc.NewHandler(failedControl{cause: pulse.ErrPendingEvents}, fixtureVerifier{}))
+	defer server.Close()
+	c, err := client.New(server.URL, func() (string, error) { return "fixture", nil }, server.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Get(t.Context(), pulse.Caller{Owner: api.Scope{TenantID: "tenant", UserID: "user"}}, "trigger")
+	if !errors.Is(err, pulse.ErrPendingEvents) || !errors.Is(err, api.ErrConflict) {
+		t.Errorf("RPC lost pending event conflict: %v", err)
+	}
+}

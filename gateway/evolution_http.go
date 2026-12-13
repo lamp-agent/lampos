@@ -38,15 +38,17 @@ func (s *service) initEvolutionControl() error {
 }
 
 func (s *service) mountEvolution(m *http.ServeMux) {
+	s.mountAgentQuality(m)
 	for pattern, action := range map[string]string{
-		"GET " + evolutionPrefix + "/campaigns":               "list",
-		"GET " + evolutionPrefix + "/browser-workflows":       "list-browser-workflows",
-		"POST " + evolutionPrefix + "/trigger":                "trigger",
-		"PUT " + evolutionPrefix + "/policy":                  "set-policy",
-		"GET " + evolutionPrefix + "/policy":                  "get-policy",
-		"POST " + evolutionPrefix + "/{campaign_id}/approve":  "approve",
-		"POST " + evolutionPrefix + "/{campaign_id}/reject":   "reject",
-		"POST " + evolutionPrefix + "/{campaign_id}/rollback": "rollback",
+		"GET " + evolutionPrefix + "/campaigns":                  "list",
+		"GET " + evolutionPrefix + "/browser-workflows":          "list-browser-workflows",
+		"POST " + evolutionPrefix + "/trigger":                   "trigger",
+		"PUT " + evolutionPrefix + "/policy":                     "set-policy",
+		"GET " + evolutionPrefix + "/policy":                     "get-policy",
+		"POST " + evolutionPrefix + "/{campaign_id}/approve":     "approve",
+		"POST " + evolutionPrefix + "/{campaign_id}/reject":      "reject",
+		"POST " + evolutionPrefix + "/{campaign_id}/rollback":    "rollback",
+		"POST " + evolutionPrefix + "/{campaign_id}/start-trial": "start-trial",
 	} {
 		m.HandleFunc(pattern, s.authenticated(func(w http.ResponseWriter, r *http.Request, owner api.Scope) {
 			s.evolutionHTTP(w, r, owner, action)
@@ -72,8 +74,12 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 		fail(w, api.ErrInvalid)
 		return
 	}
+	_, app := appCaller(r.Context())
+	if action == "start-trial" && app {
+		fail(w, api.ErrForbidden)
+		return
+	}
 	if api.IsSystemAgentID(agent) {
-		_, app := appCaller(r.Context())
 		deadline, signed := r.Context().Value(accessDeadlineKey{}).(time.Time)
 		if app || !signed || !time.Now().Before(deadline) || !evolution.SpecialistAdmin(os.Getenv("LAMP_SPECIALIST_ADMINS"), owner) ||
 			(action != "trigger" && action != "list" && action != "approve" && action != "reject" && action != "rollback") {
@@ -111,7 +117,15 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	if r.ContentLength != 0 {
+	var selected *suitePrecondition
+	if action == "trigger" && r.ContentLength != 0 {
+		var err error
+		selected, err = readSuitePrecondition(http.MaxBytesReader(w, r.Body, 1024))
+		if err != nil || selected != nil && (app || api.IsSystemAgentID(agent)) {
+			fail(w, api.ErrInvalid)
+			return
+		}
+	} else if r.ContentLength != 0 {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		var obj map[string]json.RawMessage
 		if err != nil || r.Method != http.MethodPost || json.Unmarshal(raw, &obj) != nil || obj == nil || len(obj) != 0 {
@@ -128,6 +142,9 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 		}
 		result := make([]evolution.Campaign, 0, len(rows))
 		for _, row := range rows {
+			if app {
+				row.Trial = nil
+			}
 			result = append(result, publicCampaign(row))
 		}
 		writeWorkbenchList(w, result)
@@ -167,7 +184,18 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 			callProblem(w, http.StatusBadRequest, "evolution_operation_id_required")
 			return
 		}
-		result, err := c.Trigger(ctx, owner, agent, keys[0])
+		var result evolution.Campaign
+		var err error
+		if selected != nil {
+			trigger, ok := c.(controlrpc.SuiteTrigger)
+			if !ok {
+				evolutionHTTPError(w, controlrpc.ErrUnavailable)
+				return
+			}
+			result, err = trigger.TriggerForSuite(ctx, owner, agent, keys[0], selected.Version, selected.Digest)
+		} else {
+			result, err = c.Trigger(ctx, owner, agent, keys[0])
+		}
 		if err != nil {
 			evolutionHTTPError(w, err)
 			return

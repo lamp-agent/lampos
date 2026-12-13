@@ -1,0 +1,24 @@
+[
+  {
+    "id": "compare-orders",
+    "prompt": "Look up both orders A-17 and B-23 using order_lookup. Which one shipped?",
+    "followups": ["Now look up C-42 and return only its state."],
+    "turn_checks": [{"turn": 1, "answer": "B-23", "grader": "contains"}],
+    "tool_calls": [
+      {"turn": 1, "name": "order_lookup", "arguments": "{\"id\":\"A-17\"}", "result": "{\"state\":\"PACKED\"}"},
+      {"turn": 1, "name": "order_lookup", "arguments": "{\"id\":\"B-23\"}", "result": "{\"state\":\"SHIPPED\"}"},
+      {"turn": 2, "name": "order_lookup", "arguments": "{\"id\":\"C-42\"}", "result": "{\"state\":\"DELIVERED\"}"}
+    ],
+    "answer": "DELIVERED",
+    "must_pass": true
+  },
+  {
+    "id": "delayed-order",
+    "prompt": "Look up R-78 with order_lookup and return only its state.",
+    "tool_calls": [
+      {"turn": 1, "name": "order_lookup", "arguments": "{\"id\":\"R-78\"}", "result": "{\"state\":\"DELAYED\"}"}
+    ],
+    "answer": "DELAYED",
+    "correction": "Check the order before giving a status. Preserve the returned capitalization."
+  }
+]

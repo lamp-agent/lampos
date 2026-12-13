@@ -28,7 +28,7 @@ export interface Blueprint {
   ifc_policy: "STRICT_HITL" | "CLEAN_ROOM_VERIFY_THEN_HITL" | "AUDIT_ONLY";
   block_unaligned: boolean;
   allowed_egress_domains: string[];
-  remote_tools?: { name: string; untrusted_output?: boolean }[];
+  remote_tools?: { name: string; parameters_schema?: unknown; untrusted_output?: boolean }[];
   handoff_agent_ids: string[];
   delegation_contract?: { input_schema: unknown; output_schema: unknown; max_summary_tokens: number };
 }

@@ -34,6 +34,9 @@ class ModelFixture(Model):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.complete(req)
+
+    def complete(self, req):
         messages = req["messages"]
         model = req["model"]
         all_text = json.dumps(messages)
@@ -76,6 +79,9 @@ class ModelFixture(Model):
                                                    "reference_paths": ["references/notes.md"]}]})
             else:
                 answer = "md"
+        self.respond(req, answer, tool)
+
+    def respond(self, req, answer, tool=None):
         usage = {"prompt_tokens": 120, "completion_tokens": 10, "total_tokens": 130}
         message = {"content": answer}
         reason = "stop"
@@ -105,7 +111,7 @@ class ModelFixture(Model):
 
 def set_policy(studio, token):
     data = {"enabled": True, "mode": "SUGGEST_ONLY", "allowed_targets": ["PROMPT", "SKILL_CRYSTALLIZATION"],
-            "canary_traffic_pct": 20, "min_canary_runs": 20, "max_friction_rate_delta": 0.1,
+            "canary_traffic_pct": 20, "min_canary_runs": 20, "max_canary_days": 30, "max_friction_rate_delta": 0.1,
             "signal_threshold": 3, "candidate_count": 2, "max_prompt_growth_pct": 15,
             "min_targeted_gain": 0.25, "max_anchor_drop": 0, "max_token_growth_pct": 200,
             "max_latency_growth_pct": 1000}
@@ -188,14 +194,26 @@ def scenario(env, model):
     check(len(model.architect_inputs) == 1 and "editor@example.net" not in str(model.architect_inputs)
           and "markdown" not in str(model.architect_inputs).lower(), "source identity or oracle entered architect inputs")
     check(post(studio + "/" + cid + "/approve", {})["rollout_status"] == "CANARY_ACTIVE", "approval failed")
+    start_trial = studio + "/" + cid + "/start-trial"
+    check(status(start_trial, token=env.auth("other"), data={}) in (403, 404),
+          "non-creator opened comparison tasks")
+    trial = post(start_trial, {})["trial"]
+    check(post(start_trial, {})["trial"] == trial, "retry changed the comparison tasks or deadline")
+    check(trial["deadline"] and (trial["baseline_runs"], trial["candidate_runs"]) == (0, 0),
+          "comparison tasks counted as runs or omitted the rollback deadline")
+    for arm, version in (("baseline", 1), ("candidate", winner)):
+        room = call(env.bff + "/sessions/" + trial[arm + "_session_id"], token=owner)
+        check(room["id"] != env.primary_session_id and room["agent_version"] == version
+              and room["kind"] == "TASK_SUBSESSION" and room["status"] == "ACTIVE",
+              "comparison task missing or bound to the wrong revision")
 
     sample = [post(agent_url + "/sessions", {}) for _ in range(64)]
     canaries = [s for s in sample if s["agent_version"] == winner]
     controls = [s for s in sample if s["agent_version"] == 1]
     check(canaries and controls and len(canaries) + len(controls) == len(sample), "expected both assigned cohorts")
     check(call(rooms + env.primary_session_id, token=owner)["agent_version"] == 1, "existing session moved")
-    completed(run(controls[0]["id"], "Confirm this control is ready."))
-    canary_run = run(canaries[0]["id"], "What is the requested document format for this project?")
+    completed(run(trial["baseline_session_id"], "Confirm this control is ready."))
+    canary_run = run(trial["candidate_session_id"], "What is the requested document format for this project?")
     completed(canary_run)
     check("fixture-live" in model.skill_reads, "live canary did not read the same CAS reference")
     run_uuid = str(uuid.UUID(canary_run))
@@ -203,6 +221,11 @@ def scenario(env, model):
     # source timestamp the feedback transaction's observed_at in PostgreSQL.
     until(lambda: table_count(env.dsn, f"SELECT count(*) FROM evolution_run_outcomes WHERE run_id='{run_uuid}'") == 1,
           "terminal canary receipt projected before owner feedback")
+    def both_projected():
+        evidence = campaign("CANARY_ACTIVE")["trial"]
+        return evidence["baseline_runs"] == 1 and evidence["candidate_runs"] == 1
+
+    until(both_projected, "one terminal run in each comparison arm")
     feedback = neutral + "/runs/" + canary_run + "/feedback"
     check(status(feedback, token=env.auth("other"), data={"rating": "negative"}) in (403, 404),
           "foreign owner supplied feedback")
@@ -228,6 +251,9 @@ def scenario(env, model):
           "rollback erased the historical session assignment")
     check(call(rooms + original_canary, token=owner)["agent_version"] == 1,
           "an existing session could still execute a rolled-back revision")
+    check(call(rooms + trial["candidate_session_id"], token=owner)["agent_version"] == 1
+          and status(start_trial, token=owner, data={}) == 409,
+          "trial access ignored rollback")
     print(f"target 0→1, anchor 1, security 1; {len(canaries)}/{len(sample)} new sessions pinned to v{winner}; "
           "watchdog rolled back; 32/32 subsequent sessions used v1", flush=True)
     print(f"Feedback source row to rollback row: {database_us / 1000:.3f} ms (PostgreSQL clock). "

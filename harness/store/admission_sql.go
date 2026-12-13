@@ -12,6 +12,7 @@ import (
 )
 
 var ErrSessionWriteLost = errors.New("session write lock lost")
+var ErrSessionWriteCapacity = errors.New("session write connection wait limit reached")
 
 type lockQueries struct {
 	acquire, release, owns string
@@ -23,10 +24,10 @@ func discardWriteConn(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }
 
-func acquireWrite(ctx context.Context, pool *sql.DB, key any, queries lockQueries) (*sql.Conn, error) {
+func (a *PostgresAdmission) acquireWrite(ctx context.Context, key any, queries lockQueries) (*sql.Conn, error) {
 	delay := 10 * time.Millisecond
 	for {
-		conn, err := pool.Conn(ctx)
+		conn, err := a.borrow(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("open session write lock connection: %w", err)
 		}
@@ -104,14 +105,14 @@ func monitorWrite(ctx context.Context, conn *sql.Conn, key any, queries lockQuer
 	}
 }
 
-func withSQLAdmission(ctx context.Context, locks *sql.DB, owner api.Scope, id string, key any, queries lockQueries, fn func(context.Context) error) (err error) {
+func (a *PostgresAdmission) withSQLAdmission(ctx context.Context, owner api.Scope, id string, key any, queries lockQueries, fn func(context.Context) error) (err error) {
 	if err := validateWrite(ctx, owner, id, fn); err != nil {
 		return err
 	}
-	if locks == nil {
+	if a.locks == nil {
 		return fmt.Errorf("%w: missing dedicated admission pool", api.ErrInvalid)
 	}
-	conn, err := acquireWrite(ctx, locks, key, queries)
+	conn, err := a.acquireWrite(ctx, key, queries)
 	if err != nil {
 		return err
 	}

@@ -93,6 +93,7 @@ func TestConfiguredMCPStreamableHTTP(t *testing.T) {
 mcp:
   - name: greet
     transport: streamable_http
+    protocol_version: "2025-11-25"
     url: %q
     timeout: 1s
     untrusted_output: true
@@ -121,14 +122,18 @@ mcp:
 		t.Fatal(string(raw), err)
 	}
 	_, err = c.Invoke(context.Background(), api.Scope{TenantID: "t", UserID: "other"}, providers.ToolCall{Name: list[1].Name, Arguments: "{}"})
-	if !errors.Is(err, api.ErrForbidden) || closed.Load() != 2 || executed.Load() != 1 {
+	if closed.Load() != 0 {
+		t.Fatal("MCP session closed before registry drain")
+	}
+	c.(*mcpComposite).remote.Close()
+	if !errors.Is(err, api.ErrForbidden) || closed.Load() != 1 || executed.Load() != 1 {
 		t.Fatal(err, closed.Load(), executed.Load())
 	}
 }
 
 func TestMCPHTTPRejectsUnmatchedSSE(t *testing.T) {
 	h := mcpHTTP{}
-	_, err := h.events(context.Background(), strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"), json.RawMessage("1"))
+	_, err := h.events(context.Background(), strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"), json.RawMessage("1"), "")
 	if err == nil {
 		t.Fatal("accepted mismatched response")
 	}
@@ -179,7 +184,7 @@ func TestMCPHTTPStopsWhileWaitingToResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	h := mcpHTTP{}
-	_, err := h.events(ctx, strings.NewReader("id: pending\ndata:\nretry: 600000\n\n"), json.RawMessage("1"))
+	_, err := h.events(ctx, strings.NewReader("id: pending\ndata:\nretry: 600000\n\n"), json.RawMessage("1"), "")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting for the cursor should honor the caller's deadline: %v", err)
 	}

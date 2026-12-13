@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
 import tempfile
+from typing import Callable
 import uuid
 
 from phase4_recovery import ROOT, base, call, cluster, database, free_ports
@@ -23,6 +24,7 @@ class EvolutionStack:
     agent_id: str
     primary_session_id: str
     _tokens: dict = field(repr=False)
+    restart_runtime: Callable[[], None] = field(repr=False)
 
     def auth(self, handle="owner"):
         return self._tokens[handle]
@@ -33,7 +35,7 @@ class EvolutionStack:
 
 
 @contextlib.contextmanager
-def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, configure=None):
+def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, configure=None, lumi_id=None):
     """Start a private tenant specialist and open its first task through the public API.
 
     model is the HTTP server returned by phase4_recovery.listen. Its request
@@ -73,11 +75,21 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
 
         runtime, _, gateway, _, tickets, launch = cluster(stack, work, dsn, mode, model, setup)
         sched, evolved, app = free_ports(3)
-        launch("runtime", "runtime", runtime)
+        worker = launch("runtime", "runtime", runtime)
+
+        def restart_runtime():
+            # Apply deployment grants for an app whose ID was assigned by
+            # the public API. Keep the original port, database and identity.
+            nonlocal worker
+            worker.terminate()
+            worker.wait(timeout=30)
+            worker = launch("runtime", "runtime-reconfigured", runtime)
+
         launch("scheduler", "scheduler", sched)
         launch("evolved", "evolved", evolved)
         launch("gateway", "gateway", gateway)
-        bff, _ = start_app(stack, work, base(gateway), app, model)
+        lumi = (mode + "-owner", "same-subject", lumi_id) if lumi_id else None
+        bff, _ = start_app(stack, work, base(gateway), app, model, lumi=lumi)
         tokens = {}
         for handle, ticket in tickets.items():
             tokens[handle] = call(bff + "/auth/passwordless", data={"handle": handle, "bootstrap_token": ticket})["access_token"]
@@ -88,9 +100,9 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
             "tool_policy": {"allowed_tools": tools, "always_loaded_tools": tools},
             "sandbox_policy": "NONE",
         }
-        agents = base(gateway) + "/v1/agents"
+        agents = base(gateway) + "/v1/agent-api/agents"
         call(agents, token=tokens["owner"], data={"agent_id": agent_id, "archetype": "TASK_SPECIALIST",
              "visibility": "PRIVATE", "version": version})
         session = call(agents + "/" + agent_id + "/sessions", token=tokens["owner"], data={})["id"]
         yield EvolutionStack(work, dsn, base(gateway), base(runtime), base(sched), base(evolved),
-                             bff, agent_id, session, tokens)
+                             bff, agent_id, session, tokens, restart_runtime)

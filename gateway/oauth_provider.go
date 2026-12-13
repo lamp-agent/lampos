@@ -33,6 +33,8 @@ type connectorProvider struct {
 	ConnectorOAuthConfig
 	secret   string
 	insecure bool
+	mcp      *MCPConfig
+	binding  string
 }
 
 func connectorProviders(config []ConnectorOAuthConfig, roles Roles, getenv func(string) string) (map[string]connectorProvider, error) {
@@ -123,6 +125,9 @@ func (p connectorProvider) authorizeURL(state, challenge string, scopes []string
 		query.Set("access_type", "offline")
 		query.Set("prompt", "consent")
 	}
+	if p.mcp != nil {
+		query.Set("resource", p.mcp.URL)
+	}
 	return p.AuthorizeURL + "?" + query.Encode()
 }
 
@@ -145,7 +150,10 @@ func (p connectorProvider) exchange(ctx context.Context, client *http.Client, co
 	if refresh != "" {
 		form = map[string]string{"client_id": p.ClientID, "client_secret": p.secret, "grant_type": "refresh_token", "refresh_token": refresh}
 	}
-	if p.Provider == "slack" {
+	if p.mcp != nil {
+		form["resource"] = p.mcp.URL
+	}
+	if p.Provider == "slack" || p.mcp != nil && p.secret == "" {
 		delete(form, "client_secret")
 	}
 	contentType := "application/x-www-form-urlencoded"
@@ -215,6 +223,9 @@ func (p connectorProvider) exchange(ctx context.Context, client *http.Client, co
 		if err != nil || !scopesContain(scopes, granted) {
 			return connectorTokens{}, nil, errConnectorToken
 		}
+	}
+	if p.mcp != nil && (!strings.EqualFold(tokens.TokenType, "Bearer") || !slices.Equal(scopes, granted)) {
+		return connectorTokens{}, nil, errConnectorToken
 	}
 	return tokens, granted, nil
 }

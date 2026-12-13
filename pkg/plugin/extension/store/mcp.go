@@ -32,7 +32,27 @@ func (m *MemoryMCPHub) RegisterMCP(ctx context.Context, owner api.Scope, record 
 		m.records[owner] = make(map[string]MCPRegistration)
 	}
 	record.AgentIDs = slices.Clone(record.AgentIDs)
+	if prior := m.records[owner][record.ServerID]; prior.Generation != "" && record.Generation != "" &&
+		prior.Endpoint == record.Endpoint && slices.Equal(prior.AgentIDs, record.AgentIDs) {
+		record.Generation = prior.Generation
+	}
 	m.records[owner][record.ServerID] = record
+	return nil
+}
+
+func (m *MemoryMCPHub) RemoveMCP(ctx context.Context, owner api.Scope, server string) error {
+	if err := owner.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delete(m.records[owner], server)
+	if len(m.records[owner]) == 0 {
+		delete(m.records, owner)
+	}
 	return nil
 }
 
@@ -61,10 +81,13 @@ func (p *postgres) RegisterMCP(ctx context.Context, owner api.Scope, record MCPR
 	if err != nil {
 		return err
 	}
-	result, err := p.db.ExecContext(ctx, `INSERT INTO owner_mcp_servers (user_id,server_id,endpoint,agent_ids)
-		SELECT id,$3,$4,$5::jsonb FROM users WHERE tenant_id=sha256(convert_to($1,'UTF8')) AND subject=$2 AND NOT erasing
-		ON CONFLICT(user_id,server_id) DO UPDATE SET endpoint=EXCLUDED.endpoint, agent_ids=EXCLUDED.agent_ids`,
-		owner.TenantID, owner.UserID, record.ServerID, record.Endpoint, string(agents))
+	result, err := p.db.ExecContext(ctx, `INSERT INTO owner_mcp_servers AS prior (user_id,server_id,endpoint,agent_ids,generation)
+		SELECT id,$3,$4,$5::jsonb,NULLIF($6,'')::uuid FROM users WHERE tenant_id=sha256(convert_to($1,'UTF8')) AND subject=$2 AND NOT erasing
+		ON CONFLICT(user_id,server_id) DO UPDATE SET endpoint=EXCLUDED.endpoint, agent_ids=EXCLUDED.agent_ids,
+		generation=CASE WHEN prior.generation IS NOT NULL AND EXCLUDED.generation IS NOT NULL AND
+			prior.endpoint=EXCLUDED.endpoint AND prior.agent_ids=EXCLUDED.agent_ids
+			THEN prior.generation ELSE EXCLUDED.generation END`,
+		owner.TenantID, owner.UserID, record.ServerID, record.Endpoint, string(agents), record.Generation)
 	if err != nil {
 		return err
 	}
@@ -75,11 +98,21 @@ func (p *postgres) RegisterMCP(ctx context.Context, owner api.Scope, record MCPR
 	return err
 }
 
+func (p *postgres) RemoveMCP(ctx context.Context, owner api.Scope, server string) error {
+	if err := owner.Validate(); err != nil {
+		return err
+	}
+	_, err := p.db.ExecContext(ctx, `DELETE FROM owner_mcp_servers s USING users u
+		WHERE u.id=s.user_id AND u.tenant_id=sha256(convert_to($1,'UTF8')) AND u.subject=$2 AND NOT u.erasing AND s.server_id=$3`,
+		owner.TenantID, owner.UserID, server)
+	return err
+}
+
 func (p *postgres) ListMCP(ctx context.Context, owner api.Scope) ([]MCPRegistration, error) {
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT s.server_id,s.endpoint,s.agent_ids FROM owner_mcp_servers s
+	rows, err := p.db.QueryContext(ctx, `SELECT s.server_id,s.endpoint,s.agent_ids,coalesce(s.generation::text,'') FROM owner_mcp_servers s
 		JOIN users u ON u.id=s.user_id WHERE u.tenant_id=sha256(convert_to($1,'UTF8')) AND u.subject=$2 AND NOT u.erasing
 		ORDER BY s.server_id`, owner.TenantID, owner.UserID)
 	if err != nil {
@@ -90,7 +123,7 @@ func (p *postgres) ListMCP(ctx context.Context, owner api.Scope) ([]MCPRegistrat
 	for rows.Next() {
 		var record MCPRegistration
 		var agents []byte
-		if err := rows.Scan(&record.ServerID, &record.Endpoint, &agents); err != nil {
+		if err := rows.Scan(&record.ServerID, &record.Endpoint, &agents, &record.Generation); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(agents, &record.AgentIDs); err != nil {

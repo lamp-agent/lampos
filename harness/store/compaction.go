@@ -142,7 +142,7 @@ func (c Compactor) Compact(ctx context.Context, s harness.Session, w harness.Win
 		payload.Previous = w.Summary.Text
 		untrusted = w.Summary.DataSource(s) != ""
 	}
-	guidanceCalls := make(map[string]bool)
+	transientCalls := make(map[string]string)
 	for _, e := range w.Events[:cut] {
 		untrusted = untrusted || e.DataSource(s) != ""
 		var tool json.RawMessage
@@ -153,15 +153,22 @@ func (c Compactor) Compact(ctx context.Context, s harness.Session, w harness.Win
 				return none, err
 			}
 			if msg.Role == api.Assistant {
-				clear(guidanceCalls)
-				for _, c := range msg.ToolCalls {
-					guidanceCalls[c.ID] = c.Name == "load_skills"
+				clear(transientCalls)
+				for i, c := range msg.ToolCalls {
+					switch c.Name {
+					case "load_skills":
+						transientCalls[c.ID] = "Skill guidance requested; reload with load_skills when needed."
+					case "search_memory", "memory_search", "save_memory":
+						// A later deletion must not be defeated by a summary
+						// containing an old query, saved payload, or receipt.
+						transientCalls[c.ID] = "Memory operation completed. Search memory for current evidence."
+						msg.ToolCalls[i].Arguments = "{}"
+						tool, _ = json.Marshal(msg)
+					}
 				}
 			}
-			if msg.Role == api.Tool && guidanceCalls[msg.ToolCallID] {
-				// Skill guides have independent leases. A durable summary must
-				// not turn their temporary instructions into permanent history.
-				msg.Parts = []providers.Part{{Text: "Skill guidance requested; reload with load_skills when needed."}}
+			if msg.Role == api.Tool && transientCalls[msg.ToolCallID] != "" {
+				msg.Parts = []providers.Part{{Text: transientCalls[msg.ToolCallID]}}
 				tool, _ = json.Marshal(msg)
 			}
 		}

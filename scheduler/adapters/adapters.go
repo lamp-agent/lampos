@@ -178,11 +178,22 @@ func github(_ context.Context, in Input) (json.RawMessage, error) {
 		Sender struct {
 			Login string `json:"login"`
 		} `json:"sender"`
+		Issue *struct {
+			Number int64  `json:"number"`
+			Title  string `json:"title"`
+		} `json:"issue"`
 	}
 	if json.Unmarshal(in.Payload, &event) != nil || event.Repository.FullName == "" || (event.Action == "" && event.Ref == "") {
 		return nil, api.ErrInvalid
 	}
-	return json.Marshal(map[string]string{"source": "github", "repository": event.Repository.FullName, "action": event.Action, "ref": event.Ref, "sender": event.Sender.Login})
+	out := map[string]any{"source": "github", "repository": event.Repository.FullName, "action": event.Action, "ref": event.Ref, "sender": event.Sender.Login}
+	if issue := event.Issue; issue != nil {
+		if issue.Number <= 0 || len(issue.Title) > 4096 {
+			return nil, api.ErrInvalid
+		}
+		out["issue_number"], out["title"] = issue.Number, issue.Title
+	}
+	return json.Marshal(out)
 }
 
 func slack(_ context.Context, in Input) (json.RawMessage, error) {

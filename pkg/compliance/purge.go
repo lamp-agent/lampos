@@ -119,6 +119,9 @@ func PurgeSQL(ctx context.Context, tx *sql.Tx, owner api.Scope) error {
 		`DELETE FROM friction_signals WHERE user_id=$1`,
 		`DELETE FROM evolution_candidates WHERE campaign_id IN (SELECT id FROM evolution_campaigns WHERE user_id=$1)`,
 		`DELETE FROM evolution_campaigns WHERE user_id=$1`,
+		// Immutable suite versions require this active claim. Evaluation
+		// jobs cascade only after the last campaign pin has been removed.
+		`DELETE FROM evolution_agent_suites WHERE user_id=$1`,
 		`DELETE FROM speculative_mutations WHERE user_id=$1`,
 		`DELETE FROM session_timeline_operations WHERE user_id=$1`,
 		`DELETE FROM workspace_checkpoints WHERE user_id=$1`,

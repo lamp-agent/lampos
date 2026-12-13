@@ -1,5 +1,5 @@
 const cachePrefix = "lampos-pwa-shell-";
-const shellCache = cachePrefix + "v1";
+const shellCache = cachePrefix + "v2";
 const offlinePage = "/offline.html";
 const publicAssets = new Set([offlinePage, "/manifest.json", "/icon.svg", "/icon-192.png", "/icon-512.png"]);
 

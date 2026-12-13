@@ -1,0 +1,300 @@
+export interface LamposClientOptions {
+  baseUrl: string;
+  accessToken?: string;
+  refreshToken?: string;
+  apiPrefix?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+}
+
+export interface AccessTokens extends TokenPair {
+  token_type: "Bearer";
+  expires_in: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  agent_id: string;
+  agent_version: number;
+  dot_id: string;
+  kind: string;
+  status: string;
+  title?: string;
+  active_head_seq_no: number;
+  last_seq_no: number;
+  lineage_revision: number;
+  fork_point_seq_no: number;
+  forked_from_session_id?: string;
+}
+
+export interface MeResponse {
+  loopback_chat?: boolean;
+  user: { id: string; tenant_id: string };
+  dot: { id: string; user_id: string };
+  primary_session: SessionSummary;
+}
+
+export interface RunReceipt {
+  run_id: string;
+  session_id: string;
+  stream_url: string;
+  queue_id?: string;
+}
+
+export interface SessionEvent {
+  /** A committed proactive message, including business event summaries. */
+  proactive?: boolean;
+  /** A personal pulse briefing. */
+  personal_pulse?: boolean;
+  id: string;
+  session_id: string;
+  seq_no: number;
+  role: string;
+  modality: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_prompt_tokens: number;
+  text?: string;
+  participant?: Record<string, string>;
+  external_message_id?: string;
+  bot_hop_count?: number;
+  tool?: Record<string, unknown>;
+}
+
+export interface MessageOptions {
+  idempotencyKey?: string;
+  attachmentIds?: string[];
+  mode?: "auto" | "queue";
+  responseDirectives?: string;
+  canvasSelection?: {
+    canvas_id: string;
+    base_revision: number;
+    start_line: number;
+    end_line: number;
+    selected_text: string;
+  };
+  overrides?: Record<string, unknown>;
+}
+
+export interface Interaction {
+  interaction_id: string;
+  call_id: string;
+  tool_name: string;
+  kind: "ask_user" | "hitl_required";
+  risk_reason?: string;
+  allowed_decisions?: HitlDecision[];
+  severity?: "HIGH";
+  security_warning?: string;
+  proposed_args?: unknown;
+  question?: string;
+  options?: { id: string; label: string; description?: string }[];
+  allow_multiple?: boolean;
+  allow_freeform?: boolean;
+}
+
+export interface RunRecord {
+  origin?: "USER_TURN" | "PROACTIVE_CRON" | "PROACTIVE_EVENT_BATCH" | "MEMORY_WEAVE";
+  run_kind?: "TURN" | "MEMORY_WEAVE";
+  origin_event_seq?: number;
+  trigger_external_message_id?: string;
+  id: string;
+  session_id: string;
+  dot_id: string;
+  created_at: string;
+  updated_at: string;
+  status: string;
+  interaction?: Interaction;
+  checkpoint_step: number;
+  lease_epoch: number;
+  crash_takeover_count?: number;
+  last_error?: string;
+}
+
+export interface SteerItem {
+  id: string;
+  session_id: string;
+  run_id: string;
+  text: string;
+  status: "PENDING" | "APPLIED" | "EXPIRED";
+}
+
+export interface StreamEvent {
+  id?: string;
+  event: string;
+  seq_no?: number;
+  session_id?: string;
+  run_id?: string;
+  data: Record<string, unknown>;
+}
+
+export interface StreamOptions {
+  afterSeq?: number;
+  lastEventId?: string;
+  signal?: AbortSignal;
+}
+
+export type HitlDecision = "APPROVE" | "MODIFY_AND_APPROVE" | "REJECT";
+
+export interface TimelinePreconditions {
+  expectedHeadSeqNo?: number;
+  expectedRevision?: number;
+  checkpointId?: string;
+}
+
+export interface ForkOptions extends TimelinePreconditions {
+  operationId: string;
+  seqNo: number;
+  forkWorkspace?: boolean;
+}
+
+export interface RewindOptions extends TimelinePreconditions {
+  operationId: string;
+  mode: "CONVERSATION_ONLY" | "WORKSPACE_ONLY" | "BOTH";
+  targetSeqNo: number;
+}
+
+export interface TimelinePreview {
+  active_head_seq_no: number;
+  last_seq_no: number;
+  lineage_revision: number;
+  items: Record<string, unknown>[];
+  workspace_checkpoint?: Record<string, unknown>;
+}
+
+export interface TimelineOperation {
+  operation_id: string;
+  session_id: string;
+  kind: "FORK" | "REWIND";
+  target_seq_no: number;
+  child_session_id?: string;
+  checkpoint_id?: string;
+  safety_checkpoint_id?: string;
+  stage: "PENDING" | "FORKED" | "SAFETY_SAVED" | "RESTORED" | "COMPLETED" | "ABORTED";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CallOptions {
+  mode?: "VOICE_ONLY" | "VIDEO_CALL" | "audio" | "video";
+  transport?: "livekit" | "websocket" | "auto";
+  binaryAudio?: boolean;
+  syncCallContext?: boolean;
+}
+
+export interface CallAccess {
+  call_id: string;
+  signaling_url: string;
+  token: string;
+  expires_at: string;
+  transport: "livekit" | "websocket";
+  sync_call_context: boolean;
+  livekit?: { url: string; room: string; token: string; agent_identity: string };
+}
+
+export interface MemoryRange {
+  axis: "valid" | "recorded" | "evidence";
+  /** Inclusive RFC 3339 timestamp. */
+  from: string;
+  /** Exclusive RFC 3339 timestamp, at most 366 days from the start. */
+  until: string;
+}
+
+export interface MemorySearchOptions {
+  query?: string;
+  kind?: "SEMANTIC" | "PROCEDURAL";
+  history?: boolean;
+  limit?: number;
+  window?: MemoryRange;
+}
+
+export interface MemoryItem {
+  id: string;
+  scope: "USER_GLOBAL" | "AGENT_SCOPED";
+  agent_id: string;
+  kind: "SEMANTIC" | "PROCEDURAL";
+  fact: string;
+  salience: number;
+  valid_from: string;
+  ingested_at: string | null;
+  superseded_at?: string;
+  merged?: boolean;
+  evidence?: { session_id: string; start_seq: number; end_seq: number };
+}
+
+export interface MemoryPage {
+  items: MemoryItem[];
+  evidence_time_available: boolean;
+}
+
+export interface ConnectorMetadata {
+  id: string;
+  provider: string;
+  account_label: string;
+  scopes: string[];
+  status: "ACTIVE" | "REVOKED";
+  expires_at?: string;
+}
+
+export interface ConnectorCatalog {
+  connections: ConnectorMetadata[];
+  providers: string[];
+  configured_providers: string[];
+}
+
+export type EvolutionAction = "approve" | "reject" | "rollback" | "start-trial";
+
+export const feedbackReasons = Object.freeze([
+  "incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response",
+] as const);
+export type FeedbackReason = typeof feedbackReasons[number];
+export const businessFeedbackReasons = Object.freeze([...feedbackReasons, "false_positive", "false_negative"] as const);
+export type BusinessFeedbackReason = typeof businessFeedbackReasons[number];
+
+export interface TrialBriefingCounts {
+  pending: number;
+  failed: number;
+  true_positives: number;
+  false_positives: number;
+  true_negatives: number;
+  false_negatives: number;
+}
+
+export interface TrialBriefings {
+  requires_publish: boolean;
+  requires_suppress: boolean;
+  baseline: TrialBriefingCounts;
+  candidate: TrialBriefingCounts;
+}
+
+export interface EvolutionCampaign {
+  agent_suite?: import("./creator.js").EvalSuiteRef;
+  diagnosis_summary?: string;
+  campaign_id: string;
+  agent_id: string;
+  baseline_version: number;
+  /** Bounded count for this campaign, from 0 to 64 inclusive. */
+  business_feedback_count: number;
+  /** Categorized subset of the campaign's frozen negative ratings. */
+  business_feedback_reasons?: Partial<Record<BusinessFeedbackReason, number>>;
+  winning_version?: number;
+  rollout_status: string;
+  policy: import("./creator.js").EvolutionPolicy;
+  trial?: {
+    briefings?: TrialBriefings;
+    business_traffic?: boolean;
+    deadline?: string;
+    archived?: boolean;
+    baseline_session_id?: string;
+    candidate_session_id?: string;
+    baseline_runs: number;
+    candidate_runs: number;
+  };
+  reason?: string;
+  candidates?: Record<string, unknown>[];
+  created_at: string;
+  updated_at: string;
+}

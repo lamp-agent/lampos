@@ -56,3 +56,27 @@ func TestCompactionRetainsSourceAcrossSummaryGenerations(t *testing.T) {
 		w = harness.Window{Summary: &result, Events: []harness.SessionEvent{participant(2, "owner"), participant(3, "owner")}}
 	}
 }
+
+func TestCompactionExcludesRevocableMemory(t *testing.T) {
+	for _, name := range []string{"save_memory", "search_memory", "memory_search"} {
+		t.Run(name, func(t *testing.T) {
+			call, _ := json.Marshal(providers.Message{Role: api.Assistant, ToolCalls: []providers.ToolCall{{ID: "m1", Name: name, Arguments: `{"fact":"revocable-input"}`}}})
+			result, _ := json.Marshal(providers.Message{Role: api.Tool, ToolCallID: "m1", Parts: []providers.Part{{Text: "revocable-output"}}})
+			w := harness.Window{Head: 4, Events: []harness.SessionEvent{
+				{Seq: 1, Role: api.User, Modality: api.Text, Text: "old"},
+				{Seq: 2, Role: api.Assistant, Modality: api.ToolUse, Tool: call},
+				{Seq: 3, Role: api.Tool, Modality: api.ToolUse, Tool: result},
+				{Seq: 4, Role: api.User, Modality: api.Text, Text: "new"},
+			}}
+			m := new(summarizer)
+			_, err := (store.Compactor{Model: m}).Compact(t.Context(), harness.Session{Kind: harness.Primary}, w, harness.WindowPolicy{PrimaryTurns: 1, PrimaryTokens: 8000, KeepTurns: 1})
+			if err != nil || len(m.seen) != 1 {
+				t.Fatal(err)
+			}
+			input := m.seen[0].Messages[1].Parts[0].Text
+			if strings.Contains(input, "revocable-") || !strings.Contains(input, "m1") || !strings.Contains(string(w.Events[2].Tool), "revocable-output") {
+				t.Fatalf("memory receipt escaped into summary or canonical event mutated: %s", input)
+			}
+		})
+	}
+}

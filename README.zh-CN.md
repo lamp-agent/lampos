@@ -21,24 +21,37 @@
 
 ---
 
-**LampOS** 为每位用户提供能记住对话的个人智能体 **Lumi** 和一组可分工协作的专家。你可以与 Lumi 通话，授权它使用自己的应用账号，并在工作台或聊天群里审批它准备执行的操作。
+**LampOS 是一个面向开发者的 Agent 平台。** 创建者可以发布 Agent、编写多轮评测、比较候选版本，再让小部分业务会话试用通过评测的版本。业务服务端通过 Agent API 调用，自己维护用户看到的 IM 消息和交互样式。
 
-在笔记本上，一个 `lampd` 进程就能运行全部 Go 服务。生产环境可以把服务拆开部署到 Kubernetes。PostgreSQL 保存对话历史和执行租约，工作进程中断后，其他进程可以接手续跑。
+**Lumi** 是随项目提供的个人伴侣应用。它通过同一套 Agent API 对话，使用自己的消息账本，并支持把创建者发布的普通伴侣设为首页。一个 `lampd` 进程可以在笔记本上组合运行服务，生产环境可以按角色独立部署。
+
+## 从创建到第一次改进
+
+1. [启动持久化工作台](#启动持久化工作台)。Windows 个人启动器会为演示配置开启评测服务。普通 Compose 需要设置 `LAMP_EMBED_EVOLUTION=1`。演示模型用于验证流程，真实质量评测需配置推理服务。
+2. 打开 **Agent Hub** 创建 Agent，选择客服分类示例。在 **Quality Studio** 发布配套测例，查看每题的输出、失败原因、推理步数和用量。
+3. 通过 **Business apps** 为自己的后端建立授权。按[业务示例](examples/business-sdk/README.md)传入用户、业务会话和消息 ID，重试时复用原 ID。
+4. 在 **Evolution Lab** 启用建议模式，检查训练与保留集结果，再决定是否试用候选。只有一组独立对话时仅诊断基线。
+
+[平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0040.md)
 
 ---
 
-## 界面与交互实景展示
+## 第一次使用 Lumi
 
-前端采用 **Next.js 16 + React 19 + Tailwind CSS v4 + Lucide + Canvas 2D 实时音频频谱可视化** 与本地打包的 **Instrument Serif / Plus Jakarta Sans / JetBrains Mono** 字体栈，支持深浅色主题一键切换与 **`⌘K` 全局命令面板**，覆盖文字聊天、空间语音/视频通话、云电脑与本地 Edge、Agent Hub、Evolution Lab、Mission Control 与评测中心全流程独立页面：
+下图来自本地 Chrome。登录、空对话和语音通话按需加载 Three.js 场景，动效可暂停。打开对话或编辑文档后，内容区保持静止。发布计划由本地脚本驱动，通话截图使用内置预览。
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Lumi 主工作台" /><br/><sub><strong>Lumi 主工作台</strong> · 极简编辑风聊天舞台、快捷任务启动卡与 ⌘K 命令面板</sub></td>
-    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS 音视频通话工作室" /><br/><sub><strong>Voice &amp; Video 通话工作室</strong> · 专属 LiveKit 全双工语音/视频/屏幕协作入口与免硬件演示预览</sub></td>
+    <td width="50%"><img src="docs/assets/ui-login.png" alt="进入工作区" /><br/><sub>进入工作区</sub></td>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="准备离线演示" /><br/><sub>准备离线演示</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS 空间语音通话" /><br/><sub><strong>全双工空间语音通话</strong> · 60fps 48 频段声波光球、悬浮实时字幕与随时打断（Barge-In）</sub></td>
-    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS 视频通话与屏幕协作" /><br/><sub><strong>视频通话与屏幕 Co-Pilot</strong> · 16:9 实时屏幕/摄像头画布、Lumi 画中画声波与毛玻璃控制栏</sub></td>
+    <td width="50%"><img src="docs/assets/ui-choice.png" alt="选择发布对象" /><br/><sub>选择发布对象</sub></td>
+    <td width="50%"><img src="docs/assets/ui-canvas.png" alt="编辑生成的画布" /><br/><sub>编辑生成的画布</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="选择共享方式" /><br/><sub>选择共享方式</sub></td>
+    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="预览通话与字幕" /><br/><sub>预览通话与字幕</sub></td>
   </tr>
 </table>
 
@@ -60,40 +73,41 @@
 
 ---
 
-## 60 秒极速启动
+## 启动持久化工作台
 
-### 方式一：Docker Compose 一键拉起全栈（推荐）
+**已有数据库请先阅读 [0040 数据库升级指南](docs/UPGRADE_0040.md)**。这次升级需要停写窗口。
 
-这会启动 PostgreSQL 17（含 `pgvector`）、Valkey 8、MinIO CAS、`lampd` 与 Next.js 工作台。
+装好本机 Docker 和 Compose 2.24+ 后，Windows 用户可双击仓库根目录的 [LampOS.cmd](LampOS.cmd)，其他系统可执行 `pwsh -File ./LampOS.ps1 -Interactive`。默认启动独立的持久化演示。首次登录与本地 Ollama 配置见[个人版指南](docs/PERSONAL.md)。
+
+进入演示工作区后，点击 **Prepare demo**，发送 `/demo launch`，选择 **Team pilot** 并提交。打开画布，编辑并保存第 2 版。模型使用固定脚本，计划、选择、任务与画布保存都走真实接口。其他普通输入会原样回显。
+
+Compose 在本地启动 PostgreSQL 17、pgvector、Valkey 8、MinIO、`lampd` 和 Web 工作台。首次启动会从仓库锁定的源码编译 MinIO。默认仅在本机回环地址发布 API 和网页端口。
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
 cd lampos
 cp .env.example .env
-# 在 .env 中填入你的 OPENAI_API_KEY、ANTHROPIC_API_KEY 或 GEMINI_API_KEY
-docker compose up -d
+# 在 .env 填写 OPENAI_API_KEY，或设 LAMP_DEMO_MODE=1 使用无密钥、确定性演示回复
+docker compose up -d --build --wait
+docker compose exec lampd sed -n 's/^LAMP_PERSONAL_BOOTSTRAP_TOKEN=//p' /app/var/identity/.env
 ```
 
-打开浏览器访问 **[http://localhost:3000](http://localhost:3000)**，输入 handle `personal` 即可进入工作台。
+打开[工作台](http://127.0.0.1:3000)，使用账号 `personal`，在 **Add bootstrap token** 中粘贴上一步生成的私密一次性登录票据。若自行设置了 `LAMP_PERSONAL_BOOTSTRAP_TOKEN`，请用自己设置的值。需要再次登录时，在 `.env` 中设置至少 32 字节的新随机票据，再执行 `docker compose up -d --wait`。升级时请保留应用身份数据卷。
 
-> **可选扩展 Profile：** 追加 `--profile voice` 启动本地 LiveKit WebRTC SFU，`--profile tracing` 启动 Jaeger OTLP 链路追踪，或使用 `deploy/configs/lamp.ollama.yaml` 零 API Key 接入本地 Ollama GPU 模型。
+- 使用本地 Ollama 时，关闭演示模式，将 `LAMP_CONFIG_FILE` 设为 `./deploy/configs/lamp.ollama.yaml`，确保容器能访问配置指定的模型。
+- 选择其他模型时，可在全新目录中用 Go 1.24+ 执行 `go run ./cmd/lampd init --provider anthropic`，跳过复制 `.env.example` 的步骤。命令会生成相互独立的签名和加密密钥、`.env`、用于持久化的 `lamp.compose.yaml` 和仅使用内存的 `lamp.local.yaml`。在 `.env` 填写对应的 API Key 后启动 Compose，使用文件里的登录票据。另支持 `gemini`、`openai`、`ollama` 和 `loopback`。
+- Compose 仅在空数据卷中自动顺序执行正向迁移。已有数据库请先备份，依次执行待应用的[迁移](deploy/postgres/migrations/)，并参照[检查点升级指南](docs/RUN_CHECKPOINTS.md)。
+- 可选的 `voice`、`tracing`、`search` 只启动配套基础设施。使用前请在配置中单独接入相应服务。演示回复、脚本通话和样例媒体不代表真实模型效果。
 
-### 方式二：交互式 CLI 一键初始化（`lampd init`）
-
-一条命令自动生成 Ed25519 JWKS 密钥对、信封加密 KEK、`.env` 与通过校验的 `lamp.local.yaml`：
-
-```bash
-go run ./cmd/lampd init --provider anthropic   # 支持: openai | anthropic | gemini | ollama | loopback
-go run ./cmd/lampd --config lamp.local.yaml --roles=all
-```
-
-### 方式三：零 Key 离线体验工作台（30 秒）
+### 无 Docker 的本地界面演示
 
 ```bash
 go run ./cmd/lampd --config deploy/configs/lamp.loopback.yaml --roles=all
-# 另开终端（推荐 Node 24+）：
+# 另开终端，推荐 Node 24
 cd web && npm ci && npm run dev
 ```
+
+该配置仅允许回环访问，输入本地账号即可进入，Agent 历史保留在内存中。需要重启恢复时请用 Compose。
 
 ---
 
@@ -103,24 +117,28 @@ cd web && npm ci && npm run dev
   <img src="docs/assets/lampos-architecture.svg" alt="LampOS 分布式系统架构图" width="100%" />
 </p>
 
-所有包层级依赖边界均由 CI 中的 [`internal/archtest`](internal/archtest/architecture_test.go) 强制门禁守护，详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 28 份架构决策记录（[`docs/adr/`](docs/adr/)）。
+CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 检查包依赖边界。服务契约见[架构总览](docs/ARCHITECTURE.md)与[架构决策记录](docs/adr/)。本轮改动的实测结果与限制见[升级复评](docs/UPGRADE_REVIEW.zh-CN.md)。
 
 ---
 
-## 六大 SOTA 核心能力
+## 执行路径与边界
 
-1. **无状态水平扩展与硬隔离沙箱**：专注 PostgreSQL 17 + `pgvector` `halfvec(1536)` HNSW 索引（6,000 向量实测 `1.917 ms`）；MCP / Drill / Edge 节点发现与 Valkey Cluster 全部外置；Firecracker 1.18+ `vsock` + `SO_PEERCRED` 过滤出网与 gVisor `runsc` 实测通过；`lamp-edge` 支持受控 `--allow-write`（变更前影子快照）、`--allow-exec`（无 Shell + argv 摘要签名 + HITL 审批）与 `--allow-preview-ports`。
-2. **原生多厂商协议栈与四层双时态认知记忆**：原生支持 Anthropic Messages（4 断点缓存 + 扩展思考）、Google Gemini（对话 + 1536 维嵌入）、OpenAI Responses API 与 Ollama/vLLM/DeepSeek/Qwen，配合智能模型路由器；记忆升级为 **4 KiB 核心记忆块 + 情节记忆 + 程序性技能记忆 + 双时态知识图谱（2-Hop PPR + HNSW RRF 融合 + 睡眠期整合）**。
-3. **混合接地电脑操控与全双工 LiveKit WebRTC**：浏览器采用精简 AXTree（`@eN` 引用）+ Set-of-Mark 视觉标注，真实 CDP 穿透 Closed Shadow DOM 与 OOPIF iframe，并打通 X11 / AT-SPI 全桌面 GUI 与 OSWorld 适配；通话原生桥接 LiveKit SFU（Opus 音频 + VP8 视频帧），集成自适应噪声基底多特征 VAD、中英文语义轮次结束（EOU）判断与随时打断。
-4. **有界自进化 RSI 2.0**：支持从 `USER_REWIND`、`USER_STEER_CORRECTION` 与 `HITL_ARGS_MODIFIED` 挖掘反事实用例，自动合成经静态 AST Linter + Linux namespace/`libseccomp` 断网验证器检验的可执行 Python 技能；引入 **25% 隐藏 Holdout 防过拟合切分**、四维帕累托前沿与 **Newcombe-Wilson 95% CI + Always-Valid SPRT 鞅统计灰度自动回滚**，叠加在线快循环 Reflexion 纠错。
-5. **身份管理、OAuth 凭证与消息渠道**。支持 OIDC PKCE/JWKS 单点登录、组织及工作区角色权限，以及信封加密的个人 OAuth 凭证库。网关验证来自 Telegram、Slack、Discord、飞书、WhatsApp 和入站邮件的事件，由持久化发件箱投递回复。
-6. **云原生一键交付**：内置多阶段 Dockerfile、生产级 **Helm v3 Chart**（`deploy/helm/lampos/`，含 HPA、PDB、Prometheus ServiceMonitor、Grafana 仪表盘 JSON）以及 OpenTelemetry + Langfuse 全链路追踪瀑布流。
+| 领域 | 当前实现 |
+| --- | --- |
+| 调度 | PostgreSQL 保存租约、会话头和检查点。[副本槽位、租户上限与直连预算](docs/DISPATCH.md) 分开配置。Valkey Streams 提供唤醒提示，SQL 扫描负责漏信号恢复。 |
+| 推理 | [Anthropic、OpenAI Responses 和 Gemini](providers/CONTINUATIONS.md) 支持工具循环原生状态续接。持久化部署需要独立密钥环。 |
+| 记忆 | [检索](harness/memory/README.md)结合时间、事实与图谱证据。遗忘会使关联派生项失效，原始对话和单独维护的个人档案有各自的保留策略。 |
+| 外部服务 | [MCP](harness/mcp/README.md) 按权限复用连接。[个人报告](docs/CONNECTOR_EVENTS.md) 支持 GitHub Issues 签名事件和两种固定的 Google 只读快照。后台模型无法自行选择账号或向这些服务执行写操作。 |
+| 通话与电脑 | [一对一通话](docs/adr/0005-unified-realtime-voice-video-and-barge-in.md)支持 WebSocket 和 LiveKit，浏览器缺少 VP8 时可采样 JPEG。[云电脑与本地工作区](computer/README.md)需要单独配置。 |
+| 自进化 | [离线候选](docs/adr/0019-bounded-rsi-skill-crystallization-and-canary-arena.md)必须通过目标用例和固定评测。创建者可启动配对试验，晋级条件不变。未取得独立执行证据的脚本和浏览器流程不能通过该路径晋级。 |
+
+[本轮改造前后对照与下一步验收](docs/UPGRADE_REVIEW.zh-CN.md)
 
 ---
 
-## 实测 Benchmarks 与 `Chaos-AgentBench`
+## 历史测量与 `Chaos-AgentBench`
 
-完整评测方法、原始数据与复现命令见 **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)**：
+[评测记录](docs/BENCHMARKS.md)包含特定主机上的历史测量。结果仅适用于对应的模型、设备和样本。适配器用本地夹具回归，不能推断公开基准全量正确率。
 
 | 评测维度 | 实测结果 | 测试环境 |
 |---|---|---|
@@ -128,26 +146,30 @@ cd web && npm ci && npm run dev
 | **混沌与韧性隔离演练（`lamp-eval drill`）** | **`21 / 21 PASS`** · IFC 决策与审计同步 **`2.265 ms`** · 影子流量 `0` 污染 · `DEFCON 2 → 0` 自动降级恢复 | 隔离混沌与韧性演练套件 |
 | **pgvector HNSW 向量索引召回** | **`1.917 ms`**（`Index Scan using memories_embedding_hnsw_idx`） | PostgreSQL 17.12 + pgvector 0.8.7（`halfvec(1536)`） |
 | **Firecracker MicroVM 过滤出网** | **PASS（`6.99 s`）** 冷启动 + 白名单放行 + 非白名单阻断 | Linux KVM + Firecracker 1.18.0 + Jailer + `vsock` |
-| **标准评测适配回归（`make eval-smoke`）** | **`100%` 门禁通过**（`lamp-personal-bench` 9 赛道 + `GAIA` / `Tau-Bench` / `LongMemEval` / `OSWorld` / `SWE-bench`） | CI 回归门禁套件 |
+| **标准评测适配回归（`make eval-smoke`）** | 本地适配样例（`lamp-personal-bench` 9 赛道 + `GAIA` / `Tau-Bench` / `LongMemEval` / `OSWorld` / `SWE-bench`） | CI 回归门禁套件 |
 | **内置五大官方专家基准（`baseline-check`）** | **`23 / 23 PASS`**（深度研究、交叉核验、代码审查、行程规划、数据分析） | 五大官方专家评测集 |
 
 ---
 
-## 官方 SDK 与 6 大可运行示例
+## 官方 SDK 与可运行示例
 
 零第三方运行时依赖的官方 SDK（已通过真实 `lampd` SSE 协议实测验证）：
 - **TypeScript SDK**：[`sdk/typescript/`](sdk/typescript/)（`@lampos/sdk`）
 - **Python SDK**：[`sdk/python/`](sdk/python/)（`lampos-sdk`）
-- **6 个开箱即用示例**：[`examples/`](examples/)（流式对话、崩溃接管续传、多专家蜂群、本地 Edge 编程、Telegram/飞书机器人、自定义扩展插件）
+- [发布、评测、业务调用和反馈](examples/business-sdk/creator_loop.py) · [用 SDK 注册 Lumi](examples/lumi/register.py)
+- [更多示例](examples/)涵盖流式对话、崩溃接管、专家协作、本地 Edge 编程、消息渠道及自定义插件。
 
 ---
 
 ## 生产 Kubernetes 部署
 
+请先按 [Helm 部署指南](deploy/helm/lampos/README.md) 准备数据库、分角色凭据、TLS、ServiceMonitor CRD 与两份配置文件。推荐使用 GitHub Release 中与镜像配套的 Chart 包，或指定已发布的镜像版本。
+
 ```bash
 helm upgrade --install lampos ./deploy/helm/lampos \
   --namespace lampos --create-namespace \
-  -f ./deploy/helm/lampos/values-production.yaml
+  -f ./deploy/helm/lampos/values-production.yaml \
+  --set-string global.imageTag="${LAMP_IMAGE_TAG:?set a published image version}"
 ```
 
 更多运维资料请查阅 [生产就绪检查表](docs/PRODUCTION_READINESS_CHECKLIST.md) 与 [故障与降级手册](docs/RUNBOOK_INCIDENT_AND_DEGRADATION.md)。

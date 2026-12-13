@@ -15,6 +15,7 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
 	"github.com/lamp-agent/lampos/eval/replay"
+	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -43,6 +44,13 @@ type EvalEnvironment struct {
 	scratch         map[*sql.DB]func()
 }
 
+// ToolContinuationMode identifies the execution policy used for tool
+// fixtures. Empty means the standalone process has no Runtime declaration,
+// which must not silently be treated as evidence for disabled replay.
+func (e *EvalEnvironment) ToolContinuationMode() string {
+	return e.Native.opts.toolContinuationMode
+}
+
 func (e *EvalEnvironment) Close() error {
 	e.scratchMu.Lock()
 	cleanup := make([]func(), 0, len(e.scratch))
@@ -68,6 +76,17 @@ func (e *EvalEnvironment) Close() error {
 	return err
 }
 func OpenEvalEnvironment(ctx context.Context, config, backend string) (*EvalEnvironment, error) {
+	return openEvalEnvironment(ctx, config, backend, false)
+}
+
+// OpenEmbeddedEvalEnvironment is for lampd only. Legacy deployments may
+// configure private replay using only the in-process Runtime environment.
+// Transfer its effective policy, never its cipher, to the trial driver.
+func OpenEmbeddedEvalEnvironment(ctx context.Context, config, backend string) (*EvalEnvironment, error) {
+	return openEvalEnvironment(ctx, config, backend, true)
+}
+
+func openEvalEnvironment(ctx context.Context, config, backend string, embedded bool) (*EvalEnvironment, error) {
 	e := new(EvalEnvironment)
 	ready := false
 	defer func() {
@@ -87,6 +106,13 @@ func OpenEvalEnvironment(ctx context.Context, config, backend string) (*EvalEnvi
 			return nil, err
 		}
 		e.skillsDir, e.objects = cfg.SkillsDir, cfg.Objects
+		opts.toolContinuationMode = cfg.Durable.ToolContinuationMode
+		if embedded {
+			opts.toolContinuationMode, err = cfg.runtimeCheckpoints(&engine.Config{}, os.Getenv)
+			if err != nil {
+				return nil, err
+			}
+		}
 		opts.profiles = cfg.Profiles
 		c, err := newEvalModelClients(cfg.Providers, opts.cassette)
 		if err != nil {

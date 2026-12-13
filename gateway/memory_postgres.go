@@ -88,21 +88,41 @@ func (s *service) pgStudioWriteCore(ctx context.Context, owner api.Scope, dot, a
 	return block, err
 }
 
-const pgStudioItemFields = `m.id,m.scope,COALESCE(m.agent_id,''),m.memory_kind,m.content,m.salience,m.valid_from,m.created_at`
+// Never expose a source reference outside this Dot or return event contents.
+const pgStudioItemFields = `m.id,m.scope,COALESCE(m.agent_id,''),m.memory_kind,m.content,m.salience,m.valid_from,m.created_at,
+ m.superseded_at,m.superseded_at IS NOT NULL AND COALESCE(m.retraction_reason='duplicate',false),
+ COALESCE((SELECT ss.id::text FROM sessions ss WHERE ss.id=m.source_session_id AND ss.dot_id=m.dot_id
+   AND EXISTS (SELECT 1 FROM session_events ev WHERE ev.session_id=ss.id AND ev.seq_no BETWEEN m.source_start_seq AND m.source_end_seq)), ''),
+ COALESCE(m.source_start_seq,0),COALESCE(m.source_end_seq,0)`
 
 func scanPgStudioItem(row interface{ Scan(...any) error }) (studioItem, error) {
 	var item studioItem
-	err := row.Scan(&item.ID, &item.Scope, &item.AgentID, &item.Kind, &item.Fact, &item.Salience, &item.ValidFrom, &item.IngestedAt)
+	var evidence studioEvidence
+	err := row.Scan(&item.ID, &item.Scope, &item.AgentID, &item.Kind, &item.Fact, &item.Salience, &item.ValidFrom, &item.IngestedAt,
+		&item.SupersededAt, &item.Merged, &evidence.SessionID, &evidence.Start, &evidence.End)
+	if evidence.SessionID != "" {
+		item.Evidence = &evidence
+	}
 	return item, err
 }
 
-func (s *service) pgStudioList(ctx context.Context, owner api.Scope, query, kind string, limit int) ([]studioItem, error) {
+func (s *service) pgStudioList(ctx context.Context, owner api.Scope, query, kind string, limit int, history bool, window *harness.MemoryRange) ([]studioItem, error) {
+	if window == nil {
+		window = &harness.MemoryRange{}
+	}
 	digest := sha256.Sum256([]byte(owner.TenantID))
+	// Match harness/memory.factRange before applying the page limit.
 	rows, err := s.db.QueryContext(ctx, `WITH owner AS (`+pgStudioOwner+`)
  SELECT `+pgStudioItemFields+` FROM owner JOIN memories m USING(dot_id)
- WHERE m.superseded_at IS NULL AND ($4='' OR m.memory_kind=$4)
+ WHERE m.forgotten_at IS NULL AND ($6::boolean OR m.superseded_at IS NULL) AND ($4='' OR m.memory_kind=$4)
  AND ($3='' OR strpos(lower(m.content),lower($3))>0 OR strpos(lower(COALESCE(m.agent_id,'')),lower($3))>0)
- ORDER BY m.valid_from DESC,m.id DESC LIMIT $5`, digest[:], owner.UserID, query, kind, limit)
+ AND ($7::text='' OR
+   ($7='valid' AND m.valid_from<$9::timestamptz AND (m.superseded_at IS NULL OR m.superseded_at>$8::timestamptz)) OR
+   ($7='recorded' AND m.created_at>=$8 AND m.created_at<$9) OR
+   ($7='evidence' AND EXISTS (SELECT 1 FROM session_events ev JOIN sessions ss ON ss.id=ev.session_id
+     WHERE ss.dot_id=m.dot_id AND ev.session_id=m.source_session_id AND ev.seq_no BETWEEN m.source_start_seq AND m.source_end_seq
+       AND ev.created_at>=$8 AND ev.created_at<$9)))
+ ORDER BY m.valid_from DESC,m.id DESC LIMIT $5`, digest[:], owner.UserID, query, kind, limit, history, window.Axis, window.From, window.Until)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +154,19 @@ func (s *service) pgStudioCreate(ctx context.Context, f harness.Memory, salience
 func (s *service) pgStudioDelete(ctx context.Context, owner api.Scope, id string) error {
 	return s.withPgStudioOwner(ctx, owner, "", func(tx *sql.Tx, _, dot string) error {
 		var deleted string
-		err := tx.QueryRowContext(ctx, `UPDATE memories SET superseded_at=now()
- WHERE id=$1 AND dot_id=$2 AND superseded_at IS NULL RETURNING id`, id, dot).Scan(&deleted)
+		// Follow only consolidation links. A genuine prior value remains
+		// available to an explicit history query after a correction.
+		err := tx.QueryRowContext(ctx, `WITH RECURSIVE forgotten(id,scope,agent_id,memory_kind) AS (
+ SELECT id,scope,agent_id,memory_kind FROM memories WHERE id=$1 AND dot_id=$2 AND superseded_at IS NULL
+ UNION
+ SELECT m.id,m.scope,m.agent_id,m.memory_kind FROM memories m JOIN forgotten f ON m.superseded_by_id=f.id
+ WHERE m.dot_id=$2 AND m.retraction_reason='duplicate' AND m.forgotten_at IS NULL
+   AND m.scope=f.scope AND m.agent_id IS NOT DISTINCT FROM f.agent_id AND m.memory_kind=f.memory_kind
+), closed AS (
+ UPDATE memories m SET forgotten_at=statement_timestamp(),
+   superseded_at=coalesce(m.superseded_at,greatest(m.valid_from,statement_timestamp()))
+ FROM forgotten f WHERE m.dot_id=$2 AND m.id=f.id RETURNING m.id
+) SELECT id FROM closed WHERE id=$1`, id, dot).Scan(&deleted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrNotFound
 		}
@@ -169,15 +200,24 @@ func (s *service) pgStudioGraph(ctx context.Context, owner api.Scope, query stri
 	digest := sha256.Sum256([]byte(owner.TenantID))
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, `WITH owner AS (`+pgStudioOwner+`),
- entities AS NOT MATERIALIZED (
-   SELECT m.id,m.canonical_name,m.entity_type,m.summary,m.salience,m.scope,COALESCE(m.agent_id,'') AS agent_id,
-     strpos(lower(m.canonical_name || ' ' || m.summary || ' ' || m.entity_type),lower($3))>0 AS matched
+ metadata AS NOT MATERIALIZED (
+   SELECT m.*,NOT EXISTS (SELECT FROM memory_edges e WHERE e.dot_id=m.dot_id AND e.forgotten_at>=m.updated_at
+          AND (e.source_entity_id=m.id OR e.target_entity_id=m.id)) AS current_metadata
    FROM owner JOIN memory_entities m USING(dot_id)
+ ),
+ entities AS NOT MATERIALIZED (
+   SELECT m.id,m.canonical_name,m.entity_type,CASE WHEN m.current_metadata THEN m.summary ELSE '' END AS summary,
+     m.salience,m.scope,COALESCE(m.agent_id,'') AS agent_id,
+     (strpos(lower(m.canonical_name || ' ' || m.entity_type),lower($3))>0
+       OR (m.current_metadata AND (strpos(lower(m.summary),lower($3))>0 OR lower($3)=ANY(m.normalized_aliases)))) AS matched
+   FROM metadata m
+   WHERE m.current_metadata OR EXISTS (SELECT FROM memory_edges e WHERE e.dot_id=m.dot_id AND e.forgotten_at IS NULL
+          AND (e.source_entity_id=m.id OR e.target_entity_id=m.id))
  ),
  edges AS NOT MATERIALIZED (
    SELECT m.id,m.source_entity_id,m.target_entity_id,m.relation,m.fact,m.weight,m.valid_from,m.valid_to
    FROM owner JOIN memory_edges m USING(dot_id)
-   WHERE m.invalidated_at IS NULL AND m.valid_from<=statement_timestamp()
+   WHERE m.forgotten_at IS NULL AND m.invalidated_at IS NULL AND m.valid_from<=statement_timestamp()
      AND (m.valid_to IS NULL OR m.valid_to>statement_timestamp())
      AND (m.source_memory_id IS NULL OR EXISTS (
        SELECT FROM memories f WHERE f.id=m.source_memory_id AND f.dot_id=m.dot_id AND f.superseded_at IS NULL))

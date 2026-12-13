@@ -31,7 +31,7 @@ var testFixtures = map[string][]string{
 	"evolution/pipeline":           {"eval/harvester", "evolution/mutator", "gateway", "harness/registry", "providers"},
 	"evolution/storage":            {"evolution/crystallizer", "evolution/miner", "evolution/pipeline", "gateway", "harness/registry", "harness/store", "pkg/pgpool", "providers", "scheduler"},
 	"evolution/workflow":           {"providers"},
-	"gateway":                      {"app", "app/enrichers", "app/stream", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/lamp-personal-bench", "computer/cluster", "computer/drivers/mock", "computer/edge/workspace", "computer/guestd", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "computer/snapshot", "harness/skills/bundler", "internal/streamtest", "providers/openai"},
+	"gateway":                      {"app", "app/enrichers", "app/stream", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/lamp-personal-bench", "computer/cluster", "computer/drivers/mock", "computer/edge/workspace", "computer/guestd", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "computer/snapshot", "harness/skills/bundler", "internal/streamtest", "providers/openai", "scheduler/rpc"},
 	"gateway/edgeregistry":         {"harness/store"},
 	"harness/catalog":              {"harness/skills", "harness/tools", "providers"},
 	"harness/durable":              {"harness"},

@@ -1,118 +1,256 @@
-import http.server
+import io
 import json
-import threading
+import os
 import unittest
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from email.message import Message
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
-from lampos_sdk import LamposClient
+from lampos_sdk import FEEDBACK_REASONS, LamposBusinessClient, LamposClient, LamposError
+
+FIXTURE = json.loads((Path(__file__).resolve().parents[2] / "contracts.json").read_text(encoding="utf8"))
+LIVE = os.getenv("LAMP_SDK_GATEWAY")
 
 
-class MockGatewayHandler(http.server.BaseHTTPRequestHandler):
-    refreshed = False
-    last_event_id_seen = None
-
-    def log_message(self, format, *args):
-        return
-
-    def _read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if length == 0:
-            return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
-
-    def _write_json(self, status, payload):
-        raw = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def do_POST(self):
-        body = self._read_json()
-        if self.path == "/v1/auth/passwordless":
-            self._write_json(200, {"access_token": "tok-1", "refresh_token": "ref-1"})
-            return
-        if self.path == "/v1/auth/refresh":
-            type(self).refreshed = True
-            self._write_json(200, {"access_token": "tok-2", "refresh_token": "ref-2"})
-            return
-        if self.path == "/v1/agent-api/sessions/s-1/messages":
-            self._write_json(202, {"run_id": "r-1", "session_id": "s-1", "stream_url": "/v1/agent-api/sessions/s-1/stream"})
-            return
-        if self.path == "/v1/agent-api/runs/r-1/hitl":
-            self._write_json(200, {"accepted": True, "decision": body.get("decision")})
-            return
-        if self.path == "/v1/agent-api/sessions/s-1/rewind":
-            self._write_json(200, {"stage": "COMPLETED", "target_seq_no": body.get("target_seq_no")})
-            return
-        self._write_json(404, {"error": "not_found"})
-
-    def do_GET(self):
-        if self.path == "/v1/me":
-            if self.headers.get("Authorization") == "Bearer tok-1" and not type(self).refreshed:
-                self._write_json(401, {"code": "token_expired"})
-                return
-            self._write_json(200, {
-                "user": {"id": "u-1", "tenant_id": "t-1"},
-                "dot": {"id": "d-1", "user_id": "u-1"},
-                "primary_session": {"id": "s-1", "agent_id": "dot-default", "agent_version": 1},
-            })
-            return
-        if self.path.startswith("/v1/agent-api/sessions/s-1/stream"):
-            type(self).last_event_id_seen = self.headers.get("Last-Event-ID")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            payload = (
-                ": connected\n\n"
-                'id: 21\nevent: agent.message.delta\ndata: {"seq_no":21,"session_id":"s-1","run_id":"r-1","type":"agent.message.delta","data":{"step":1,"text":"Hello "}}\n\n'
-                'id: 22\nevent: agent.message.delta\ndata: {"seq_no":22,"session_id":"s-1","run_id":"r-1","type":"agent.message.delta","data":{"step":1,"text":"LampOS"}}\n\n'
-                'id: 23\nevent: agent.run.completed\ndata: {"seq_no":23,"session_id":"s-1","run_id":"r-1","type":"agent.run.completed","data":{"step":1,"text":"Hello LampOS"}}\n\n'
-            ).encode("utf-8")
-            self.wfile.write(payload)
-            return
-        if self.path == "/v1/connectors":
-            self._write_json(200, {"connections": [{"connection_id": "conn-1", "provider": "slack", "scopes": ["chat:write"], "status": "ACTIVE"}]})
-            return
-        self._write_json(404, {"error": "not_found"})
+class Response(io.BytesIO):
+    def __init__(self, data=b"{}", mime="application/json"):
+        super().__init__(data)
+        self.status = 200
+        self.headers = Message()
+        self.headers["Content-Type"] = mime
 
 
 class TestLamposClient(unittest.TestCase):
-    def setUp(self):
-        MockGatewayHandler.refreshed = False
-        MockGatewayHandler.last_event_id_seen = None
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockGatewayHandler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+    def test_openapi_cases(self):
+        session, run, key = (FIXTURE[k] for k in ("session", "run", "key"))
+        cases = list(FIXTURE["requests"])
+        replies = dict(FIXTURE, trial={**FIXTURE["campaign"], "rollout_status": "CANARY_ACTIVE", "trial": FIXTURE["trial"]})
 
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
+        def submit(req, timeout):
+            case = cases.pop(0)
+            prefix = "" if case["path"].startswith("/v1/") else "/v1/agent-api"
+            path = case["path"].format(session_id=session, run_id=run, campaign_id=key,
+                                       agent_id="writer", operation_id="restore", job_id=FIXTURE["job"]["job_id"])
+            self.assertEqual(req.selector, prefix + path + case.get("query", ""))
+            self.assertEqual(req.get_method(), case.get("method", "POST"))
+            self.assertEqual(req.get_header("Authorization"), "Bearer fixture")
+            self.assertEqual(req.get_header("Idempotency-key"), case.get("key"))
+            self.assertEqual(json.loads(req.data) if req.data else None, case.get("body"))
+            if case.get("status") == 204:
+                receipt = Response(b"")
+                receipt.status = 204
+                return receipt
+            return Response(json.dumps(replies.get(case.get("response"), {})).encode())
 
-    def test_full_client_flow(self):
-        client = LamposClient(self.base_url)
-        client.login_passwordless(handle="alice")
-        me = client.me()
-        self.assertEqual(me["primary_session"]["id"], "s-1")
-        self.assertEqual(client.access_token, "tok-2")
+        client = LamposClient("http://localhost", access_token="fixture")
+        with patch("urllib.request.urlopen", submit):
+            self.assertIs(client.me()["loopback_chat"], True)
+            client.send_message(session, "Hi", mode="queue", idempotency_key="turn-1", attachment_ids=["a"],
+                                response_directives="Brief", overrides={"max_steps": 2})
+            client.send_agent_message("writer", "Hi", session_id=session)
+            client.approve_hitl(run, "review", "MODIFY_AND_APPROVE", call_id="invoke", modified_args={"limit": 5})
+            client.approve_hitl(run, "review", "REJECT", call_id="invoke", feedback="Wrong document")
+            client.respond_to_question(run, "question", call_id="ask", selected_option_ids=["one"],
+                                       freeform_text="Additional context")
+            client.negative_feedback(run, reason="missed_context")
+            client.negative_feedback(run)
+            client.steer_session(session, "Shorter", idempotency_key="steer-1")
+            client.cancel_run(run, clear_queue=True)
+            client.fork_session(session, operation_id="fork", seq_no=5, expected_revision=0,
+                                expected_head_seq_no=5, fork_workspace=False)
+            client.preview_rewind(session, mode="CONVERSATION_ONLY", target_seq_no=3)
+            client.rewind_session(session, mode="CONVERSATION_ONLY", operation_id="restore", target_seq_no=3,
+                                  expected_revision=1, expected_head_seq_no=5)
+            client.get_timeline_operation(session, "restore")
+            client.start_call()
+            client.start_call(mode="video", binary_audio=True, sync_call_context=False, transport="auto")
+            self.assertEqual(client.trigger_evolution("writer", idempotency_key=key)["campaign_id"], key)
+            self.assertEqual(client.list_evolution_campaigns("writer"), FIXTURE["campaigns"])
+            self.assertEqual(client.decide_evolution("writer", key, "start-trial")["trial"]["candidate_runs"], 0)
+            self.assertEqual(client.list_connectors()[0]["account_label"], "work")
+            page = client.list_memories(
+                query="Project 蓝", kind="SEMANTIC", history=True, limit=5,
+                window={"axis": "evidence", "from": "2026-01-01T00:00:00Z", "until": "2026-01-08T00:00:00Z"},
+            )
+            self.assertEqual(page, FIXTURE["memories"])
+            suite = client.creator.publish_eval_suite("writer", [
+                {"id": "context", "prompt": "Remember project 42.", "followups": ["Use project_name to reply with its name only."],
+                 "turn_checks": [{"turn": 1, "answer": "Acknowledged."}],
+                 "tool_calls": [{"turn": 2, "name": "project_name", "arguments": '{"id":"42"}', "result": '{"name":"Maple"}'}],
+                 "answer": "Maple", "correction": "Preserve capitalization."},
+            ], expected_version=0, operation_id="60000000-0000-4000-8000-000000000006")
+            job = client.creator.start_eval_job("writer", agent_version=2, suite=suite,
+                                                operation_id="70000000-0000-4000-8000-000000000007")
+            graded = client.creator.get_eval_job("writer", job["job_id"])
+            self.assertEqual(graded["cases"][0]["cost_micros"], 0)
+            self.assertEqual(graded["cases"][0]["reasoning_effort"], "high")
+            self.assertEqual(graded["cases"][0]["continuation_mode"], "checkpoint")
+            self.assertEqual(graded["cases"][0]["replayed_batches"], 0)
+            self.assertEqual(graded["cases"][0]["tool_calls_matched"], 1)
+            self.assertEqual(graded["cases"][0]["checked_turns"], [1])
+            self.assertEqual(graded["cases"][0]["failed_turns"], [1])
+            self.assertEqual(graded["cases"][0]["error_code"], "turn_checks_mismatch")
+            campaign = client.trigger_evolution("writer", suite=suite, idempotency_key="90000000-0000-4000-8000-000000000009")
+            self.assertEqual(campaign["agent_suite"], suite)
+            self.assertTrue(campaign["agent_suite"]["diagnostic_only"])
+            self.assertEqual(campaign["business_feedback_count"], 0)
+            with self.assertRaisesRegex(ValueError, "requires axis"):
+                client.list_memories(window={"axis": "valid"})
+        self.assertFalse(cases)
 
-        receipt = client.send_message("s-1", "hello", idempotency_key="idem-1")
-        self.assertEqual(receipt["run_id"], "r-1")
+    def test_feedback_categories_are_closed_for_both_clients(self):
+        client = LamposClient("https://example.test")
+        app = LamposBusinessClient("https://example.test", access_token="fixture")
+        self.assertEqual(set(FEEDBACK_REASONS), {
+            "incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response",
+        })
+        with patch("urllib.request.urlopen") as personal, patch("urllib.request.OpenerDirector.open") as business:
+            for sender in (client, app):
+                for reason in ("", None, "free text", "wrong_tool ", "MISSED_CONTEXT", [], False):
+                    with self.assertRaises(ValueError):
+                        sender.negative_feedback(FIXTURE["run"], reason=reason)
+            personal.assert_not_called()
+            business.assert_not_called()
+            for reason in FEEDBACK_REASONS:
+                response = Response(b"")
+                response.status = 204
+                business.return_value = response
+                app.negative_feedback(FIXTURE["run"], reason=reason)
+                self.assertEqual(json.loads(business.call_args.args[0].data), {"rating": "negative", "reason": reason})
 
-        events = list(client.stream_session("s-1", last_event_id="20"))
-        self.assertEqual(len(events), 3)
-        self.assertEqual(MockGatewayHandler.last_event_id_seen, "20")
-        self.assertEqual(events[0].data["text"] + events[1].data["text"], "Hello LampOS")
+    def test_invalid_feedback_counts_are_not_reported(self):
+        client = LamposClient("https://example.test")
+        for count, reasons in ((-1, {}), (65, {}), (True, {}), (2, {"extra": 1}), (2, None),
+                               (2, {"wrong_tool": 0}), (1, {"wrong_tool": True}), (2, {"wrong_tool": -1}),
+                               (1, {"wrong_tool": 1, "incorrect_answer": 1}), (2, {"slow_response": 1.5})):
+            row = {**FIXTURE["campaign"], "business_feedback_count": count, "business_feedback_reasons": reasons}
+            with (patch("urllib.request.urlopen", return_value=Response(json.dumps([row]).encode())),
+                  self.assertRaises(LamposError) as invalid):
+                client.list_evolution_campaigns("writer")
+            self.assertEqual((invalid.exception.status, invalid.exception.code), (502, "invalid_response"))
 
-        hitl = client.approve_hitl("r-1", "int-1", "APPROVE")
-        self.assertTrue(hitl["accepted"])
+    def test_reject_invalid_payload(self):
+        client = LamposClient("http://localhost")
+        with patch("urllib.request.urlopen") as send:
+            with self.assertRaises(TypeError):
+                client.approve_hitl("run", "interaction", "APPROVE")
+            with self.assertRaises(TypeError):
+                client.respond_to_question("run", "question", selected_option_ids=["one"])
+            with self.assertRaises(ValueError):
+                client.approve_hitl("run", "review", "MODIFY_AND_APPROVE", call_id="clock")
+            with self.assertRaises(ValueError):
+                client.trigger_evolution("writer", idempotency_key="bad")
+            with self.assertRaises(TypeError):
+                client.send_message("s", "Hi", metadata={})
+            with self.assertRaises(TypeError):
+                client.start_call(session_id="s")
+            send.assert_not_called()
 
-        rewound = client.rewind_session("s-1", operation_id="rw-1", mode="BOTH", target_seq_no=20)
-        self.assertEqual(rewound["stage"], "COMPLETED")
+    def test_rotation_and_error(self):
+        client = LamposClient("http://localhost", access_token="old", refresh_token="rotate")
+        def error(status):
+            return HTTPError("http://localhost", status, "", {}, Response(b'{"code":"missing"}'))
 
-        conns = client.list_connectors()
-        self.assertEqual(conns[0]["provider"], "slack")
+        with patch("urllib.request.urlopen", side_effect=[
+            error(401), Response(b'{"access_token":"new","refresh_token":"next","expires_in":60,"token_type":"Bearer"}'),
+            Response(b'{"dot":{},"user":{},"primary_session":{}}'), error(404)
+        ]) as fetch:
+            client.me()
+            requests = [call.args[0] for call in fetch.call_args_list]
+            self.assertEqual([r.get_header("Authorization") for r in requests], ["Bearer old", None, "Bearer new"])
+            self.assertEqual(json.loads(requests[1].data), {"refresh_token": "rotate"})
+            self.assertEqual(client.refresh_token, "next")
+            with self.assertRaises(LamposError) as raised:
+                client.get_run("missing")
+            self.assertEqual((raised.exception.status, raised.exception.code), (404, "missing"))
+
+    def test_stream_boundary(self):
+        frame = ('id: 7\r\ndata: {"type":"agent.message.delta","seq_no":7,\r\n'
+                 'data: "data":{"text":"你好"}}\r\n\r\nid: 8\ndata: {}\n')
+        response = Response(frame.encode(), "text/event-stream; charset=utf-8")
+        with patch("urllib.request.urlopen", return_value=response) as fetch:
+            client = LamposClient("http://localhost")
+            events = list(client.stream_session("s", last_event_id="6"))
+            self.assertEqual(fetch.call_args.args[0].get_header("Last-event-id"), "6")
+            self.assertEqual([(ev.id, ev.data["text"]) for ev in events], [("7", "你好")])
+            self.assertTrue(response.closed)
+
+    def test_invalid_response_does_not_replace_tokens(self):
+        client = LamposClient("http://localhost", access_token="current", refresh_token="refresh")
+        with patch("urllib.request.urlopen", return_value=Response(b'{"access_token":"missing-fields"}')):
+            with self.assertRaises(LamposError) as raised:
+                client.refresh_session()
+            self.assertEqual(raised.exception.code, "invalid_response")
+            self.assertEqual((client.access_token, client.refresh_token), ("current", "refresh"))
+
+    @unittest.skipUnless(LIVE, "run sdk/test_contracts.py to launch a disposable lampd")
+    def test_live_gateway(self):
+        client = LamposClient(LIVE, timeout=10)
+        client.login_passwordless(handle="sdk-python")
+        client.refresh_session()
+        owner = client.me()
+        self.assertNotIn("loopback_chat", owner)
+        sid = owner["primary_session"]["id"]
+        for text in ("question", "approval"):
+            receipt = client.send_message(sid, text, idempotency_key=text)
+            run = receipt["run_id"]
+            with closing(client.stream_run(receipt)) as events:
+                paused = next(ev for ev in events if ev.event in (
+                    "agent.interaction.ask_user", "agent.interaction.hitl_required"))
+            prompt = client.get_run(run)["interaction"]
+            self.assertEqual(prompt["call_id"], paused.data["call_id"])
+            if text == "question":
+                client.respond_to_question(run, prompt["interaction_id"], call_id=prompt["call_id"],
+                                           selected_option_ids=["one"])
+            else:
+                client.approve_hitl(run, prompt["interaction_id"], "MODIFY_AND_APPROVE", call_id=prompt["call_id"],
+                                    modified_args={"title": "Edited", "kind": "markdown", "content": "Edited draft"})
+            resumed = list(client.stream_run(receipt, last_event_id=paused.id))
+            self.assertTrue(all(ev.run_id == run and ev.seq_no > paused.seq_no for ev in resumed))
+            self.assertEqual(resumed[-1].event, "agent.run.completed")
+            self.assertEqual(resumed[-1].data["text"], "Done")
+            if text == "approval":
+                self.assertTrue(any(ev.event == "agent.canvas.created" and ev.data["title"] == "Edited"
+                                    for ev in resumed))
+
+        preview = client.preview_rewind(sid, mode="CONVERSATION_ONLY", target_seq_no=0)
+        fork = client.fork_session(sid, operation_id="branch-sdk", seq_no=preview["active_head_seq_no"],
+                                   expected_head_seq_no=preview["active_head_seq_no"],
+                                   expected_revision=preview["lineage_revision"])
+        self.assertEqual(fork["session_id"], sid)
+        self.assertNotEqual(fork["child_session_id"], sid)
+        self.assertEqual(client.get_timeline_operation(sid, fork["operation_id"])["child_session_id"],
+                         fork["child_session_id"])
+        with self.assertRaises(LamposError) as stale:
+            client.rewind_session(sid, operation_id="stale", mode="CONVERSATION_ONLY", target_seq_no=0,
+                                  expected_revision=preview["lineage_revision"] + 1)
+        self.assertEqual(stale.exception.status, 409)
+        restored = client.rewind_session(sid, operation_id="restore", mode="CONVERSATION_ONLY", target_seq_no=0,
+                                         expected_revision=preview["lineage_revision"],
+                                         expected_head_seq_no=preview["active_head_seq_no"])
+        self.assertEqual(restored["stage"], "COMPLETED")
+        self.assertEqual(client.me()["primary_session"]["active_head_seq_no"], 0)
+        self.assertEqual(client.list_connectors(), [])
+        self.assertEqual(client.list_memories(), {"items": [], "evidence_time_available": False})
+        req = Request(LIVE + "/v1/agent-api/memory/items", data=json.dumps({"fact": "Project 蓝"}).encode(),
+                      headers={"Authorization": "Bearer " + client.access_token, "Content-Type": "application/json"})
+        with urlopen(req, timeout=10) as response:
+            item = json.load(response)
+        end = datetime.now(timezone.utc) + timedelta(minutes=1)
+        page = client.list_memories(query="蓝", history=True, window={
+            "axis": "recorded", "from": item["ingested_at"], "until": end.isoformat(),
+        })
+        self.assertEqual(page["items"], [item])
+        with self.assertRaises(LamposError) as invalid_window:
+            client.list_memories(window={"axis": "valid", "from": "2026-01-01T00:00:00Z", "until": "2025-01-01T00:00:00Z"})
+        self.assertEqual(invalid_window.exception.status, 400)
+        call = client.start_call(mode="video", transport="auto", sync_call_context=False)
+        self.assertEqual(call["transport"], "websocket")
+        self.assertFalse(call["sync_call_context"])
 
 
 if __name__ == "__main__":

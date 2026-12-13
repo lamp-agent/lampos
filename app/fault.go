@@ -15,7 +15,8 @@ import (
 // Published gateway machine codes the BFF exposes in addition to standard faults.
 func gatewayFaultCode(code string) bool {
 	switch code {
-	case "agent_revision_changed", "application_signer_unavailable", "artifact_publication_busy", "artifact_too_large", "artifact_type_mismatch",
+	case "agent_revision_changed", "app_revision_changed", "app_revision_required", "application_signer_unavailable",
+		"artifact_publication_busy", "artifact_too_large", "artifact_type_mismatch",
 		"authentication_required", "authorization_expired", "cache_fallback_limited", "call_registry_unavailable", "call_unavailable",
 		"chaos_on_real_user_forbidden", "computer_unavailable", "conflict", "desktop_signing_unavailable", "draining",
 		"eval_unavailable", "evolution_not_found", "evolution_operation_id_required", "evolution_unavailable", "file_not_found",
@@ -25,7 +26,7 @@ func gatewayFaultCode(code string) bool {
 		"output_limit", "owner_check_unavailable", "passwordless_unavailable", "rate_limit_unavailable", "realtime_unavailable",
 		"report_too_large", "run_canceled", "run_limit", "runtime_unavailable", "scheduler_unavailable", "session_unavailable",
 		"signaling_unavailable", "signing_unavailable", "stream_authorization_lost", "stream_deadline_unavailable", "tenant_rate_limit",
-		"timeline_runs_active", "trigger_body_too_large", "trigger_buffer_full", "trigger_not_found", "trigger_revision_changed",
+		"timeline_runs_active", "trigger_body_too_large", "trigger_buffer_full", "trigger_not_found", "trigger_pending_events", "trigger_revision_changed",
 		"trigger_revision_required", "unsupported_artifact_type", "unsupported_manifest", "websocket_required", "workbench_unavailable":
 		return true
 	}

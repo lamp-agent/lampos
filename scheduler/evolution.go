@@ -16,14 +16,25 @@ func (p Pulse) collectEvolution(ctx context.Context, tx *sql.Tx) (pulseResult, e
 	var version, steps int
 	var originSeq int64
 	var capturedAt time.Time
-	var enabled, allowMining, allowBrowser bool
-	err := tx.QueryRowContext(ctx, `SELECT q.id,q.kind,q.run_id,q.session_id,q.user_id,q.agent_id,q.agent_version,q.observed_at,
+	var enabled, allowMining, allowBrowser, business bool
+	// A personal vote can precede dispatch or follow a later publication.
+	// The run projects the executed revision at each commit and retains its
+	// admission revision on failure before the first checkpoint. Business
+	// enrollment remains pinned to the separately verified inbox revision.
+	err := tx.QueryRowContext(ctx, `SELECT q.id,q.kind,q.run_id,q.session_id,q.user_id,q.agent_id,
+		CASE WHEN room.app_id IS NOT NULL THEN q.agent_version
+		     WHEN r.agent_version>0 THEN r.agent_version
+		     WHEN r.checkpoint->>'agent_version' ~ '^[1-9][0-9]{0,8}$' THEN (r.checkpoint->>'agent_version')::int
+		     ELSE 0 END, q.observed_at,
 		r.status,CASE WHEN r.checkpoint->>'ModelStep' ~ '^[0-9]{1,8}$' THEN (r.checkpoint->>'ModelStep')::int ELSE 0 END,
 		CASE WHEN r.checkpoint->>'OriginSeq' ~ '^[0-9]{1,18}$' THEN (r.checkpoint->>'OriginSeq')::bigint ELSE 0 END,
-		coalesce(participant.tenant_id=creator.tenant_id AND (a.visibility='PUBLIC' OR (a.visibility='PRIVATE' AND a.owner_user_id=q.user_id)) AND a.status='ACTIVE'
+		CASE WHEN room.app_id IS NOT NULL THEN business.business_app_id IS NOT NULL
+		 AND business.agent_version=q.agent_version AND r.agent_version=q.agent_version
+		 AND lamp_business_session_authorized(room.id)
+		ELSE coalesce(participant.tenant_id=creator.tenant_id AND (a.visibility='PUBLIC' OR (a.visibility='PRIVATE' AND a.owner_user_id=q.user_id)) AND a.status='ACTIVE'
 		 AND a.evolution_policy->>'enabled'='true' AND a.evolution_policy->>'mode' IN ('AUTO_CANARY','SUGGEST_ONLY')
-		 AND EXISTS(SELECT FROM user_agent_bindings b WHERE b.user_id=q.user_id AND b.agent_id=q.agent_id AND b.enabled),false),
-		a.owner_user_id=q.user_id,
+		 AND EXISTS(SELECT FROM user_agent_bindings b WHERE b.user_id=q.user_id AND b.agent_id=q.agent_id AND b.enabled),false) END,
+		room.app_id IS NOT NULL, room.app_id IS NULL AND a.owner_user_id=q.user_id,
 		NOT r.browser_trace_incomplete AND coalesce(a.evolution_policy->'allowed_targets' ? 'SKILL_CRYSTALLIZATION',false)
 		AND EXISTS (SELECT FROM sessions s JOIN session_events e ON e.session_id=s.id
 			WHERE s.id=q.session_id AND s.agent_id=q.agent_id AND s.dot_id=r.dot_id AND s.status='ACTIVE'
@@ -33,16 +44,20 @@ func (p Pulse) collectEvolution(ctx context.Context, tx *sql.Tx) (pulseResult, e
 			AND (e.seq_no>=s.tail_start_seq_no OR EXISTS(SELECT FROM session_event_segments v WHERE v.view_session_id=s.id
 				AND v.source_session_id=s.id AND e.seq_no BETWEEN v.first_seq AND v.last_seq)))
 		FROM evolution_observation_inbox q JOIN agent_runs r ON r.id=q.run_id
+		JOIN sessions room ON room.id=r.session_id
+		LEFT JOIN evolution_business_runs business ON business.run_id=r.id AND business.business_app_id=room.app_id
 		JOIN agent_definitions a ON a.id=q.agent_id
 		JOIN users creator ON creator.id=a.owner_user_id JOIN users participant ON participant.id=q.user_id
 		WHERE NOT EXISTS (SELECT FROM evolution_observation_inbox prior WHERE prior.user_id=q.user_id AND prior.agent_id=q.agent_id AND prior.id<q.id)
-		ORDER BY q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`).Scan(&item, &kind, &runID, &sid, &uid, &aid, &version, &capturedAt, &status, &steps, &originSeq, &enabled, &allowMining, &allowBrowser)
+		ORDER BY q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`).Scan(&item, &kind, &runID, &sid, &uid, &aid, &version, &capturedAt, &status, &steps, &originSeq, &enabled, &business, &allowMining, &allowBrowser)
 	if errors.Is(err, sql.ErrNoRows) {
 		return noWork, nil
 	}
 	if err != nil {
 		return noWork, fmt.Errorf("claim evolution observation: %w", err)
 	}
+	// Pre-0021 rows without a recorded revision cannot be attributed safely.
+	enabled = enabled && version > 0
 
 	record := func(signal string) error {
 		if !allowMining {
@@ -160,6 +175,17 @@ func (p Pulse) collectEvolution(ctx context.Context, tx *sql.Tx) (pulseResult, e
 	if err != nil {
 		return noWork, err
 	}
+	// One terminal vote per enrolled human run, regardless of whether the
+	// user voted before or after completion. Cancellations have no outcome.
+	if business && enabled && done && status != "CANCELED" {
+		_, err = tx.ExecContext(ctx, `UPDATE evolution_business_runs b SET negative_at=$2
+		 WHERE b.run_id=$1 AND b.negative_at IS NULL
+		 AND EXISTS(SELECT FROM evolution_run_outcomes o WHERE o.run_id=b.run_id)
+		 AND EXISTS(SELECT FROM run_stream_events e WHERE e.run_id=b.run_id AND e.event_type='agent.feedback.negative')`, runID, capturedAt)
+		if err != nil {
+			return noWork, err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `WITH consumed AS (DELETE FROM evolution_observation_inbox WHERE id=$1 RETURNING id)
         SELECT pg_notify('lamp_evolution_watch','') FROM consumed WHERE $2::boolean`, item, enabled)
 	return observed, err
@@ -182,6 +208,8 @@ func (p Pulse) scheduleEvolution(ctx context.Context, tx *sql.Tx) (pulseResult, 
 			AND f.agent_version=a.latest_version AND f.campaign_id IS NULL ORDER BY f.created_at,f.id LIMIT 64) signals) pending
 		WHERE u.traffic_class='LIVE' AND a.visibility IN ('PRIVATE','PUBLIC') AND a.status='ACTIVE' AND u.tenant_subject IS NOT NULL
 		AND a.evolution_policy->>'enabled'='true' AND a.evolution_policy->>'mode' IN ('AUTO_CANARY','SUGGEST_ONLY')
+		AND coalesce((SELECT s.canary_eligible
+		 FROM evolution_agent_suites s WHERE s.user_id=u.id AND s.agent_id=a.id ORDER BY s.version DESC LIMIT 1),true)
 		AND (pending.browser OR pending.n>=coalesce(nullif(a.evolution_policy->>'signal_threshold','')::int,3))
 		AND NOT EXISTS (SELECT FROM evolution_campaigns c WHERE c.agent_id=a.id AND c.user_id=u.id
 		   AND c.status IN ('QUEUED','RUNNING','PENDING_APPROVAL','CANARY_ACTIVE'))

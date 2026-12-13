@@ -1,10 +1,19 @@
 openapi: 3.1.0
 info:
-  title: lamp Interactive Agent API
+  title: LampOS Interactive Agent API
   version: 0.31.0
   description: >
     Owner-scoped conversations, external business IM ingress, durable controls and a resumable Agent event journal.
-    App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an application key.
+    App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an operator application key.
+    Developer-created application keys are execution-only. A business server sends the key in X-Lamp-App-Key
+    and a stable customer identifier in X-Lamp-User-ID. The application, Agent and external_session_key identify
+    a room. Use customer-qualified room keys and reuse external_message_id only for retries of the same message.
+    Developer keys can submit messages, read their sessions, events, streams and runs, cancel a run, respond
+    to a question and submit feedback. A developer_managed application
+    can also create, list, read, feed and cancel EVENT_STREAM subscriptions in an existing DIRECT room
+    for its HUMAN participant. An opted-in business app can review eligible briefing decisions.
+    The business server owns IM delivery.
+    Publishing, approval, token exchange and campaign management are excluded.
     Public drills require a reserved synthetic identity, an enabled drill host and a separate signed X-Lamp-Chaos-Token. A request attaching a drill marker to a live credential receives 403 POLICY_VIOLATION.
     Run cancel, human decisions, active steering and queued-item mutations check the originating actor.
     With current Agent and deployment grants, generate_media accepts image, image_edit, audio or video.
@@ -14,6 +23,33 @@ servers:
   - url: /v1/agent-api
 security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
 paths:
+  /memory/items:
+    get:
+      operationId: listMemories
+      summary: Search the signed-in owner's Memory Bank
+      security: [{bearer: []}]
+      description: >
+        Returns current memories by default, ordered by valid_from descending, then id descending.
+        History includes superseded entries and never returns forgotten entries.
+        Provide axis, from and until together for a half-open interval of at most 366 days.
+        Recorded means time of ingestion. Valid tests for overlap with the fact's lifetime.
+        Evidence requires a timestamped conversation event within the fact's source range.
+        In-memory workspaces cannot filter by evidence time and return no matches for that axis.
+      parameters:
+        - {in: query, name: q, schema: {type: string}, description: Literal case-insensitive substring of the fact or Agent ID.}
+        - {in: query, name: kind, schema: {type: string, enum: [ALL, SEMANTIC, PROCEDURAL, FACT, '']}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, default: 50}, description: Capped at 100.}
+        - {in: query, name: history, schema: {type: boolean, default: false}}
+        - {in: query, name: axis, schema: {type: string, enum: [recorded, valid, evidence]}}
+        - {in: query, name: from, schema: {type: string, format: date-time}, description: Inclusive RFC 3339 timestamp.}
+        - {in: query, name: until, schema: {type: string, format: date-time}, description: Exclusive RFC 3339 timestamp.}
+      responses:
+        '200':
+          description: Owner's matching memories and availability of event timestamps.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryPage'}}}
+        '400': {description: Invalid or incomplete filter.}
+        '401': {description: An authenticated owner is required.}
+        '403': {description: Caller cannot read this profile.}
   /skills/import:
     post:
       operationId: importOwnerSkill
@@ -72,6 +108,7 @@ paths:
   /specialists:
     get:
       operationId: listPlatformSpecialists
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       summary: Read the mountable platform specialists and their current release evidence
       description: Requires an authenticated principal. Listing does not grant execution. No query parameters.
       responses:
@@ -149,6 +186,13 @@ paths:
   '/mcp/catalog/{server_id}/install':
     parameters:
       - {name: server_id, in: path, required: true, schema: {type: string}, description: Server ID from the outbound MCP catalog.}
+    delete:
+      operationId: removeOutboundMCPRegistration
+      summary: Revoke the owner's registration without changing deployment-managed grants
+      security: [{bearer: []}]
+      responses:
+        '204': {description: Registration removed or already absent.}
+        default: {$ref: '#/components/responses/Error'}
     post:
       operationId: installOutboundMCPServer
       summary: Register a catalog server for the authenticated owner
@@ -161,11 +205,12 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                endpoint: {type: string, format: uri}
+                activate: {type: boolean, default: false, description: Enable owner activation only on an approved deployment. Defaults to saving a preference.}
+                endpoint: {type: string, format: uri, description: Optional preference. When activating it must equal the approved deployment endpoint.}
                 agent_ids: {type: array, maxItems: 32, uniqueItems: true, items: {$ref: './gateway.yaml#/components/schemas/AgentSlug'}}
       responses:
         '200':
-          description: Installed catalog entry. Repeating the same request is idempotent.
+          description: Saved catalog entry and current activation state. Repeating the same request is idempotent.
           content: {application/json: {schema: {$ref: '#/components/schemas/MCPHubServer'}}}
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
@@ -321,6 +366,147 @@ paths:
         '403': {$ref: '#/components/responses/InteropError'}
         '503': {$ref: '#/components/responses/InteropError'}
         default: {$ref: '#/components/responses/InteropError'}
+  '/agents/{agent_id}/eval-suites':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    get:
+      operationId: listAgentEvalSuites
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Latest 100 immutable references. Case contents are omitted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/AgentSuiteRef'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: publishAgentEvalSuite
+      security: [{bearer: []}]
+      description: Publish a complete suite as the creator. Reuse the operation ID for identical retries. Replacing the suite invalidates active rollout evidence. The normalized case array is limited to 900 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_version, cases]
+              properties:
+                operation_id: {$ref: '#/components/schemas/EvolutionUUID'}
+                expected_version: {type: integer, minimum: 0, description: Zero for the first publication.}
+                cases: {type: array, minItems: 1, maxItems: 32, items: {$ref: '#/components/schemas/AgentSuiteCase'}}
+            example:
+              operation_id: d88ba0c2-c831-445b-bf15-e923425d6e5b
+              expected_version: 0
+              cases:
+                - id: route
+                  prompt: Return a JSON object with a route field set to billing or access. I have a duplicate charge.
+                  grader: json_schema
+                  answer: '{"type":"object","properties":{"route":{"type":"string","const":"billing"}},"required":["route"],"additionalProperties":false}'
+      responses:
+        '201':
+          description: Committed suite or a replay of the same operation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/AgentSuiteRef'}}}
+        '400':
+          $ref: '#/components/responses/Error'
+          description: Invalid suite, unsupported json_schema grading rule or replay tool absent from the current published Agent's remote_tools.
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/eval-suites/{version}':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {in: path, name: version, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      operationId: getAgentEvalSuite
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Private creator-only test cases at an exact version.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/AgentSuiteRef'}
+                  - type: object
+                    required: [cases]
+                    properties:
+                      cases: {type: array, items: {$ref: '#/components/schemas/AgentSuiteCase'}}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/eval-jobs':
+    parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
+    get:
+      operationId: listAgentEvalJobs
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Latest 50 evaluation summaries. Fetch a job by ID for cases and event_metrics.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/AgentEvalJob'}
+                        - not:
+                            anyOf:
+                              - {required: [cases]}
+                              - {required: [event_metrics]}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createAgentEvalJob
+      security: [{bearer: []}]
+      description: >
+        Evaluate one published revision with a pinned suite. No production conversation
+        history or live tools are attached. Tool fixtures use the published remote tool
+        definitions and local synthetic results. Evaluation never invokes those business
+        endpoints. Event cases exercise isolated background analysis with synthetic inputs.
+        No subscription is created and no notification is delivered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, agent_version, suite_version, suite_sha256]
+              properties:
+                operation_id: {$ref: '#/components/schemas/EvolutionUUID'}
+                agent_version: {type: integer, minimum: 1}
+                suite_version: {type: integer, minimum: 1}
+                suite_sha256: {$ref: '#/components/schemas/AgentSuiteDigest'}
+      responses:
+        '202':
+          description: Accepted job or matching previous operation. Includes event_metrics for suites with event cases, even before the first decision.
+          content: {application/json: {schema: {$ref: '#/components/schemas/AgentEvalJob'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/eval-jobs/{job_id}':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {in: path, name: job_id, required: true, schema: {$ref: '#/components/schemas/EvolutionUUID'}}
+    get:
+      operationId: getAgentEvalJob
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Committed per-case results, including a partial prefix during execution. Includes event_metrics for suites with event cases.
+          content: {application/json: {schema: {$ref: '#/components/schemas/AgentEvalJob'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelAgentEvalJob
+      security: [{bearer: []}]
+      responses:
+        '204': {description: Canceled. Already committed results remain available.}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        default: {$ref: '#/components/responses/Error'}
   '/agents/{agent_id}/evolution/campaigns':
     parameters:
       - {$ref: './gateway.yaml#/components/parameters/AgentID'}
@@ -360,7 +546,19 @@ paths:
       security: [{bearer: []}, {appKey: [], appOwner: []}]
       parameters:
         - {in: header, name: Idempotency-Key, required: true, schema: {$ref: '#/components/schemas/EvolutionUUID'}, description: Reuse this operation ID when retrying.}
-      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object, maxProperties: 0}
+                - type: object
+                  additionalProperties: false
+                  required: [suite_version, suite_sha256]
+                  properties:
+                    suite_version: {type: integer, minimum: 1}
+                    suite_sha256: {$ref: '#/components/schemas/AgentSuiteDigest'}
       responses:
         '202':
           description: Authorized campaign response.
@@ -426,6 +624,23 @@ paths:
         '409': {$ref: '#/components/responses/EvolutionConflict'}
         '503': {$ref: '#/components/responses/EvolutionUnavailable'}
         default: {$ref: '#/components/responses/Error'}
+  '/agents/{agent_id}/evolution/{campaign_id}/start-trial':
+    parameters:
+      - {$ref: './gateway.yaml#/components/parameters/AgentID'}
+      - {$ref: '#/components/parameters/EvolutionCampaignID'}
+    post:
+      operationId: startEvolutionTrial
+      summary: Open the creator's pair of independent canary comparison tasks
+      description: Creates or reuses two private conversation histories during an active rollout. No model calls or sample runs are generated. Normal agent permissions still apply to both tasks.
+      security: [{bearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/EvolutionAction'}
+      responses:
+        '200':
+          description: The active campaign with both task IDs and enrollment counts.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvolutionCampaign'}}}
+        '409': {$ref: '#/components/responses/EvolutionConflict'}
+        '503': {$ref: '#/components/responses/EvolutionUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
   '/agents/{agent_id}/evolution/{campaign_id}/rollback':
     parameters:
       - {$ref: './gateway.yaml#/components/parameters/AgentID'}
@@ -450,6 +665,7 @@ paths:
       - {$ref: '#/components/parameters/AppActorType'}
     get:
       operationId: readCanvas
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Open the current content or a specific revision visible on the active conversation branch.
       parameters:
         - {name: revision, in: query, schema: {type: integer, minimum: 1}}
@@ -458,6 +674,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     put:
       operationId: saveCanvas
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Save complete editor content if the named revision is current. Supply expected_revision in the body or a quoted revision in If-Match. Both preconditions must agree when supplied together. To restore an older version, submit its content with the current revision precondition.
       parameters:
         - name: If-Match
@@ -492,6 +709,7 @@ paths:
       - {$ref: '#/components/parameters/AppActorType'}
     get:
       operationId: listCanvasRevisions
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: List visible revision metadata. Read two revisions through the document endpoint to compare their complete content.
       parameters:
         - {name: before, in: query, schema: {type: integer, minimum: 1}}
@@ -511,6 +729,7 @@ paths:
   /mission-control:
     get:
       operationId: getMissionControl
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Return up to 24 owner-scoped active and recent runs and their pending interactions per page. Business credentials also require current Agent authorization and the acting participant.
       parameters: [{$ref: '#/components/parameters/MissionPage'}, {$ref: '#/components/parameters/MissionRoom'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
       responses:
@@ -521,6 +740,7 @@ paths:
   /mission-control/stream:
     get:
       operationId: watchMissionControl
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Follow one page of the fleet and action inbox. A new watch emits mission.snapshot. A mismatched reconnect cursor emits mission.reset with the current full snapshot. An unchanged cursor produces a keepalive. Each event replaces that page. Last-Event-ID takes precedence over after_cursor.
       parameters:
         - {$ref: '#/components/parameters/MissionPage'}
@@ -884,10 +1104,104 @@ paths:
         '426': {description: Unsupported WebSocket protocol version., content: {text/plain: {schema: {type: string}}}}
         '429': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  '/developer/apps':
+    get:
+      operationId: listDeveloperApps
+      summary: List the current creator's active and disabled applications
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Application metadata ordered by newest creation first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apps]
+                properties:
+                  apps: {type: array, items: {$ref: '#/components/schemas/DeveloperApp'}}
+        '503': {description: This workspace has no persistent application registry.}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createDeveloperApp
+      summary: Bind a new application to one published Agent you own
+      description: >
+        PostgreSQL required. This immutable binding follows the Agent's current publication.
+        An explicit canary opt-in permits eligible sessions to participate in a bounded rollout.
+        At most one active application per Agent may opt in. Create a separate application to change that choice.
+        Generate the key locally and store it in the business server's secret manager before submission.
+        This endpoint only receives the digest and never returns the key or its digest.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, agent_id, api_key_sha256]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 200, description: From 1 to 200 UTF-8 bytes after trimming. Control characters are rejected.}
+                agent_id: {type: string}
+                api_key_sha256: {$ref: '#/components/schemas/DeveloperAppKeyDigest'}
+                canary_enabled: {type: boolean, default: false}
+      responses:
+        '201':
+          description: Bound application without secret material.
+          headers:
+            ETag: {description: Quoted revision for rotation or revocation., schema: {type: string}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeveloperApp'}}}
+        '404': {description: No current publication owned by this creator.}
+        '409': {description: A credential or active canary binding conflicts with the request.}
+        '503': {description: This workspace has no persistent application registry.}
+        default: {$ref: '#/components/responses/Error'}
+  '/developer/apps/{app_id}/rotate':
+    post:
+      operationId: rotateDeveloperAppKey
+      summary: Replace an active application's key while preserving its users and sessions
+      security: [{bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeveloperAppID'}
+        - {$ref: '#/components/parameters/DeveloperAppRevision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [api_key_sha256]
+              properties:
+                api_key_sha256: {$ref: '#/components/schemas/DeveloperAppKeyDigest'}
+      responses:
+        '200':
+          description: The new credential is active. The previous key is retired.
+          headers:
+            ETag: {description: Quoted updated revision., schema: {type: string}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeveloperApp'}}}
+        '404': {description: Application unknown to this creator.}
+        '409': {description: Application disabled or key unavailable.}
+        '412': {description: The application revision changed.}
+        '428': {description: Supply the current application revision in If-Match.}
+        default: {$ref: '#/components/responses/Error'}
+  '/developer/apps/{app_id}':
+    delete:
+      operationId: revokeDeveloperApp
+      summary: Permanently disable an application and retain its historical identity
+      security: [{bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeveloperAppID'}
+        - {$ref: '#/components/parameters/DeveloperAppRevision'}
+      responses:
+        '204': {description: Application disabled. Its credential can no longer authenticate.}
+        '404': {description: Application unknown to this creator.}
+        '409': {description: Application already disabled.}
+        '412': {description: The application revision changed.}
+        '428': {description: Supply the current application revision in If-Match.}
+        default: {$ref: '#/components/responses/Error'}
   '/auth/token':
     post:
       operationId: exchangeApplicationKey
-      description: Exchange the application key and owner context for a short-lived, actor-bound server credential. Omit the request body.
+      description: Exchange an operator application key and owner context for a short-lived, actor-bound server credential. Developer-created keys are ineligible. Omit the request body.
       security: [{appKey: [], appOwner: []}]
       parameters: [{$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
       responses:
@@ -958,6 +1272,7 @@ paths:
     parameters: [{$ref: './gateway.yaml#/components/parameters/AgentID'}]
     post:
       operationId: submitAgentTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: >
         A user can address an existing session or omit session_id to open the Agent.
         An application can address a conversation by external_session_key, using upsert_session to create its first mapping atomically.
@@ -972,6 +1287,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     get:
       operationId: getAgentSession
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200':
           description: Session metadata, current Agent and authenticated viewer. Business requests require current room membership and Agent policy. Archived tasks have status ARCHIVED and preserve their history.
@@ -1029,6 +1345,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     post:
       operationId: submitSessionTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Submit a user turn or append a business IM event in an already bound session. Application messages require an external_message_id.
       parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
       requestBody: {$ref: '#/components/requestBodies/MessageSubmission'}
@@ -1042,6 +1359,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     get:
       operationId: listAgentSessionRuns
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters:
         - {$ref: './gateway.yaml#/components/parameters/WorkbenchLimit'}
         - {in: query, name: status, schema: {enum: [WAITING_USER_INPUT, WAITING_APPROVAL]}, description: Omit the parameter to list runs in all states.}
@@ -1054,6 +1372,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     get:
       operationId: watchAgentSession
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Replay after the last applied journal sequence and follow committed events. The SSE id is seq_no. Last-Event-ID takes precedence over after_seq.
       parameters: [{$ref: './gateway.yaml#/components/parameters/WorkbenchAfterSeq'}, {$ref: './gateway.yaml#/components/parameters/LastEventID'}]
       responses:
@@ -1070,12 +1389,13 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     post:
       operationId: steerActiveRun
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 200}}]
       requestBody:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [text], properties: {text: {type: string, minLength: 1}}}
+            schema: {type: object, additionalProperties: false, required: [text], properties: {text: {type: string, minLength: 1}}}
       responses:
         '202': {$ref: '#/components/responses/Steer'}
         default: {$ref: '#/components/responses/Error'}
@@ -1083,6 +1403,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     get:
       operationId: listQueuedTurns
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200':
           description: Pending turns in dispatch order.
@@ -1090,6 +1411,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: enqueueTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters: [{$ref: './gateway.yaml#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/AppActor'}, {$ref: '#/components/parameters/AppActorType'}]
       requestBody: {$ref: '#/components/requestBodies/MessageSubmission'}
       responses:
@@ -1099,6 +1421,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Item'}]
     patch:
       operationId: updateQueuedTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Reorder queued items or edit a queued native turn. An event already accepted from business IM retains its original content.
       requestBody:
         required: true
@@ -1116,6 +1439,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: removeQueuedTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '204': {description: Removed.}
         default: {$ref: '#/components/responses/Error'}
@@ -1123,6 +1447,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Item'}]
     post:
       operationId: promoteQueuedTurn
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Consume a pending native turn and steer the eligible active run in the same session. Every explicit setting on the queued turn must already apply to the active run. An immutable external IM message cannot be promoted.
       responses:
         '202': {$ref: '#/components/responses/Steer'}
@@ -1131,6 +1456,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Run'}]
     get:
       operationId: getInteractiveRun
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200': {$ref: '#/components/responses/Run'}
         default: {$ref: '#/components/responses/Error'}
@@ -1138,6 +1464,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Run'}]
     get:
       operationId: getRunTraceTree
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       summary: Read the current execution tree and inclusive costs
       description: Requires current access to every node and the initiating participant for business runs. The requested run is first and its ancestors are hidden. No query parameters are accepted.
       responses:
@@ -1157,6 +1484,12 @@ paths:
     post:
       operationId: recordNegativeRunFeedback
       summary: Record a negative rating once for the authorized run
+      description: >
+        Submit an explicit user rating. The first receipt fixes the optional category.
+        Repeating the same reason or omitting it does not change the rating.
+        Adding a reason to an unclassified rating or replacing the original reason conflicts.
+        Free text, empty strings and null are invalid. Use briefing-review for a managed
+        event decision. The derived false_positive and false_negative labels are not rating reasons.
       security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       requestBody:
         required: true
@@ -1168,17 +1501,62 @@ paths:
               required: [rating]
               properties:
                 rating: {const: negative}
+                reason: {$ref: '#/components/schemas/FeedbackReason'}
       responses:
         '204': {description: The rating was recorded or already existed.}
-        '400': {description: The request must contain only the negative rating.}
+        '400': {description: Invalid rating or unsupported reason.}
         '401': {description: The caller requires valid credentials.}
         '403': {description: The business actor lacks authority over this run.}
         '404': {description: The run is outside the authenticated owner's scope or does not exist.}
+        '409': {description: The run already has a rating with a different or absent reason.}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/briefing-review':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: reviewRunBriefing
+      summary: Record the expected decision for one completed business event batch
+      description: >
+        Only the authorized developer-managed application with business canary opt-in
+        may submit a review on behalf of the original HUMAN subscription participant.
+        Enrollment requires a qualifying suite containing event cases. The first review
+        requires a completed publication or suppression on the current baseline or in
+        the assigned active canary. Access is rechecked on every request.
+        Ordinary conversation runs are ineligible. One coalesced run receives one review
+        regardless of event count. Supply the expected decision only. The service
+        determines the actual outcome. Repeating the same decision is idempotent.
+        Reviews of a live experiment count only toward that trial. Outside an experiment,
+        a mismatch on the current baseline can contribute to automatic campaign admission.
+      security: [{appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AppActor'}
+        - {in: header, name: X-Lamp-Actor-Type, schema: {type: string, const: HUMAN, default: HUMAN}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_decision]
+              properties:
+                expected_decision:
+                  type: string
+                  enum: [publish, suppress]
+                  description: Whether this batch should have produced a briefing.
+            example: {expected_decision: suppress}
+      responses:
+        '204': {description: Recorded or already recorded with the same expected decision.}
+        '400': {description: Missing or invalid decision or unsupported request fields.}
+        '401': {description: A valid application credential is required.}
+        '403': {description: Application or participant lacks review authority.}
+        '404': {description: No accessible run for this principal.}
+        '409': {description: Conflicting review, incomplete run, closed trial or inconsistent outcome evidence.}
         default: {$ref: '#/components/responses/Error'}
   '/runs/{run_id}/respond':
     parameters: [{$ref: '#/components/parameters/Run'}]
     post:
       operationId: respondToQuestion
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}
@@ -1189,6 +1567,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Run'}]
     post:
       operationId: decideProposedAction
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Submit one of the pending interaction's allowed decisions. An interaction restricted to REJECT accepts optional reconciliation feedback.
       requestBody:
         required: true
@@ -1201,6 +1580,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Run'}]
     post:
       operationId: cancelInteractiveRun
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Fence new run activity and request interruption of in-flight work. A disconnected computer job can have an unconfirmed outcome. An already completed external effect retains its result.
       parameters: [{in: query, name: clear_queue, schema: {type: boolean, default: false}}]
       responses:
@@ -1210,6 +1590,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}]
     post:
       operationId: publishSessionArtifact
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Publish a file in this authorized session. The same owner, session, MIME type and bytes produce the same artifact ID. To make the file discoverable by the model, include the returned ID in an authorized tool result or subsequent message.
       requestBody:
         required: true
@@ -1246,6 +1627,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
     get:
       operationId: getSessionArtifactMetadata
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200':
           description: Metadata for an artifact owned by this session.
@@ -1255,6 +1637,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
     get:
       operationId: getSessionArtifactAccess
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200':
           description: Short-lived access to immutable bytes after checking session ownership.
@@ -1282,6 +1665,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Session'}, {in: path, name: call_id, required: true, schema: {type: string}}]
     get:
       operationId: getSessionToolResult
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters: [{in: query, name: run_id, required: true, schema: {type: string}}]
       responses:
         '200':
@@ -1294,32 +1678,71 @@ paths:
                 properties: {call_id: {type: string}, tool_name: {type: string}, result: {}}
         default: {$ref: '#/components/responses/Error'}
   /triggers:
+    parameters:
+      - {$ref: '#/components/parameters/AppActor'}
+      - {$ref: '#/components/parameters/AppActorType'}
     get:
       operationId: listTriggers
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: >
+        Developer-managed apps must supply agent_id, session_id and kind=EVENT_STREAM together.
+        Use the same HUMAN actor and customer as the existing DIRECT room.
       parameters:
-        - {in: query, name: session_id, schema: {type: string}}
-        - {in: query, name: agent_id, schema: {type: string}}
-        - {in: query, name: kind, schema: {type: string}}
+        - {in: query, name: session_id, description: Existing DIRECT session required for developer-managed apps., schema: {type: string, format: uuid}}
+        - {in: query, name: agent_id, description: Bound Agent required for developer-managed apps., schema: {type: string}}
+        - {in: query, name: kind, description: Developer-managed apps must supply EVENT_STREAM., schema: {type: string}}
         - {in: query, name: after, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200}}
       responses:
         '200':
           description: Triggers visible to this actor
           content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Trigger'}}}}
+        '400': {description: Invalid filters or missing required developer-managed filters.}
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: createTrigger
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec'}}}}
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: >
+        Personal subscriptions can analyze instructions and a fixed read-only snapshot or incoming event.
+        They cannot send mail or write to connected services. Check system capabilities before scheduling.
+        In pulse_config_only mode trigger configuration is temporary and never runs.
+        Developer-managed apps must use DeveloperEventStreamSpec.
+        Use the bound Agent and an existing accessible DIRECT room where this HUMAN actor
+        has already sent a message. Supply a stable operation_id for creation retries.
+        Only EVENT_STREAM is allowed. Omit schedules, snapshots and HMAC references.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TriggerSpec'}
+            x-developer-managed-schema: {$ref: '#/components/schemas/DeveloperEventStreamSpec'}
+            examples:
+              developerStream:
+                value:
+                  session_id: 'b512da56-4424-4dca-bdd2-ab374e616eb0'
+                  agent_id: order-desk
+                  kind: EVENT_STREAM
+                  operation_id: track-order-48-v1
+                  instruction: Summarize a delivery delay in one sentence. Stay silent otherwise.
       responses:
         '201':
           description: Registered trigger
           headers: {ETag: {schema: {type: string}}}
           content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
+        '400': {description: Invalid specification or missing required operation_id.}
+        '403': {description: Disallowed actor, Agent or subscription type.}
+        '404': {description: No accessible session matching the participant and Agent.}
+        '409': {description: The operation ID was already used for a different specification.}
         default: {$ref: '#/components/responses/Error'}
   '/triggers/{trigger_id}':
-    parameters: [{in: path, name: trigger_id, required: true, schema: {type: string}}]
+    parameters:
+      - {in: path, name: trigger_id, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/AppActor'}
+      - {$ref: '#/components/parameters/AppActorType'}
     get:
       operationId: getTrigger
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Developer-managed access requires the same HUMAN participant and an accessible DIRECT room. Read revision for admission and ETag for cancellation.
       responses:
         '200':
           description: Current trigger
@@ -1328,6 +1751,11 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     put:
       operationId: replaceTrigger
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: >
+        Replace the full specification. Omitting snapshot removes a previous snapshot binding.
+        Developer-managed apps cannot replace a subscription. Cancel it and create another
+        with a new operation_id.
       parameters: [{in: header, required: true, name: If-Match, description: Quoted positive revision., schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec'}}}}
       responses:
@@ -1335,11 +1763,15 @@ paths:
           description: Updated trigger
           headers: {ETag: {schema: {type: string}}}
           content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
+        '403': {description: Developer-managed applications cannot replace triggers.}
+        '409': {description: A stream has pending events. Wait for processing to finish or cancel it.}
         '412': {description: Revision changed.}
         '428': {description: Supply If-Match.}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: cancelTrigger
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: Cancel with the latest ETag. Unprocessed buffered events are discarded. Developer-managed apps can cancel only their own authorized event streams.
       parameters: [{in: header, required: true, name: If-Match, description: Quoted positive revision., schema: {type: string}}]
       responses:
         '204': {description: Canceled.}
@@ -1347,11 +1779,75 @@ paths:
         '428': {description: Supply If-Match.}
         default: {$ref: '#/components/responses/Error'}
   '/triggers/{trigger_id}/events':
-    parameters: [{in: path, name: trigger_id, required: true, schema: {type: string}}]
+    parameters:
+      - {in: path, name: trigger_id, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/AppActor'}
+      - {$ref: '#/components/parameters/AppActorType'}
     post:
       operationId: ingestTriggerEvent
-      description: Submit up to 64 KiB. A signed subscription also requires the HMAC of the exact request body.
-      parameters: [{in: header, name: X-Lamp-Signature-256, schema: {type: string, pattern: '^sha256=[0-9a-f]{64}$'}}]
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: >
+        Submit up to 64 KiB. A signed subscription requires the HMAC of the exact request body.
+        Developer-managed apps must use DeveloperStreamEvent on their own authorized DIRECT
+        stream as the same HUMAN actor. Specify each of external_event_id, trigger_revision
+        and payload exactly once. The payload must be a JSON object.
+        Omit adapter and X-Lamp-Signature-256. Retry with the same event ID and identical payload bytes.
+        Managed events can yield a brief or silence. They run without prior conversation history,
+        execution tools or external writes. Suppression is a local control. The business server
+        reads committed briefings with proactive=true from session history and handles IM delivery.
+      parameters:
+        - {in: header, name: X-Lamp-Signature-256, description: Signed subscriptions only. Omit for developer-managed apps., schema: {type: string, pattern: '^sha256=[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            x-developer-managed-schema: {$ref: '#/components/schemas/DeveloperStreamEvent'}
+            examples:
+              developerEvent:
+                value:
+                  external_event_id: shipment-48-update-3
+                  trigger_revision: 1
+                  payload: {order: '48', status: delayed}
+            schema:
+              type: object
+              additionalProperties: false
+              required: [external_event_id, payload]
+              properties:
+                external_event_id: {type: string}
+                trigger_revision: {type: integer, minimum: 1, description: Required for developer-managed apps. Checked atomically at admission.}
+                adapter:
+                  type: string
+                  maxLength: 192
+                  description: Omit for developer-managed apps. Defaults to trigger.generic on the server. Signed streams cover the adapter and payload in the signature.
+                  examples: [trigger.generic, trigger.github, trigger.slack, extension.release]
+                payload: {}
+      responses:
+        '202':
+          description: Event accepted or deduplicated. No guarantee of a visible reply or IM delivery.
+          content: {application/json: {schema: {type: object, required: [external_event_id, duplicate], properties: {external_event_id: {type: string}, duplicate: {type: boolean}}}}}
+        '400': {description: Invalid event envelope or missing required trigger_revision.}
+        '403': {description: Unauthorized participant, adapter or signature.}
+        '409': {description: Conflicting event ID or inactive subscription.}
+        '412': {description: Supplied trigger revision changed before admission.}
+        '413': {description: Request body exceeds 64 KiB.}
+        '429': {description: Event buffer is full.}
+        default: {$ref: '#/components/responses/Error'}
+  '/triggers/{trigger_id}/event-status':
+    parameters: [{in: path, name: trigger_id, required: true, schema: {type: string, format: uuid}}]
+    post:
+      operationId: getEventStatus
+      summary: Find the batch run for a previously submitted business event
+      description: >
+        Read-only lookup by the authorized developer-managed app for the original HUMAN
+        participant. Use the same trigger and external_event_id as admission. A buffered
+        or canceled-before-dispatch event has no run. After dispatch, events in a batch
+        share one run and one briefing review. No message text or event payload is returned.
+        Set include_review to true to check the review state for a completed batch,
+        including a suppressed one. Review submission rechecks authorization and eligibility.
+      security: [{appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AppActor'}
+        - {in: header, name: X-Lamp-Actor-Type, schema: {type: string, const: HUMAN, default: HUMAN}}
       requestBody:
         required: true
         content:
@@ -1359,21 +1855,38 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [external_event_id, payload]
+              required: [external_event_id]
               properties:
-                external_event_id: {type: string}
-                adapter:
-                  type: string
-                  maxLength: 192
-                  default: trigger.generic
-                  description: Compiled trigger adapter ID or extension.<source> for an installed normalizer. The signature covers this choice and the original payload.
-                  examples: [trigger.generic, trigger.github, trigger.slack, extension.release]
-                payload: {}
+                external_event_id: {type: string, minLength: 1, maxLength: 256, x-max-utf8-bytes: 256}
+                include_review:
+                  type: boolean
+                  default: false
+                  description: Request review_state for COMPLETED and COMPLETED_SUPPRESSED batches.
+            examples:
+              status: {value: {external_event_id: shipment-48-update-3}}
+              withReview: {value: {external_event_id: shipment-48-update-3, include_review: true}}
       responses:
-        '202':
-          description: Event accepted or deduplicated
-          content: {application/json: {schema: {type: object, required: [external_event_id, duplicate], properties: {external_event_id: {type: string}, duplicate: {type: boolean}}}}}
-        '429': {description: Event buffer is full.}
+        '200':
+          description: >
+            Event status at lookup time. The response includes review_state exactly when
+            include_review is true and status is COMPLETED or COMPLETED_SUPPRESSED.
+            An assigned run ID alone does not establish review eligibility.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BusinessEventStatus'}
+              examples:
+                buffered: {value: {status: BUFFERED}}
+                discarded: {value: {status: CANCELED}}
+                suppressed:
+                  value: {status: COMPLETED_SUPPRESSED, run_id: 'a27fa21c-d0ab-41cb-a3f8-c6baa6da5547', batch_size: 2}
+                withReview:
+                  value: {status: COMPLETED_SUPPRESSED, run_id: 'a27fa21c-d0ab-41cb-a3f8-c6baa6da5547', batch_size: 2, review_state: OPEN}
+        '400': {description: 'Invalid event ID, non-boolean include_review, duplicate or unsupported fields.'}
+        '401': {description: A valid application credential is required.}
+        '403': {description: Application or participant lacks lookup authority.}
+        '404': {description: Trigger or event unavailable to this participant.}
+        '413': {description: Lookup request body is too large.}
+        '503': {description: Event status or the requested review state cannot be verified at present.}
         default: {$ref: '#/components/responses/Error'}
   '/sessions/{session_id}/runs/{run_id}/previews/{preview_id}/open':
     parameters:
@@ -1382,6 +1895,7 @@ paths:
       - {in: path, name: preview_id, required: true, schema: {type: string, pattern: '^[1-9][0-9]*$'}, description: Decimal session journal sequence from the preview event.}
     post:
       operationId: openRunPreview
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: Mint a short-lived isolated URL for this authorized run's committed cloud or paired-device preview. A paired-device preview uses the current session mount and an explicitly permitted loopback port. Response has Cache-Control no-store.
       responses:
         '200':
@@ -1449,6 +1963,8 @@ components:
     EdgeMountID: {name: mount_id, in: path, required: true, schema: {type: string, format: uuid}}
     AppActor: {in: header, name: X-Lamp-Actor-ID, schema: {type: string}, description: Acting participant for application key authentication. Defaults to the owner. A service token binds its actor at issuance.}
     AppActorType: {in: header, name: X-Lamp-Actor-Type, schema: {enum: [HUMAN, AGENT, SYSTEM]}, description: Application attestation of actor type. The exchange binds this type into its service token and defaults to HUMAN.}
+    DeveloperAppID: {in: path, name: app_id, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}}
+    DeveloperAppRevision: {in: header, name: If-Match, required: true, schema: {type: string, pattern: '^"[1-9][0-9]*"$'}, example: '"1"'}
     Session: {$ref: './gateway.yaml#/components/parameters/WorkbenchSessionID'}
     Run: {$ref: './gateway.yaml#/components/parameters/WorkbenchRunID'}
     Item: {in: path, name: item_id, required: true, schema: {type: string}}
@@ -1533,6 +2049,55 @@ components:
       description: Instruction admitted for a specific run.
       content: {application/json: {schema: {$ref: '#/components/schemas/SteerItem'}}}
   schemas:
+    DeveloperAppKeyDigest:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      not: {const: '0000000000000000000000000000000000000000000000000000000000000000'}
+      writeOnly: true
+      description: >
+        Lowercase SHA-256 hex digest of the exact UTF-8 X-Lamp-App-Key header value.
+        Generate at least 32 random bytes, encode as unpadded base64url and hash that encoded string.
+    DeveloperApp:
+      type: object
+      additionalProperties: false
+      required: [app_id, name, agent_id, status, revision, canary_enabled, created_at, updated_at]
+      properties:
+        app_id: {type: string}
+        name: {type: string}
+        agent_id: {type: string}
+        status: {type: string, enum: [ACTIVE, DISABLED]}
+        revision: {type: integer, format: int64, minimum: 1}
+        canary_enabled: {type: boolean}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    MemoryPage:
+      type: object
+      required: [items, evidence_time_available]
+      properties:
+        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/MemoryItem'}}
+        evidence_time_available: {type: boolean}
+    MemoryItem:
+      type: object
+      required: [id, scope, agent_id, kind, fact, salience, valid_from, ingested_at]
+      properties:
+        id: {type: string, format: uuid}
+        scope: {type: string, enum: [USER_GLOBAL, AGENT_SCOPED]}
+        agent_id: {type: string}
+        kind: {type: string, enum: [SEMANTIC, PROCEDURAL]}
+        fact: {type: string}
+        salience: {type: number}
+        valid_from: {type: string, format: date-time}
+        ingested_at: {type: [string, 'null'], format: date-time}
+        superseded_at: {type: string, format: date-time}
+        merged: {type: boolean, description: True only for a consolidated duplicate.}
+        evidence:
+          type: object
+          description: Same-owner conversation reference. Contains no message content.
+          required: [session_id, start_seq, end_seq]
+          properties:
+            session_id: {type: string, format: uuid}
+            start_seq: {type: integer, minimum: 1}
+            end_seq: {type: integer, minimum: 1}
     SkillImport:
       type: object
       required: [name, description, tools, sandbox, status]
@@ -1645,7 +2210,14 @@ components:
         required_env: {type: array, items: {type: string}, description: Environment variable names for server setup.}
         scopes: {type: array, items: {type: string}}
         endpoint_hint: {type: string, description: Public endpoint or configuration hint from the catalog.}
-        installed: {type: boolean, description: The server is registered for this owner.}
+        installed: {type: boolean, description: Legacy indicator for registration or managed or extension installation. Does not imply execution access.}
+        registered: {type: boolean, description: An owner registration exists and may be removed.}
+        can_activate: {type: boolean, description: Deployment permits owner-controlled activation.}
+        agent_ids: {type: array, items: {type: string}, description: Agent IDs selected by this owner. Activation defaults to dot-default.}
+        status: {enum: [available, registered, managed, extension_only, needs_agent, needs_oauth, policy_ready], description: Registration and policy state. Network availability is checked on actual discovery.}
+        oauth_provider: {type: string, pattern: '^mcp[.][a-z][a-z0-9-]{0,19}$'}
+        oauth_connection_id: {type: string, format: uuid, description: Existing owner connection for replacement or revocation.}
+        oauth_scopes: {type: array, items: {type: string}}
     PluginInventory:
       type: object
       required: [plugins, extensions]
@@ -1803,6 +2375,413 @@ components:
             properties:
               id: {type: string}
               name: {type: string}
+    AgentSuiteDigest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+    AgentSuiteRef:
+      type: object
+      required: [version, sha256, case_count, diagnostic_only, created_at]
+      properties:
+        version: {type: integer, minimum: 1}
+        sha256: {$ref: '#/components/schemas/AgentSuiteDigest'}
+        case_count: {type: integer, minimum: 1, maximum: 32}
+        diagnostic_only:
+          type: boolean
+          description: True if the suite contains only one distinct conversation. Baseline grading remains available. Evolution cannot split independent training and holdout groups or promote a candidate from this suite.
+        created_at: {type: string, format: date-time}
+    AgentSuiteToolCall:
+      type: object
+      additionalProperties: false
+      required: [turn, name, arguments, result]
+      description: >
+        An expected call to a remote tool declared by the published Agent revision.
+        Arguments and result are separate JSON object strings. Each permits at most
+        32 nested containers including the root. Duplicate keys and invalid Unicode are rejected.
+        Object key order and insignificant whitespace do not affect matching. Array order matters.
+        Decimal numbers compare by exact numeric value, so 1 equals 1.0.
+      properties:
+        turn: {type: integer, minimum: 1, maximum: 4, description: One for the initial prompt. Subsequent turns must correspond to actual follow-ups.}
+        name: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_-]{0,63}$'}
+        arguments:
+          type: string
+          minLength: 2
+          maxLength: 4096
+          contentMediaType: application/json
+          contentSchema: {type: object}
+          description: Strict JSON object encoded as a string of at most 4096 UTF-8 bytes.
+          example: '{"id":"A-17"}'
+        result:
+          type: string
+          minLength: 2
+          maxLength: 8192
+          contentMediaType: application/json
+          contentSchema: {type: object}
+          description: Synthetic JSON object up to 8192 UTF-8 bytes. Released only after a matching call.
+          example: '{"state":"PACKED"}'
+    AgentSuiteSchemaGrading:
+      type: object
+      if:
+        required: [grader]
+        properties: {grader: {const: json_schema}}
+      then:
+        properties:
+          answer:
+            type: string
+            minLength: 1
+            maxLength: 4096
+            pattern: '^[ \t\r\n]*\{[\s\S]*\}[ \t\r\n]*$'
+            contentMediaType: application/json
+            contentSchema: {$ref: '#/components/schemas/AgentSuiteSchemaObject'}
+            description: >
+              Private output schema encoded as a string containing 1 to 4096 UTF-8 bytes
+              of strict JSON. The original text is retained. Use a closed object at the root.
+              References, regular expressions and unknown keywords are rejected. The server
+              enforces at most 64 schema nodes and five levels including the root. Bounds
+              must be ordered and written as plain integer literals. Duplicate JSON keys
+              and invalid Unicode are rejected in both the schema and the reply. The model
+              must return one strict JSON object. String literals match exactly. Enum and
+              const strings must fit the declared lengths. Integer outputs are tested by
+              mathematical value, so 1.0 and 1e2 are both integers.
+            example: '{"type":"object","properties":{"route":{"type":"string","enum":["billing","access"]}},"required":["route"],"additionalProperties":false}'
+    AgentSuiteSchemaObject:
+      type: object
+      additionalProperties: false
+      required: [type, properties, required, additionalProperties]
+      properties:
+        type: {const: object}
+        properties:
+          type: object
+          minProperties: 1
+          maxProperties: 32
+          propertyNames:
+            type: string
+            minLength: 1
+            maxLength: 80
+            not: {pattern: '^\s|\s$|\u0000'}
+            description: 1 to 80 UTF-8 bytes without NUL or surrounding whitespace.
+          additionalProperties: {$ref: '#/components/schemas/AgentSuiteSchemaNode'}
+        required:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 80}
+          description: Each name must occur in this object's properties.
+        additionalProperties: {const: false}
+    AgentSuiteSchemaNode:
+      oneOf:
+        - {$ref: '#/components/schemas/AgentSuiteSchemaObject'}
+        - type: object
+          additionalProperties: false
+          required: [type, items, maxItems]
+          properties:
+            type: {const: array}
+            items: {$ref: '#/components/schemas/AgentSuiteSchemaNode'}
+            minItems: {type: integer, minimum: 0, maximum: 64}
+            maxItems: {type: integer, minimum: 1, maximum: 64}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          not: {required: [const, enum]}
+          properties:
+            type: {const: string}
+            minLength: {type: integer, minimum: 0, maximum: 4096, description: Unicode code points.}
+            maxLength: {type: integer, minimum: 0, maximum: 4096, description: Unicode code points.}
+            enum: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
+            const: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {const: boolean}
+            const: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {enum: [integer, number]}
+            minimum: {type: integer, minimum: -1000000000, maximum: 1000000000}
+            maximum: {type: integer, minimum: -1000000000, maximum: 1000000000}
+    AgentSuiteTurnCheck:
+      type: object
+      additionalProperties: false
+      required: [turn, answer]
+      allOf: [{$ref: '#/components/schemas/AgentSuiteSchemaGrading'}]
+      properties:
+        turn: {type: integer, minimum: 1, maximum: 3, description: One-based intermediate reply index. Cannot exceed the number of follow-ups.}
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Private grading reference. Uses the final answer's 4096 UTF-8 byte limit and grader-specific validation.
+        grader: {type: string, enum: [exact, contains, json_equal, json_schema], default: exact}
+    AgentSuiteCase:
+      type: object
+      additionalProperties: false
+      required: [id, prompt, answer]
+      allOf:
+        - {$ref: '#/components/schemas/AgentSuiteSchemaGrading'}
+        - if: {required: [event_payload]}
+          then:
+            not:
+              anyOf:
+                - {required: [followups]}
+                - {required: [turn_checks]}
+                - {required: [tool_calls]}
+        - if:
+            required: [expect_suppressed]
+            properties: {expect_suppressed: {const: true}}
+          then:
+            required: [event_payload]
+            properties:
+              answer: {const: ''}
+              grader: {const: exact}
+          else:
+            properties:
+              answer: {minLength: 1}
+      properties:
+        id: {type: string, pattern: '^[A-Za-z0-9._-]{1,64}$'}
+        prompt: {type: string, minLength: 1, maxLength: 4096, description: User prompt or event subscription instruction. At most 4096 UTF-8 bytes.}
+        answer: {type: string, maxLength: 4096, description: Private grading reference of at most 4096 UTF-8 bytes. Supply the empty string only for expected suppression.}
+        event_payload:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          x-max-utf8-bytes: 4096
+          pattern: '^[ \t\r\n]*\{[\s\S]*\}[ \t\r\n]*$'
+          contentMediaType: application/json
+          contentSchema: {type: object}
+          description: >
+            Synthetic business event encoded as a JSON object string of 1 to 4096 UTF-8 bytes.
+            The server rejects duplicate keys, invalid Unicode and nesting beyond 32 levels.
+            The normalized object must also fit the byte limit.
+            Omit followups, turn_checks and tool_calls. The configured model receives event
+            data as untrusted input. Never include real customer data or credentials.
+          example: '{"status":"delayed"}'
+        expect_suppressed:
+          type: boolean
+          default: false
+          description: >
+            True requires an event_payload, an empty answer and either exact grading
+            or an omitted grader. Otherwise an event case must publish a briefing that
+            passes the configured answer grader.
+        correction: {type: string, maxLength: 1024, description: Optional training hint of up to 1024 UTF-8 bytes for failed non-holdout conversational cases. Excluded from event training observations.}
+        followups:
+          type: array
+          maxItems: 3
+          description: Optional subsequent user turns. The case answer grades the final reply. All turns count for tool checks, usage and billing.
+          items: {type: string, minLength: 1, maxLength: 1024, description: Up to 1024 UTF-8 bytes per turn.}
+        turn_checks:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          description: >
+            Optional checks for earlier assistant replies in strictly increasing turn order.
+            The first reply is turn 1. Each selected turn must precede the final reply.
+            All selected checks must pass in addition to the final answer and any tool or step constraints.
+          items: {$ref: '#/components/schemas/AgentSuiteTurnCheck'}
+        tool_calls:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          description: >
+            Omit for an answer-only case. List calls in nondecreasing turn order.
+            Calls within a turn may arrive in any order. The same turn, name and
+            equivalent arguments may appear only once, regardless of result.
+            Results are released once per matched call. No request is sent to
+            the business tool destination. Model inference still uses the
+            configured provider. Both the trajectory and the final answer must pass.
+          items: {$ref: '#/components/schemas/AgentSuiteToolCall'}
+        grader: {type: string, enum: [exact, contains, json_equal, json_schema], default: exact}
+        max_steps: {type: integer, minimum: 0, maximum: 128}
+        priority: {type: integer, minimum: 1, maximum: 5, default: 1}
+        must_pass: {type: boolean, default: false}
+    AgentEvalEventMetrics:
+      type: object
+      readOnly: true
+      additionalProperties: false
+      description: >
+        Decisions on synthetic event cases in the pinned suite. Publishing is positive.
+        Count every graded decision, including a correct publication with incorrect wording.
+        Total equals pending, errors, unknown and the four decision counts combined.
+        Only the four decision counts contribute to rates. A missing denominator yields
+        an explicit null. A measured zero is numeric.
+      required: [total, pending, errors, unknown, true_positives, false_positives, true_negatives, false_negatives, recall, false_positive_rate, miss_rate]
+      properties:
+        total: {type: integer, minimum: 1, maximum: 32, description: All event cases in this suite.}
+        pending: {type: integer, minimum: 0, maximum: 32, description: Event cases with no committed result including unfinished cases in stopped jobs.}
+        errors: {type: integer, minimum: 0, maximum: 32, description: Event cases with an ERROR result.}
+        unknown: {type: integer, minimum: 0, maximum: 32, description: Graded cases with a missing or invalid decision or one inconsistent with the grade. Excludes errors.}
+        true_positives: {type: integer, minimum: 0, maximum: 32, description: Expected publication and observed publication.}
+        false_positives: {type: integer, minimum: 0, maximum: 32, description: Expected silence but observed publication.}
+        true_negatives: {type: integer, minimum: 0, maximum: 32, description: Expected silence and observed suppression.}
+        false_negatives: {type: integer, minimum: 0, maximum: 32, description: Expected publication but observed suppression.}
+        recall:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: true_positives / (true_positives + false_negatives). Null without graded cases requiring publication.
+        false_positive_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: false_positives / (false_positives + true_negatives). Null without graded cases requiring silence.
+        miss_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: false_negatives / (true_positives + false_negatives). Null without graded cases requiring publication.
+      allOf:
+        - if:
+            properties: {true_positives: {const: 0}, false_negatives: {const: 0}}
+          then:
+            properties: {recall: {type: 'null'}, miss_rate: {type: 'null'}}
+          else:
+            properties: {recall: {type: number}, miss_rate: {type: number}}
+        - if:
+            properties: {false_positives: {const: 0}, true_negatives: {const: 0}}
+          then:
+            properties: {false_positive_rate: {type: 'null'}}
+          else:
+            properties: {false_positive_rate: {type: number}}
+    AgentEvalJob:
+      type: object
+      required: [job_id, agent_id, agent_version, suite_version, suite_sha256, status, total, completed, passed, failed, errors, created_at, updated_at]
+      properties:
+        job_id: {$ref: '#/components/schemas/EvolutionUUID'}
+        agent_id: {type: string}
+        agent_version: {type: integer, minimum: 1}
+        suite_version: {type: integer, minimum: 1}
+        suite_sha256: {$ref: '#/components/schemas/AgentSuiteDigest'}
+        status: {enum: [QUEUED, RUNNING, COMPLETED, FAILED, CANCELED]}
+        total: {type: integer}
+        completed: {type: integer}
+        passed: {type: integer}
+        failed: {type: integer}
+        errors: {type: integer}
+        event_metrics:
+          $ref: '#/components/schemas/AgentEvalEventMetrics'
+          description: Available on creation, idempotent replay and job detail. Omitted from list entries and jobs without event cases.
+        failure_code: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        cases:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [id, status, elapsed_ms, steps]
+            dependentRequired:
+              reasoning_effort: [model]
+              replayed_batches: [continuation_mode]
+            allOf:
+              - if: {required: [json_schema_matched]}
+                then:
+                  properties: {status: {enum: [PASSED, FAILED]}}
+                  if: {properties: {json_schema_matched: {const: false}}}
+                  then: {properties: {status: {const: FAILED}}}
+              - if:
+                  required: [continuation_mode]
+                  properties: {continuation_mode: {const: disabled}}
+                then:
+                  properties: {replayed_batches: {const: 0}}
+              - if:
+                  required: [continuation_mode]
+                  properties: {status: {enum: [PASSED, FAILED]}}
+                then:
+                  required: [tool_calls_expected]
+                  properties: {tool_calls_expected: {minimum: 1}}
+              - if: {required: [event_decision]}
+                then:
+                  not:
+                    anyOf:
+                      - {required: [checked_turns]}
+                      - {required: [failed_turns]}
+                      - {required: [tool_calls_expected]}
+                      - {required: [tool_calls_observed]}
+                      - {required: [tool_calls_matched]}
+                      - {required: [continuation_mode]}
+            properties:
+              id: {type: string}
+              status: {enum: [PASSED, FAILED, ERROR]}
+              output: {type: string}
+              truncated: {type: boolean}
+              json_schema_matched:
+                type: boolean
+                readOnly: true
+                description: >
+                  Final json_schema verdict on a graded case, independent of tool, turn
+                  and step failures. False includes a missing required publication.
+                  Omitted for ungraded cases and checks confined to intermediate replies.
+              event_decision:
+                type: string
+                readOnly: true
+                enum: [publish, suppress]
+                description: Observed decision in the isolated event trial. Missing or inconsistent decisions contribute to unknown on graded event cases. Publication produces no external notification.
+              error_code:
+                type: string
+                description: >
+                  A failed trajectory may report tool_calls_mismatch or tool_and_answer_mismatch.
+                  An unavailable or incompatible tool fixture may report tool_configuration_invalid.
+                  With json_schema grading, invalid_json_output indicates malformed final JSON.
+                  A valid JSON value outside the required schema can produce json_schema_mismatch.
+                  An incorrect intermediate reply may report turn_checks_mismatch.
+                  A briefing published instead of suppressed or suppressed instead of published may report event_decision_mismatch.
+                  Other grading and execution diagnostics also use this field.
+              checked_turns:
+                type: array
+                maxItems: 3
+                uniqueItems: true
+                items: {type: integer, minimum: 1, maximum: 3}
+                description: One-based intermediate reply indices graded for this case. Excludes the final reply.
+              failed_turns:
+                type: array
+                maxItems: 3
+                uniqueItems: true
+                items: {type: integer, minimum: 1, maximum: 3}
+                description: Subset of checked_turns with incorrect replies. Omitted if no intermediate checks failed.
+              tool_calls_expected: {type: integer, minimum: 0, maximum: 8, description: Fixtures in a graded tool replay. Omitted on answer-only cases.}
+              tool_calls_observed: {type: integer, minimum: 0, description: All model tool proposals across turns. Omitted when zero.}
+              tool_calls_matched: {type: integer, minimum: 0, maximum: 8, description: Consumed fixtures across turns. Omitted when zero.}
+              continuation_mode:
+                type: string
+                readOnly: true
+                enum: [checkpoint, disabled]
+                description: Continuation setting for a tool fixture case. May be present without a batch measurement.
+              replayed_batches:
+                type: integer
+                format: int64
+                minimum: 0
+                readOnly: true
+                description: >
+                  Total historical tool batches reconstructed across successful inference requests.
+                  Reconstructing a batch on separate requests counts each occurrence.
+                  Zero is a measurement. A disabled mode permits only zero when reported.
+                  This count provides no evidence of how the model used the reconstructed history.
+              elapsed_ms: {type: number, minimum: 0}
+              model:
+                type: string
+                minLength: 1
+                description: Single reported model identifier. Omitted if unknown or if model or effort varies across the case.
+              reasoning_effort:
+                type: string
+                readOnly: true
+                enum: [none, minimal, low, medium, high, xhigh]
+                description: >
+                  Explicit effort common to the successful requests for one reported model.
+                  An omitted value means no common explicit setting was reported.
+                  The string "none" is an explicit setting.
+              steps: {type: integer}
+              input_tokens: {type: integer}
+              cached_tokens: {type: integer}
+              output_tokens: {type: integer}
+              cost_micros:
+                type: integer
+                format: int64
+                minimum: 0
+                description: Estimated model cost in millionths of a US dollar across all turns. Omitted if any step lacks a usage receipt or a configured price. Zero is an explicit zero cost.
     EvolutionUUID:
       type: string
       format: uuid
@@ -1826,6 +2805,7 @@ components:
         allowed_targets: {type: [array, 'null'], uniqueItems: true, items: {enum: [PROMPT, SKILL_CRYSTALLIZATION, HARNESS_TUNING]}, description: A disabled policy returns null.}
         canary_traffic_pct: {type: integer, minimum: 0, maximum: 99, description: Defaults to 10 when enabling the policy.}
         min_canary_runs: {type: integer, minimum: 0, maximum: 1000000}
+        max_canary_days: {type: integer, minimum: 0, maximum: 365, description: Automatically roll back an undecided canary after this many 24-hour periods. Zero or omission leaves the experiment open.}
         max_friction_rate_delta: {type: number, minimum: 0, maximum: 1}
         statistical_gate: {type: boolean, default: false, description: 'Apply the sequential test and Wilson confidence bounds to friction and failure rates.'}
         signal_threshold: {type: integer, minimum: 0, maximum: 64}
@@ -1843,6 +2823,9 @@ components:
       required: [gate_verdict, targeted_baseline, targeted_eval_score, anchor_baseline, anchor_eval_score, security_block_rate, token_delta_pct, latency_delta_pct, candidate_tokens]
       properties:
         gate_verdict: {enum: [PASSED, REJECTED]}
+        execution_status: {enum: [GUIDANCE_ONLY, ISOLATED_TRANSFORM, FAILED], description: Guidance scores alone cannot release executable changes.}
+        execution_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        execution_cases: {type: integer, minimum: 0}
         reason: {type: string}
         targeted_baseline: {type: number, minimum: 0, maximum: 1}
         targeted_eval_score: {type: number, minimum: 0, maximum: 1, description: Targeted training pass rate when the evidence has a separate holdout.}
@@ -1871,15 +2854,85 @@ components:
           minimum: 0
           maximum: 1
           description: Fast successes divided by fast successes plus DOM drift fallbacks. Null when there are no invocations.
+    FeedbackReason:
+      type: string
+      enum: [incorrect_answer, wrong_tool, missed_context, incomplete_task, slow_response]
+    BusinessFeedbackReason:
+      description: >
+        Negative rating category or an aggregate derived from a briefing review.
+        A false_positive means the service published when silence was expected.
+        A false_negative means it stayed silent when publication was expected.
+      oneOf:
+        - {$ref: '#/components/schemas/FeedbackReason'}
+        - {type: string, enum: [false_positive, false_negative]}
+    CanaryBriefingArm:
+      type: object
+      additionalProperties: false
+      required: [pending, failed, true_positives, false_positives, true_negatives, false_negatives]
+      properties:
+        pending: {type: integer, format: int64, minimum: 0, description: Unfinished or unreviewed briefings and uncertain outcomes. Blocks promotion.}
+        failed: {type: integer, format: int64, minimum: 0, description: Runs with FAILED or QUARANTINED_POISON_PILL status.}
+        true_positives: {type: integer, format: int64, minimum: 0, description: Expected publication and observed publication.}
+        false_positives: {type: integer, format: int64, minimum: 0, description: Expected silence but observed publication.}
+        true_negatives: {type: integer, format: int64, minimum: 0, description: Expected silence and observed suppression.}
+        false_negatives: {type: integer, format: int64, minimum: 0, description: Expected publication but observed suppression.}
+    CanaryBriefings:
+      type: object
+      additionalProperties: false
+      required: [requires_publish, requires_suppress, baseline, candidate]
+      anyOf:
+        - {properties: {requires_publish: {const: true}}}
+        - {properties: {requires_suppress: {const: true}}}
+      description: >
+        Live enrolled briefing runs by arm for a business canary with event cases.
+        Each required expectation needs min_canary_runs per arm. Compare the miss rate
+        for expected publications and the false-positive rate for expected silence.
+        Execution failures are checked separately. Canceled runs are excluded.
+        An event-only suite has no minimum conversation sample. A mixed suite also
+        requires conversation evidence. Conversation risks can still block promotion.
+      properties:
+        requires_publish: {type: boolean, description: The suite expects publication on at least one event case.}
+        requires_suppress: {type: boolean, description: The suite expects silence on at least one event case.}
+        baseline: {$ref: '#/components/schemas/CanaryBriefingArm'}
+        candidate: {$ref: '#/components/schemas/CanaryBriefingArm'}
     EvolutionCampaign:
       type: object
       additionalProperties: false
-      required: [campaign_id, agent_id, baseline_version, rollout_status, policy, created_at, updated_at]
+      required: [campaign_id, agent_id, baseline_version, business_feedback_count, rollout_status, policy, created_at, updated_at]
       properties:
         campaign_id: {$ref: '#/components/schemas/EvolutionUUID'}
         agent_id: {type: string}
         baseline_version: {type: integer}
+        business_feedback_count:
+          type: integer
+          minimum: 0
+          maximum: 64
+          description: Eligible negative ratings and briefing mismatches consumed at admission. Frozen for this campaign. Manual triggers have zero. No business message text or participant identifiers are included.
+        business_feedback_reasons:
+          type: object
+          maxProperties: 7
+          propertyNames: {$ref: '#/components/schemas/BusinessFeedbackReason'}
+          additionalProperties: {type: integer, minimum: 1, maximum: 64}
+          description: >
+            Categorized negative ratings and derived briefing mismatches frozen at admission.
+            Counts sum to at most business_feedback_count.
+            The remainder consists of ratings without a category. An omitted map has no classified votes.
         winning_version: {type: integer}
+        agent_suite: {$ref: '#/components/schemas/AgentSuiteRef'}
+        trial:
+          type: object
+          description: Creator-only active rollout progress. Conversation totals and business briefing counts are separate. Session IDs appear after the creator opens a personal pair.
+          additionalProperties: false
+          required: [baseline_runs, candidate_runs]
+          properties:
+            baseline_session_id: {$ref: '#/components/schemas/EvolutionUUID'}
+            candidate_session_id: {$ref: '#/components/schemas/EvolutionUUID'}
+            baseline_runs: {type: integer, minimum: 0}
+            candidate_runs: {type: integer, minimum: 0}
+            business_traffic: {type: boolean, description: Only enrolled business traffic is counted. Personal comparison tasks are disabled.}
+            briefings: {$ref: '#/components/schemas/CanaryBriefings'}
+            archived: {type: boolean, description: At least one task was archived and the pair cannot be reopened.}
+            deadline: {type: string, format: date-time}
         rollout_status: {enum: [QUEUED, RUNNING, PENDING_APPROVAL, CANARY_ACTIVE, PROMOTED, ROLLED_BACK, REJECTED, FAILED]}
         policy: {$ref: '#/components/schemas/EvolutionPolicy'}
         harvested_case_ids: {type: array, items: {type: string}}
@@ -2507,6 +3560,11 @@ components:
       type: object
       additionalProperties: false
       required: [interaction_id, call_id]
+      anyOf:
+        - required: [option_ids]
+          properties: {option_ids: {minItems: 1}}
+        - required: [freeform]
+          properties: {freeform: {pattern: '\S'}}
       properties:
         interaction_id: {type: string}
         call_id: {type: string}
@@ -2521,9 +3579,81 @@ components:
         call_id: {type: string}
         decision: {enum: [APPROVE, MODIFY_AND_APPROVE, REJECT]}
         modified_args: {type: object}
-        feedback: {type: string}
+        feedback: {type: string, description: Optional rejection feedback.}
       if: {properties: {decision: {const: MODIFY_AND_APPROVE}}}
       then: {required: [modified_args]}
+      else: {not: {required: [modified_args]}}
+      allOf:
+        - if: {properties: {decision: {enum: [APPROVE, MODIFY_AND_APPROVE]}}}
+          then: {properties: {feedback: {maxLength: 0}}}
+    PersonalTriggerSnapshot:
+      type: object
+      required: [kind, connection_id]
+      additionalProperties: false
+      description: >
+        Optional for a personal CRON trigger when pulse_personal_snapshots is advertised.
+        Bind one active Google account belonging to the owner. All Google OAuth scopes must be
+        gmail.readonly, calendar.events.readonly or calendar.readonly under https://www.googleapis.com/auth/.
+        The chosen service requires its matching read scope and the Agent's tool and connector grants.
+        Gmail supplies unread inbox message and thread counts. Calendar supplies at most ten
+        primary-calendar events in the next 24 hours with shortened titles and start and end times.
+      properties:
+        kind: {type: string, enum: [google_calendar_next_24h, gmail_unread_counts]}
+        connection_id: {type: string, format: uuid}
+    DeveloperEventStreamSpec:
+      description: >
+        Narrower create request required with a developer_managed application key.
+        The room and HUMAN participant must already exist under the bound Agent.
+        Reuse operation_id for retries of the same subscription, up to 256 UTF-8 bytes.
+      allOf:
+        - {$ref: '#/components/schemas/TriggerSpec'}
+        - type: object
+          required: [operation_id]
+          propertyNames:
+            enum: [session_id, agent_id, kind, instruction, operation_id, coalesce_window_ms, max_batch_size]
+          properties:
+            kind: {const: EVENT_STREAM}
+            operation_id: {type: string, minLength: 1, maxLength: 256, x-max-utf8-bytes: 256}
+    DeveloperStreamEvent:
+      type: object
+      additionalProperties: false
+      required: [external_event_id, trigger_revision, payload]
+      properties:
+        external_event_id: {type: string, minLength: 1, maxLength: 256, x-max-utf8-bytes: 256}
+        trigger_revision: {type: integer, format: int64, minimum: 1, description: Current revision of this trigger.}
+        payload: {type: object, description: Business facts for this batch. Treat all values as untrusted event data.}
+    BusinessEventStatus:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: BUFFERED while waiting, CANCELED if discarded before dispatch, or the assigned run's status.
+        run_id: {type: string, format: uuid}
+        batch_size: {type: integer, minimum: 1, maximum: 32, description: Number of events sharing this run.}
+        review_state:
+          type: string
+          enum: [OPEN, REVIEWED, CLOSED, INELIGIBLE]
+          description: >
+            OPEN indicates the batch can currently be reviewed. REVIEWED indicates a
+            review was already recorded. CLOSED indicates the review window has ended.
+            INELIGIBLE indicates the run does not qualify for review. Group events by
+            run_id and review each batch once.
+      dependentRequired:
+        run_id: [batch_size]
+        batch_size: [run_id]
+        review_state: [run_id]
+      dependentSchemas:
+        review_state:
+          properties:
+            status: {enum: [COMPLETED, COMPLETED_SUPPRESSED]}
+      if: {required: [run_id]}
+      then:
+        properties:
+          status: {$ref: './gateway.yaml#/components/schemas/Run/properties/status'}
+      else:
+        properties: {status: {enum: [BUFFERED, CANCELED]}}
     TriggerSpec:
       type: object
       required: [session_id, agent_id, kind, instruction]
@@ -2533,17 +3663,19 @@ components:
         kind: {enum: [CRON, ONE_SHOT_TIMER, EVENT_STREAM]}
         instruction: {type: string, minLength: 1, maxLength: 8192}
         cron: {type: string, description: Five fields or @hourly or @daily.}
+        snapshot: {$ref: '#/components/schemas/PersonalTriggerSnapshot'}
         timezone: {type: string, default: UTC}
         misfire_policy: {enum: [FIRE_ONCE_NOW, SKIP_MISSED]}
         max_catchup_seconds: {type: integer, minimum: 1, maximum: 2678400, default: 3600}
         fire_at: {type: string, format: date-time}
         coalesce_window_ms: {type: integer, minimum: 1, maximum: 86400000, default: 30000}
         max_batch_size: {type: integer, minimum: 1, maximum: 32, default: 10}
-        operation_id: {type: string}
+        operation_id: {type: string, description: Stable creation retry ID. Required for developer-managed apps.}
         hmac_secret_ref: {type: string, writeOnly: true, description: Operator-provisioned stream signing reference.}
       allOf:
         - if: {properties: {kind: {const: CRON}}}
           then: {required: [cron]}
+          else: {not: {required: [snapshot]}}
         - if: {properties: {kind: {const: ONE_SHOT_TIMER}}}
           then: {required: [fire_at]}
     Trigger:

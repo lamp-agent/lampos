@@ -41,7 +41,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 
 ## Direct production edges
 
-152 production packages and 722 distinct internal edges. A dash denotes an empty dependency set.
+152 production packages and 726 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -50,15 +50,15 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `api/canvas` | no | `api` |
 | `api/edge` | yes | `api`, `api/rewind` |
 | `api/evaltrace` | no | — |
-| `api/evolution` | no | `api`, `api/browserflow` |
-| `api/evolution/controlrpc` | no | `api`, `api/evolution` |
+| `api/evolution` | yes | `api`, `api/browserflow` |
+| `api/evolution/controlrpc` | yes | `api`, `api/evolution` |
 | `api/faultwire` | no | — |
 | `api/hands` | yes | `api`, `api/browserflow`, `api/skillbundle` |
 | `api/interop` | yes | — |
 | `api/netpolicy` | no | — |
 | `api/outbox` | no | `api/traffic` |
 | `api/ownerkeys` | yes | `api`, `api/traffic` |
-| `api/pulse` | no | `api` |
+| `api/pulse` | yes | `api` |
 | `api/pulse/client` | no | `api`, `api/pulse` |
 | `api/redaction` | no | — |
 | `api/rewind` | no | `api` |
@@ -67,7 +67,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `api/specialists` | yes | — |
 | `api/sse` | yes | — |
 | `api/traffic` | yes | `api` |
-| `app` | yes | `api`, `api/canvas`, `api/ownerkeys`, `api/sse`, `api/traffic`, `app/enrichers`, `app/stream`, `pkg/admission`, `pkg/fault`, `pkg/pgpool`, `pkg/plugin`, `pkg/resilience`, `pkg/resilience/defcon`, `pkg/stream`, `pkg/telemetry` |
+| `app` | yes | `api`, `api/canvas`, `api/ownerkeys`, `api/redaction`, `api/sse`, `api/traffic`, `app/enrichers`, `app/stream`, `pkg/admission`, `pkg/fault`, `pkg/pgpool`, `pkg/plugin`, `pkg/resilience`, `pkg/resilience/defcon`, `pkg/stream`, `pkg/telemetry` |
 | `app/enrichers` | yes | `api`, `api/canvas`, `api/traffic`, `app/stream`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/telemetry` |
 | `app/stream` | yes | — |
 | `benchmarks/adapters/gaia` | yes | `api`, `eval` |
@@ -116,7 +116,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `deploy/tests/phase7_client` | yes | `api`, `api/hands`, `api/s3`, `api/skillbundle`, `harness/skills/bundler`, `pkg/identity` |
 | `eval` | yes | `api`, `api/canvas`, `api/hands`, `providers` |
 | `eval/drills` | yes | — |
-| `eval/graders` | yes | `api`, `api/hands`, `api/redaction`, `eval`, `eval/replay`, `providers` |
+| `eval/graders` | yes | `api`, `api/evolution`, `api/hands`, `api/redaction`, `eval`, `eval/replay`, `providers` |
 | `eval/harvester` | yes | `api`, `api/evaltrace`, `api/redaction`, `api/traffic`, `eval` |
 | `eval/replay` | yes | `api`, `eval`, `eval/harvester`, `providers` |
 | `eval/runner` | yes | `api`, `eval`, `eval/replay`, `pkg/telemetry` |
@@ -129,7 +129,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `evolution/rollout` | yes | `api`, `api/evolution` |
 | `evolution/storage` | yes | `api`, `api/browserflow`, `api/evolution`, `api/evolution/controlrpc`, `api/specialists`, `evolution/arena`, `evolution/mutator`, `evolution/rollout`, `evolution/workflow` |
 | `evolution/workflow` | yes | `api`, `api/browserflow`, `api/evolution`, `api/skillbundle`, `eval`, `evolution/crystallizer` |
-| `gateway` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/evaltrace`, `api/evolution`, `api/evolution/controlrpc`, `api/faultwire`, `api/hands`, `api/interop`, `api/netpolicy`, `api/outbox`, `api/ownerkeys`, `api/pulse`, `api/pulse/client`, `api/rewind`, `api/s3`, `api/skillbundle`, `api/specialists`, `api/sse`, `api/traffic`, `computer/edge/routing`, `computer/edge/transport`, `computer/security`, `computer/security/egress`, `eval`, `eval/drills`, `eval/graders`, `eval/harvester`, `eval/replay`, `eval/runner`, `eval/storage`, `gateway/channels`, `gateway/edgeregistry`, `gateway/interop`, `gateway/interop/a2a`, `gateway/interop/mcp`, `gateway/preview`, `gateway/speculative`, `harness`, `harness/artifacts`, `harness/catalog`, `harness/codemode`, `harness/engine`, `harness/mcp`, `harness/memory`, `harness/middleware`, `harness/plan`, `harness/quota`, `harness/registry`, `harness/rewind`, `harness/security/ifc`, `harness/skills`, `harness/speculative`, `harness/store`, `harness/swarm`, `harness/tools`, `harness/tools/media`, `harness/tools/remote`, `harness/tools/vault`, `pkg/admission`, `pkg/boundary`, `pkg/compliance`, `pkg/crypto/envelope`, `pkg/fault`, `pkg/identity`, `pkg/lifecycle`, `pkg/outbox`, `pkg/pgpool`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/plugin/extension/store`, `pkg/resilience`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/resilience/host`, `pkg/stream`, `pkg/telemetry`, `providers`, `providers/mediagen`, `providers/search`, `realtime`, `scheduler` |
+| `gateway` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/evaltrace`, `api/evolution`, `api/evolution/controlrpc`, `api/faultwire`, `api/hands`, `api/interop`, `api/netpolicy`, `api/outbox`, `api/ownerkeys`, `api/pulse`, `api/pulse/client`, `api/redaction`, `api/rewind`, `api/s3`, `api/skillbundle`, `api/specialists`, `api/sse`, `api/traffic`, `computer/edge/routing`, `computer/edge/transport`, `computer/security`, `computer/security/egress`, `eval`, `eval/drills`, `eval/graders`, `eval/harvester`, `eval/replay`, `eval/runner`, `eval/storage`, `gateway/channels`, `gateway/edgeregistry`, `gateway/interop`, `gateway/interop/a2a`, `gateway/interop/mcp`, `gateway/preview`, `gateway/speculative`, `harness`, `harness/artifacts`, `harness/catalog`, `harness/codemode`, `harness/engine`, `harness/mcp`, `harness/memory`, `harness/middleware`, `harness/plan`, `harness/quota`, `harness/registry`, `harness/rewind`, `harness/security/ifc`, `harness/skills`, `harness/speculative`, `harness/store`, `harness/swarm`, `harness/tools`, `harness/tools/media`, `harness/tools/remote`, `harness/tools/vault`, `pkg/admission`, `pkg/boundary`, `pkg/compliance`, `pkg/crypto/envelope`, `pkg/fault`, `pkg/identity`, `pkg/lifecycle`, `pkg/outbox`, `pkg/pgpool`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/plugin/extension/store`, `pkg/resilience`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/resilience/host`, `pkg/stream`, `pkg/telemetry`, `providers`, `providers/mediagen`, `providers/search`, `realtime`, `scheduler`, `scheduler/adapters` |
 | `gateway/channels` | yes | `api` |
 | `gateway/edgeregistry` | yes | `api`, `api/edge`, `harness` |
 | `gateway/interop` | no | `api`, `api/interop` |
@@ -188,7 +188,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `providers` | yes | `api`, `api/traffic`, `pkg/fault`, `pkg/plugin`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/telemetry`, `providers/anthropic`, `providers/gemini`, `providers/internal/model`, `providers/openai`, `providers/realtime` |
 | `providers/anthropic` | yes | `api`, `api/sse`, `pkg/fault`, `providers/internal/model` |
 | `providers/gemini` | yes | `api`, `api/sse`, `pkg/fault`, `pkg/telemetry`, `providers/internal/model` |
-| `providers/internal/model` | no | `api`, `api/traffic`, `pkg/boundary`, `pkg/lifecycle`, `pkg/telemetry` |
+| `providers/internal/model` | yes | `api`, `api/traffic`, `pkg/boundary`, `pkg/lifecycle`, `pkg/telemetry` |
 | `providers/mediagen` | yes | `api`, `api/netpolicy`, `pkg/boundary`, `pkg/fault`, `pkg/plugin`, `pkg/telemetry`, `providers`, `providers/internal/model` |
 | `providers/openai` | yes | `api`, `api/sse`, `pkg/boundary`, `pkg/fault`, `pkg/telemetry`, `providers/internal/model` |
 | `providers/realtime` | yes | `api`, `pkg/telemetry`, `providers/internal/model`, `providers/openai` |

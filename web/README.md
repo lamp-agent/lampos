@@ -11,7 +11,9 @@ npm ci
 npm run dev
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The Next.js rewrite automatically proxies `/bff/v1/*` to `LAMP_APP_URL` (default `http://127.0.0.1:8080`).
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The [Next.js Proxy](proxy.ts) forwards `/bff/v1/*` to `LAMP_APP_URL` (default `http://127.0.0.1:8080`). For another browser address set `LAMP_WORKBENCH_ORIGIN` to its exact origin on Gateway and Realtime, or on the combined `lampd`, before opening a call or desktop.
+
+In the loopback profile, enter a fresh handle and click **Prepare demo**. Review the draft command `/demo launch` and press Send. Pick **Team pilot**, then **Send answer**. Open the canvas, change the brief and save revision 2. The planner uses a deterministic script. The plan, user decision, task events and canvas revisions go through the real BFF. The local development profile keeps them in memory. [Personal mode](../docs/PERSONAL.md) persists them across restarts.
 
 For production builds:
 
@@ -21,7 +23,7 @@ npm run build
 npx next start --hostname 0.0.0.0
 ```
 
-In split deployments, set `LAMP_APP_URL` to your `lamp-app` origin before building and disable proxy response buffering on `/bff/v1` for SSE and WebSocket upgrades.
+In split deployments, set `LAMP_APP_URL` to your `lamp-app` origin at runtime. The standalone image uses the Next.js Proxy to resolve this origin per request. Disable ingress response buffering on `/bff/v1` for SSE and WebSocket upgrades.
 
 For browser single sign-on, register `https://<workbench-host>/sso/v1/auth/oidc/<provider>/callback` as the provider's redirect URL and use the same URL for its gateway `redirect_url`. Route `/sso/` to the workbench. The workbench passes the callback to the BFF and opens the signed-in session.
 
@@ -30,7 +32,7 @@ For browser single sign-on, register `https://<workbench-host>/sso/v1/auth/oidc/
 ## Core Surfaces
 
 - **Lumi Chat (`/`)** — Primary personal companion workspace with streaming Markdown, syntax-framed code & HTML/JSON previews, rich cards, inline HITL approvals, Turn Queue, mid-run `Steer now` (`Shift+Enter`), zero-copy **Fork** & **Rewind**, co-editing **Canvas**, and 350 ms speculative prewarming.
-- **Voice & Video Studio** — Dedicated real-time calling hub powered by LiveKit WebRTC SFU (with automatic WebSocket fallback), 60fps 48-bar Canvas 2D acoustic orb, 16:9 camera & screen co-pilot stage, floating live captions, barge-in interruption, and saved recording playback.
+- **Voice & Video Studio** — LiveKit WebRTC with direct WebSocket fallback, camera and screen share, captions, interruption and saved recordings. The [Three.js scene](components/lumi/field.ts) follows call state without collecting audio. It loads on demand, pauses offscreen, respects reduced motion and falls back to CSS when WebGL 2 is unavailable.
 - **Cloud Computer & Edge** — Full-stage isolated cloud desktop viewport (noVNC live takeover, wake/pause controls) paired with local workstation management (`lamp-edge`).
 - **Agent Hub & Evolution Lab** — Browse/install companions and specialists, author versioned blueprints, mount official `sys.*` specialists, configure MCP/A2A endpoints and declarative extensions, and inspect Bounded RSI 2.0 candidate diffs, Pareto scores, and canary rollouts.
 - **Mission Control** — Live fleet KPI strip, Action Required HITL inbox, active/recent run monitors, and recursive OpenTelemetry cost & latency waterfalls.
@@ -42,9 +44,11 @@ For browser single sign-on, register `https://<workbench-host>/sso/v1/auth/oidc/
 
 ## Browser E2E Verification
 
-All browser suites run against Chromium via Playwright (`LAMP_UI_PLAYWRIGHT`):
+Use desktop Chrome with the Playwright version in the lockfile. Override the installed package with `LAMP_UI_PLAYWRIGHT` if necessary. Set `LAMP_WORKBENCH_TEST_URL` to a disposable local workbench. The PWA check needs a production build.
 
 ```sh
+node tests/lumi-browser.cjs
+node tests/pwa-browser.cjs
 node tests/interactive-browser.cjs
 node tests/call-browser.cjs
 node tests/agent-hub-browser.cjs
@@ -57,3 +61,15 @@ node tests/canvas-browser.cjs
 node tests/prewarm-browser.cjs
 node tests/eval-browser.cjs
 ```
+
+For the following two suites, run a disposable memory-mode `lampd` with the local passwordless fixture and a workbench on a loopback address. Each suite signs in with a fresh handle. With the workbench proxy already pointing to the test backend, omit the two BFF overrides.
+
+```sh
+export LAMP_WORKBENCH_TEST_URL=http://127.0.0.1:3000
+export LAMP_MEMORY_BFF_URL=http://127.0.0.1:8080
+export LAMP_AUTOMATIONS_BFF_URL=http://127.0.0.1:8080
+node tests/memory-live-browser.cjs
+node tests/automations-live-browser.cjs
+```
+
+The memory suite checks profile scope, search, local calendar days across a daylight-saving change, superseded facts and deletion. The automation suite saves a temporary configuration through the live BFF. A separate browser fixture checks the Google snapshot form, including over-scoped, revoked and denied accounts. It never contacts Google or schedules a real task.

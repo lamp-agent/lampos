@@ -1,0 +1,33 @@
+# Only transport build inputs. Local credentials, signing keys, databases and
+# browser artifacts must never reach the builder (including remote builders).
+**
+!go.mod
+!go.sum
+!api/**
+!app/**
+!benchmarks/**
+!cmd/**
+!computer/**
+!deploy/configs/lamp.dev.yaml
+!deploy/configs/lamp.loopback.yaml
+!deploy/configs/lamp.mcp.dev.yaml
+!deploy/configs/lamp.ollama.yaml
+!deploy/configs/lamp.production.example.yaml
+!deploy/configs/lamp.quickstart.yaml
+!deploy/configs/lamp.scheduler.yaml
+!deploy/configs/lamp.voice-local.yaml
+!deploy/compose/**
+!deploy/postgres/migrations/**
+!eval/**
+!evolution/**
+!gateway/**
+!harness/**
+!internal/**
+!pkg/**
+!providers/**
+!realtime/**
+!scheduler/**
+**/.env*
+**/*_test.go
+**/__pycache__/
+**/node_modules/

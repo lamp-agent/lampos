@@ -212,7 +212,7 @@ func (h *DynamicHarness) buildPlan(ctx context.Context, s harness.Session, p Har
 	}
 	if !call {
 		defs, err = h.addCodeMode(s, p, defs)
-		if ctx.Value(interactiveRunKey{}) == true {
+		if ctx.Value(interactiveRunKey{}) == true && !h.cfg.DisableUserQuestions {
 			defs = append(defs, askUserTool)
 		}
 	}

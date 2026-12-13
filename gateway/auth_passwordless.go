@@ -20,6 +20,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/pkg/identity"
+	"github.com/lamp-agent/lampos/providers"
 )
 
 const fixtureTenant = "lamp.local-fixture"
@@ -142,7 +143,7 @@ func (s *service) currentUser(w http.ResponseWriter, r *http.Request, owner api.
 			return
 		}
 		if out.Profile != nil {
-			writeCurrentUser(w, owner, out.Profile.DotID, *out.Profile)
+			s.writeCurrentUser(w, owner, out.Profile.DotID, *out.Profile)
 			return
 		}
 	}
@@ -151,15 +152,36 @@ func (s *service) currentUser(w http.ResponseWriter, r *http.Request, owner api.
 		fail(w, err)
 		return
 	}
-	writeCurrentUser(w, owner, dot.ID, primary)
+	s.writeCurrentUser(w, owner, dot.ID, primary)
 }
 
-func writeCurrentUser(w http.ResponseWriter, owner api.Scope, dotID string, primary harness.Session) {
-	writeJSON(w, http.StatusOK, map[string]any{
+// A separated Gateway cannot attest the Runtime's provider configuration.
+// Do not infer demo mode from the hostname, handle or a single fallback.
+func (s *service) localChatFixture() bool {
+	cfg := s.config.Providers
+	if !s.roles.Harness || len(cfg.Routes[providers.DotChat]) == 0 {
+		return false
+	}
+	for _, role := range []providers.Role{providers.DotChat, providers.Economy, providers.Frontier, providers.Worker, cfg.DegradedModelRole} {
+		for _, name := range cfg.Routes[role] {
+			if cfg.Endpoints[name].Protocol != "loopback" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *service) writeCurrentUser(w http.ResponseWriter, owner api.Scope, dotID string, primary harness.Session) {
+	resp := map[string]any{
 		"user":            map[string]string{"id": owner.UserID, "tenant_id": owner.TenantID},
 		"dot":             map[string]string{"id": dotID, "user_id": owner.UserID},
 		"primary_session": sessionJSON(primary),
-	})
+	}
+	if s.localChatFixture() {
+		resp["loopback_chat"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *service) authReady(w http.ResponseWriter) bool {

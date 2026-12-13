@@ -84,9 +84,13 @@ func finishReason(reason string) (string, error) {
 	}
 }
 
-func (p *Client) Complete(ctx context.Context, q model.ChatRequest) (result model.ChatResult, err error) {
+func (p Client) Complete(ctx context.Context, q model.ChatRequest) (result model.ChatResult, err error) {
 	ctx, observation := model.ObserveChat(ctx, q, "anthropic", p.endpoint.Model)
 	defer func() { observation.End(err) }()
+	p.key, err = p.endpoint.BindTurn(ctx, &q, p.key)
+	if err != nil {
+		return result, err
+	}
 	body, err := p.body(q, false)
 	if err != nil {
 		return result, err
@@ -134,6 +138,13 @@ func (p *Client) Complete(ctx context.Context, q model.ChatRequest) (result mode
 			}
 		}
 		result.Message.ToolCalls, err = finishedCalls(finish, calls)
+		if err == nil && len(result.Message.ToolCalls) != 0 && body.Thinking != nil {
+			recorder := newRecorder(body.Thinking)
+			for _, b := range reply.Content {
+				recorder.start(b)
+			}
+			result.Message.Continuation = recorder.capture(q, calls)
+		}
 		observation.Observe(reply.Model, finish, nil, size)
 		return err
 	})

@@ -3,6 +3,15 @@ config:
   drainWindow: "5s"
   terminationGracePeriodSeconds: 60
 
+# Example sizing only. Reserve capacity separately for transaction clients,
+# listeners, operators and upgrades. 720 / 120 limits each pod to six locks.
+database:
+  lockPool:
+    budget: 720
+    peakReplicas: 120
+    maxPerPod: 32
+    waitTimeout: 10s
+
 monitoring:
   serviceMonitor:
     enabled: true

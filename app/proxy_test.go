@@ -172,12 +172,13 @@ func TestEdgeOwnerProxyRoutes(t *testing.T) {
 
 func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 	const (
-		loginPath    = "/v1/auth/oidc/example/login"
-		callbackPath = "/v1/auth/oidc/example/callback"
-		providerURL  = "https://login.example.test/authorize?state=example"
-		coreBody     = `{"expected_version":0,"content":"# Identity\nExample"}`
-		installPath  = "/mcp/catalog/github/install"
-		installBody  = `{"endpoint":"https://mcp.example.test/github","agent_ids":["dot-default"]}`
+		loginPath         = "/v1/auth/oidc/example/login"
+		callbackPath      = "/v1/auth/oidc/example/callback"
+		connectorCallback = "/v1/connectors/github/callback"
+		providerURL       = "https://login.example.test/authorize?state=example"
+		coreBody          = `{"expected_version":0,"content":"# Identity\nExample"}`
+		installPath       = "/mcp/catalog/github/install"
+		installBody       = `{"endpoint":"https://mcp.example.test/github","agent_ids":["dot-default"]}`
 	)
 	requestBodies := map[string]string{
 		"POST /skills/import": `{"name":"brief","content":"# Brief","overwrite":false}`,
@@ -191,7 +192,7 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 			t.Errorf("upstream got %s %s", r.Method, r.URL.RequestURI())
 		}
 		auth := "Bearer owner"
-		if strings.HasPrefix(r.URL.Path, "/v1/auth/oidc/") {
+		if strings.HasPrefix(r.URL.Path, "/v1/auth/oidc/") || r.URL.Path == connectorCallback {
 			auth = ""
 		}
 		if r.Header.Get("Authorization") != auth {
@@ -211,6 +212,11 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		case loginPath:
 			http.SetCookie(w, &http.Cookie{Name: "oidc-proof", Value: "example", Path: "/", HttpOnly: true})
 			http.Redirect(w, r, providerURL, http.StatusFound)
+		case connectorCallback:
+			if c, err := r.Cookie("lamp_oauth_connectors_example"); err != nil || c.Value != "proof" {
+				t.Error("connector proof cookie lost at the BFF")
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case callbackPath:
 			if c, err := r.Cookie("oidc-proof"); err != nil || c.Value != "example" {
 				t.Error("OIDC proof cookie lost at the BFF")
@@ -250,11 +256,13 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"POST", "/triggers/trigger-1/events", agent, false},
 		{"GET", "/connectors", root, false},
 		{"POST", "/connectors/github/authorize", root, false},
+		{"GET", "/connectors/github/callback?state=example&code=fixture", root, true},
 		{"DELETE", "/connectors/connection-1", root, false},
 		{"GET", "/mcp/catalog", agent, false},
 		{"POST", "/skills/import?preview=true", agent, false},
 		{"POST", "/skills/import", agent, false},
 		{"POST", installPath, agent, false},
+		{"DELETE", installPath, agent, false},
 		{"GET", "/channels", agent, false},
 		{"GET", "/orgs", root, false},
 		{"POST", "/orgs", root, false},
@@ -291,6 +299,9 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 			}
 			if row.prefix+path == callbackPath {
 				req.AddCookie(&http.Cookie{Name: "oidc-proof", Value: "example"})
+			}
+			if row.prefix+path == connectorCallback {
+				req.AddCookie(&http.Cookie{Name: "lamp_oauth_connectors_example", Value: "proof"})
 			}
 			if !row.public {
 				req.Header.Set("Authorization", "Bearer owner")

@@ -118,6 +118,8 @@ func (e brainFailure) Unwrap() error {
 		return engine.ErrContentFiltered
 	case "cache_fallback_limited":
 		return store.ErrFallbackLimited
+	case "session_write_limited":
+		return store.ErrSessionWriteCapacity
 	case "quota_exceeded":
 		cause = api.ErrQuotaExceeded
 	case "internal_error":

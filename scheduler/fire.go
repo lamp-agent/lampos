@@ -39,19 +39,24 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 	if err != nil {
 		return noWork, err
 	}
-	_, err = authorize(ctx, tx, c, t.SessionID, t.AgentID)
-	if errors.Is(err, pulse.ErrNotFound) {
-		_, err = tx.ExecContext(ctx, "UPDATE triggers SET status='CANCELED',revision=revision+1,next_fire_at=NULL,updated_at=now() WHERE id=$1", id)
-		return advanced, err
+	// No Gateway participates in a firing. Recompute the grant under lock
+	// using the current application, Agent and visible room history.
+	grant, err := sessionGrant(ctx, tx, c, t.SessionID, t.AgentID)
+	if errors.Is(err, pulse.ErrNotFound) || err == nil && grant.validate(t.Spec) != nil {
+		return advanced, cancelTrigger(ctx, tx, id)
 	}
 	if err != nil {
 		return noWork, err
 	}
-	input := scheduledInput{Text: t.Instruction, Participant: &api.Participant{ActorID: c.ActorID, ActorType: c.ActorType, DisplayName: c.ActorID}}
+	input := scheduledInput{Text: t.Instruction, AnalysisOnly: grant.managed,
+		Participant: &api.Participant{ActorID: c.ActorID, ActorType: c.ActorType, DisplayName: c.ActorID}}
 	origin := "PROACTIVE_CRON"
 	slot := t.NextFireAt.UTC().Format(time.RFC3339Nano)
 	switch t.Kind {
 	case pulse.Cron:
+		if t.Snapshot != nil {
+			input.SnapshotRevision = t.Revision
+		}
 		rule, e := schedule(t.Spec)
 		if e != nil {
 			return noWork, e
@@ -107,13 +112,6 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 		end := input.Events[len(input.Events)-1].Sequence
 		slot = fmt.Sprintf("batch:%d:%d", input.Events[0].Sequence, end)
 		origin = "PROACTIVE_EVENT_BATCH"
-		_, err = tx.ExecContext(ctx, "UPDATE trigger_event_buffer SET consumed_at=clock_timestamp(),payload=NULL WHERE trigger_id=$1 AND consumed_at IS NULL AND seq_no<=$2", id, end)
-		if err != nil {
-			return noWork, err
-		}
-		if err = refreshBatch(ctx, tx, t); err != nil {
-			return noWork, err
-		}
 	default:
 		return noWork, api.ErrInvalid
 	}
@@ -137,10 +135,30 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 	if err != nil {
 		return noWork, err
 	}
+	if n := len(input.Events); n > 0 {
+		// An immutable event receipt must still identify a silent batch.
+		// Commit all members and the run together or leave them all pending.
+		result, err := tx.ExecContext(ctx, `UPDATE trigger_event_buffer SET
+		    consumed_at=clock_timestamp(),payload=NULL,run_id=$3,batch_size=$4
+		    WHERE trigger_id=$1 AND consumed_at IS NULL AND seq_no<=$2`,
+			id, input.Events[n-1].Sequence, rid, n)
+		if err != nil {
+			return noWork, err
+		}
+		if affected, e := result.RowsAffected(); e != nil || affected != int64(n) {
+			return noWork, fmt.Errorf("event batch changed during firing: %w", api.ErrConflict)
+		}
+		if err = refreshBatch(ctx, tx, t); err != nil {
+			return noWork, err
+		}
+	}
 	if span.IsRecording() {
 		span.SetAttributes(telemetry.Run(rid))
 	}
 	parent, state = telemetry.Serialize(ctx)
 	_, err = tx.ExecContext(ctx, "INSERT INTO trigger_firings(trigger_id,slot_key,run_id,trace_parent,trace_state) VALUES($1,$2,$3,$4,$5)", id, slot, rid, parent, state)
+	if err == nil && input.AnalysisOnly {
+		err = enrollBriefingReview(ctx, tx, t.SessionID, rid)
+	}
 	return queued, err
 }

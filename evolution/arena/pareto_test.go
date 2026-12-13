@@ -17,7 +17,7 @@ func TestDeterministicHoldoutRejectsTrainingOnlyGain(t *testing.T) {
 	q.Cases = nil
 	var cases []eval.Case
 	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
-		item := eval.Case{ID: id, Category: "harvested", Grader: "exact", Input: json.RawMessage(`{"scenario":"harvested","prompt":"Use the convention"}`), Expected: json.RawMessage(`{"answer":"pass"}`)}
+		item := eval.Case{ID: id, Category: "harvested", Grader: "exact", Input: json.RawMessage(`{"scenario":"harvested","prompt":"Use the convention for ` + id + `"}`), Expected: json.RawMessage(`{"answer":"pass"}`)}
 		cases = append(cases, item)
 		raw, err := json.Marshal(item)
 		if err != nil {

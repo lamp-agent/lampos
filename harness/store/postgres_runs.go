@@ -174,19 +174,17 @@ func (p *Postgres) createRunTx(ctx context.Context, tx *sql.Tx, child *harness.S
 			return Run{}, err
 		}
 		dispatchLimit = limits.workers
-		// Serialize admissions with worker claims. This also assigns each
-		// child's enqueue number in commit order across concurrent parents.
-		lane := workerCompartment(ctx)
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock("+pgDispatchLockArgs+")", lane.DrillID, lane.TenantID+"."+lane.UserID); err != nil {
-			return Run{}, pgError(err)
+		// Serialize admissions with worker claims within the tenant. Sibling
+		// enqueue numbers are allocated in commit order.
+		if _, err := pgLockDispatch(ctx, tx, r.Owner.TenantID, limits, false); err != nil {
+			return Run{}, err
 		}
 		if limits.workers > 0 {
-			var active, reserved, waiting int
-
-			if err := tx.QueryRowContext(ctx, pgDispatchUsage, lane.Class, lane.TenantID, lane.UserID).Scan(&active, &reserved, &waiting); err != nil {
-				return Run{}, pgError(err)
+			load, err := pgDispatchLoad(ctx, tx, r.Owner.TenantID, limits)
+			if err != nil {
+				return Run{}, err
 			}
-			if (r.Mode == harness.Immediate && active+reserved >= limits.workers) || (r.Mode == harness.Queued && waiting >= limits.waiting) {
+			if !load.admit(r.Mode, limits) {
 				return Run{}, api.ErrConflict
 			}
 		}

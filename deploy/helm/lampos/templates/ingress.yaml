@@ -1,5 +1,11 @@
 {{- if .Values.ingress.enabled }}
 {{- $full := include "lampos.fullname" . -}}
+{{- if not .Values.services.gateway.enabled }}
+  {{- fail "ingress.enabled requires services.gateway.enabled" }}
+{{- end }}
+{{- if and .Values.services.web.enabled (not .Values.services.app.enabled) }}
+  {{- fail "the web workbench requires services.app.enabled for the BFF" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -27,6 +33,37 @@ spec:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
+          {{- if .Values.services.web.enabled }}
+          {{- /* Only OAuth redirects reach Next. A broader /v1/connectors prefix
+                 would divert webhook deliveries and the native connector API. */}}
+          {{- $providers := list "github" "google" "linear" "notion" "slack" }}
+          {{- $servers := .Values.ingress.mcpOAuthServers }}
+          {{- if not (kindIs "slice" $servers) }}
+            {{- fail "ingress.mcpOAuthServers must be a list of MCP names" }}
+          {{- end }}
+          {{- range $id := uniq (concat (list "github" "linear" "notion" "sentry") $servers) }}
+            {{- if not (and (kindIs "string" $id) (regexMatch "^[a-z][a-z0-9-]{0,19}$" $id)) }}
+              {{- fail "ingress.mcpOAuthServers entries must match the MCP server name without the mcp. prefix" }}
+            {{- end }}
+            {{- $providers = append $providers (printf "mcp.%s" $id) }}
+          {{- end }}
+          {{- range $id := $providers }}
+          - path: /v1/connectors/{{ $id }}/callback
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $full }}-web
+                port:
+                  number: {{ $.Values.services.web.port }}
+          {{- end }}
+          {{- end }}
+          - path: /.well-known/agent.json
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $full }}-gateway
+                port:
+                  number: {{ .Values.services.gateway.port }}
           - path: /v1
             pathType: Prefix
             backend:
@@ -48,6 +85,7 @@ spec:
                 name: {{ $full }}-gateway
                 port:
                   number: {{ .Values.services.gateway.port }}
+          {{- if .Values.services.app.enabled }}
           - path: /bff/v1
             pathType: Prefix
             backend:
@@ -55,6 +93,8 @@ spec:
                 name: {{ $full }}-app
                 port:
                   number: {{ .Values.services.app.port }}
+          {{- end }}
+          {{- if .Values.services.web.enabled }}
           - path: /
             pathType: Prefix
             backend:
@@ -62,6 +102,7 @@ spec:
                 name: {{ $full }}-web
                 port:
                   number: {{ .Values.services.web.port }}
+          {{- end }}
     {{- if .Values.ingress.previewWildcardHost }}
     - host: {{ .Values.ingress.previewWildcardHost | quote }}
       http:

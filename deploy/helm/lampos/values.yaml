@@ -1,8 +1,9 @@
 global:
   imageRegistry: ghcr.io/lamp-agent
   imagePullPolicy: IfNotPresent
-  imageTag: "1.0.0"
-  release: "1.0.0"
+  # Default to the packaged Chart.appVersion.
+  imageTag: ""
+  release: ""
 
 serviceAccount:
   create: true
@@ -10,31 +11,61 @@ serviceAccount:
   annotations: {}
 
 secrets:
-  existingSecret: "lampos-secrets"
+  # Each Secret supplies only that workload's environment variables.
+  byRole:
+    gateway: lampos-gateway-env
+    runtime: lampos-runtime-env
+    realtime: lampos-realtime-env
+    scheduler: lampos-scheduler-env
+    evolved: lampos-evolved-env
+    app: lampos-app-env
   jwksConfigMap: "lampos-jwks"
   signingKeysSecret: "lampos-signing-keys"
 
 config:
   existingConfigMap: "lampos-config"
   configPath: "/etc/lampos/config.yaml"
+  schedulerConfigPath: "/etc/lampos/scheduler.yaml"
+  # Only set when a peer TLS proxy terminates traffic on this private origin.
+  edgeAdvertiseURL: ""
   drainWindow: "2s"
   terminationGracePeriodSeconds: 45
+
+database:
+  lockPool:
+    # Optional, dedicated to Runtime + Realtime session locks. Excludes
+    # transaction connections, LISTEN, migrations and operational reserves.
+    budget: 0
+    peakReplicas: 0
+    maxPerPod: 32
+    waitTimeout: ""
 
 ingress:
   enabled: true
   className: nginx
+  controllerNamespace: ingress-nginx
   host: lampos.example.com
   previewWildcardHost: "*.preview.lampos.example.com"
+  # Additional OAuth-enabled MCP names from config.yaml, without the mcp. prefix.
+  # The built-in HTTP catalog and connector redirects are already routed to Web.
+  mcpOAuthServers: []
   tls:
     enabled: true
     secretName: lampos-tls
   annotations:
+    # OAuth callbacks and short-lived media URLs carry private query parameters.
+    nginx.ingress.kubernetes.io/enable-access-log: "false"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-body-size: "32m"
 
 monitoring:
+  metricsPort: 9464
+  # "prometheus" enables metrics without a trace collector.
+  exporter: prometheus
+  # Only the scraper namespace can reach the metrics listener.
+  namespace: monitoring
   serviceMonitor:
     enabled: false
     interval: 15s

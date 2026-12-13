@@ -7,24 +7,10 @@ import { StudioHeader } from "../workbench/StudioHeader";
 import { Icon } from "../workbench/Symbol";
 import { CoreProfile } from "./CoreProfile";
 import { MemoryGraph } from "./MemoryGraph";
+import { applyTime, initialTime, kindLabels, MemoryCard, MemoryTimeline, type Kind, type MemoryItem, type Scope } from "./MemoryTimeline";
 import "./memory.css";
 
-type Kind = "SEMANTIC" | "PROCEDURAL";
-type Scope = "USER_GLOBAL" | "AGENT_SCOPED";
 type AgentOption = { id: string; label: string };
-
-interface MemoryItem {
-  id: string;
-  kind: Kind;
-  scope: Scope;
-  agent_id: string;
-  fact: string;
-  salience: number;
-  valid_from: string;
-  ingested_at: string | null;
-}
-
-const kindLabels: Record<Kind, string> = { SEMANTIC: "Semantic", PROCEDURAL: "Procedural" };
 const filters = [["", "All"], ["SEMANTIC", "Semantic"], ["PROCEDURAL", "Procedural"]] as const;
 
 export function MemoryStudio({ bindings, definitions, onDock }: {
@@ -93,21 +79,33 @@ function MemoryBank({ agents, revision, onChange, notify }: {
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind | "">("");
+  const [time, setTime] = useState(initialTime);
+  const [evidenceAvailable, setEvidenceAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [composer, setComposer] = useState(false);
   const [deleting, setDeleting] = useState<string>();
   const [retry, setRetry] = useState(0);
+  const filtered = !!query.trim() || !!kind || time.preset !== "any";
+  const params = new URLSearchParams({ q: query.trim(), kind });
+  const problem = applyTime(params, time);
+  const search = params.toString();
 
   useEffect(() => {
+    if (problem) return;
     const controller = new AbortController();
     setLoading(true);
     setLoadError("");
-    const params = new URLSearchParams({ q: query.trim(), kind });
     const timer = window.setTimeout(() => {
-      api<{ items: MemoryItem[] | null }>("/memory/items?" + params, { signal: controller.signal }).then(result => {
-        if (!controller.signal.aborted) setItems(result.items ?? []);
+      api<{ items: MemoryItem[] | null; evidence_time_available: boolean }>("/memory/items?" + search, { signal: controller.signal }).then(result => {
+        if (controller.signal.aborted) return;
+        if (typeof result.evidence_time_available !== "boolean" && (time.history || time.preset !== "any")) {
+          setLoadError("This server does not support time or history filters.");
+          return;
+        }
+        setEvidenceAvailable(result.evidence_time_available === true);
+        setItems(result.items ?? []);
       }).catch(err => {
         if (!controller.signal.aborted) setLoadError(errorMessage(err));
       }).finally(() => {
@@ -115,7 +113,7 @@ function MemoryBank({ agents, revision, onChange, notify }: {
       });
     }, query ? 250 : 0);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [query, kind, revision, retry]);
+  }, [query, search, problem, time.history, time.preset, revision, retry]);
 
   async function remove(id: string) {
     setDeleting(id);
@@ -123,7 +121,7 @@ function MemoryBank({ agents, revision, onChange, notify }: {
     try {
       await api<void>("/memory/items/" + encodeURIComponent(id), { method: "DELETE" });
       onChange();
-      notify("Memory deleted.");
+      notify("Memory and merged copies removed from recall.");
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
@@ -139,6 +137,7 @@ function MemoryBank({ agents, revision, onChange, notify }: {
       </div>
       {composer && <MemoryComposer agents={agents} onClose={() => setComposer(false)} onCreate={item => {
         setKind(item.kind);
+        setTime(initialTime);
         setQuery("");
         setComposer(false);
         onChange();
@@ -153,9 +152,10 @@ function MemoryBank({ agents, revision, onChange, notify }: {
           <button key={value} className="studio-button" type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{label}</button>
         ))}
       </div>
+      <MemoryTimeline filter={time} evidenceAvailable={evidenceAvailable} onChange={setTime} />
       {actionError && <p className="memory-error" role="alert">{actionError}</p>}
-      <div className="memory-bank-list" aria-busy={loading} role="region" aria-label="Memory results" tabIndex={!loading && items.length > 0 ? 0 : undefined}>
-        {loading ? <p className="memory-empty" role="status">Loading memories…</p> : loadError ? (
+      <div className="memory-bank-list" aria-busy={!problem && loading} role="region" aria-label="Memory results" tabIndex={!problem && !loading && items.length > 0 ? 0 : undefined}>
+        {problem ? <p className="memory-error" role="alert">{problem}</p> : loading ? <p className="memory-empty" role="status">Loading memories…</p> : loadError ? (
           <div className="memory-empty">
             <p className="memory-error" role="alert">{loadError}</p>
             <button className="studio-button" type="button" onClick={() => setRetry(value => value + 1)}>Retry memories</button>
@@ -163,27 +163,15 @@ function MemoryBank({ agents, revision, onChange, notify }: {
         ) : items.length ? (
           <ul>
             {items.map(item => (
-              <li className="memory-card" key={item.id}>
-                <div className="memory-card-meta">
-                  <span className="studio-badge" data-tone="success">{kindLabels[item.kind]}</span>
-                  <span className="studio-badge">{item.scope === "AGENT_SCOPED" ? `${agentName(item.agent_id)} · Agent-Scoped` : "User Global"}</span>
-                </div>
-                <p>{item.fact}</p>
-                <div className="memory-card-footer">
-                  <span className="memory-salience"><meter min={0} max={10} value={item.salience} aria-label="Memory salience" /><span>{item.salience}/10</span></span>
-                  <time dateTime={item.valid_from}>{new Date(item.valid_from).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-                  <button className="studio-button" data-variant="danger" type="button" disabled={Boolean(deleting)} onClick={() => void remove(item.id)}>
-                    <Icon name="trash" size={14} /> {deleting === item.id ? "Deleting…" : "Delete"}
-                  </button>
-                </div>
-              </li>
+              <MemoryCard key={item.id} item={item} deleting={deleting} remove={remove} />
             ))}
+            {items.length >= 50 && <li className="memory-limit">Showing the first 50 results. Narrow the query or date range to find older memories.</li>}
           </ul>
         ) : (
           <div className="memory-empty">
             <Icon name="database" size={24} />
-            <strong>{query.trim() || kind ? "No matching memories" : "Your memory bank is empty"}</strong>
-            <p>{query.trim() || kind ? "Try a different search or filter." : "Add a fact or procedure you want your agents to remember."}</p>
+            <strong>{filtered ? "No matching memories" : "Your memory bank is empty"}</strong>
+            <p>{filtered ? "Try a different search or filter." : "Add a fact or procedure you want your agents to remember."}</p>
           </div>
         )}
       </div>

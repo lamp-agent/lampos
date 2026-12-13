@@ -86,7 +86,7 @@ type attempt struct {
 // Try each configured target at most once and always under the original
 // request lifetime. The cooldown protects subsequent requests. A partial
 // response, downstream failure or caller cancellation is never replayable.
-func dispatch[T any](ctx context.Context, r *Registry, role Role, clients map[string]T, run func(T, *TokenPricing) attempt) error {
+func dispatch[T any](ctx context.Context, r *Registry, role Role, clients map[string]T, run func(T, *TokenPricing, ChatSelection) attempt) error {
 	var last error
 	var retries int
 	var openCircuit bool
@@ -120,7 +120,7 @@ func dispatch[T any](ctx context.Context, r *Registry, role Role, clients map[st
 			}
 			retries++
 		}
-		a := run(client, target.Endpoint.Pricing)
+		a := run(client, target.Endpoint.Pricing, ChatSelection{Model: target.Endpoint.Model, ReasoningEffort: target.Endpoint.ReasoningEffort})
 		a.err = fault.Transport(a.err)
 		retry := fault.CanRetry(a.err)
 		if retry && a.consumerErr == nil && ctx.Err() == nil {
@@ -147,19 +147,55 @@ func dispatch[T any](ctx context.Context, r *Registry, role Role, clients map[st
 	return fault.New(fault.TransientUpstream, fmt.Errorf("%w for %s", ErrUnavailable, role))
 }
 
+// ChatSelection records the model and any explicitly requested effort on
+// the successful attempt. A provider may still apply its own defaults.
+type ChatSelection struct {
+	Model           string
+	ReasoningEffort string
+	// ReplayedBatches counts prior assistant tool batches encoded with native
+	// provider state in this successful request, regardless of calls per batch.
+	ReplayedBatches int
+}
+
 type routedChat struct {
 	registry *Registry
 	role     Role
 	clients  map[string]ChatProvider
+	observed func(ChatSelection)
 }
 
 // ChatFor binds only the role's explicit endpoint list. Clients are already
 // host-guarded, so each attempt retains plugin, prefix and admission checks.
 func (r *Registry) ChatFor(role Role, clients map[string]ChatProvider) (ChatProvider, error) {
+	return r.ObservedChatFor(role, clients, nil)
+}
+
+// ObservedChatFor reports the requested model on each successful physical
+// call. A skipped or failed endpoint never supplies the model attribution.
+// The callback receives no provider, connection or credential configuration.
+func (r *Registry) ObservedChatFor(role Role, clients map[string]ChatProvider, observed func(string)) (ChatProvider, error) {
+	var callback func(ChatSelection)
+	if observed != nil {
+		callback = func(selection ChatSelection) { observed(selection.Model) }
+	}
+	return r.ObserveChatSelection(role, clients, callback)
+}
+
+// ObserveChatSelection never discloses endpoint names, URLs or credentials.
+func (r *Registry) ObserveChatSelection(role Role, clients map[string]ChatProvider, observed func(ChatSelection)) (ChatProvider, error) {
 	if _, err := r.Resolve(role, func(t Target) bool { return clients[t.Name] != nil }); err != nil {
 		return nil, err
 	}
-	return routedChat{r, role, clients}, nil
+	return routedChat{registry: r, role: role, clients: clients, observed: observed}, nil
+}
+
+func (p routedChat) recordModel(requested string, configured ChatSelection) {
+	if p.observed != nil {
+		if requested != "" {
+			configured.Model = requested
+		}
+		p.observed(configured)
+	}
 }
 
 // Standard turns may use the deployment's cheaper route under pressure. A
@@ -170,12 +206,16 @@ func (p routedChat) dispatchRole(ctx context.Context, q ChatRequest) Role {
 	}
 	return p.role
 }
+
 func (p routedChat) Stream(ctx context.Context, q ChatRequest, emit func(ChatDelta) error) error {
 	if emit == nil {
 		return errors.New("missing stream consumer")
 	}
-	return dispatch(ctx, p.registry, p.dispatchRole(ctx, q), p.clients, func(client ChatProvider, pricing *TokenPricing) (a attempt) {
-		a.err = client.Stream(ctx, q, func(d ChatDelta) error {
+	var selection ChatSelection
+	var committed bool
+	err := dispatch(ctx, p.registry, p.dispatchRole(ctx, q), p.clients, func(client ChatProvider, pricing *TokenPricing, configured ChatSelection) (a attempt) {
+		request := model.TrackReplay(q, p.observed != nil)
+		a.err = client.Stream(ctx, request, func(d ChatDelta) error {
 			if a.consumerErr != nil {
 				return a.consumerErr
 			}
@@ -191,17 +231,35 @@ func (p routedChat) Stream(ctx context.Context, q ChatRequest, emit func(ChatDel
 			a.consumerErr = emit(d)
 			return a.consumerErr
 		})
+		if a.err == nil && a.consumerErr == nil && a.committed {
+			configured.ReplayedBatches = model.ReplayedBatches(request)
+			selection, committed = configured, true
+		}
 		return a
 	})
+	// Dispatch also checks cancellation after the provider returns.
+	if err == nil && committed {
+		p.recordModel(q.Model, selection)
+	}
+	return err
 }
 
 func (p routedChat) Complete(ctx context.Context, q ChatRequest) (out ChatResult, err error) {
-	err = dispatch(ctx, p.registry, p.dispatchRole(ctx, q), p.clients, func(client ChatProvider, pricing *TokenPricing) attempt {
+	var selection ChatSelection
+	err = dispatch(ctx, p.registry, p.dispatchRole(ctx, q), p.clients, func(client ChatProvider, pricing *TokenPricing, configured ChatSelection) attempt {
 		var callErr error
-		out, callErr = client.Complete(ctx, q)
+		request := model.TrackReplay(q, p.observed != nil)
+		out, callErr = client.Complete(ctx, request)
 		out.Usage = out.Usage.WithPricing(pricing)
+		if callErr == nil {
+			configured.ReplayedBatches = model.ReplayedBatches(request)
+			selection = configured
+		}
 		return attempt{err: callErr, committed: out.Usage != (Usage{}) || out.FinishReason != "" || len(out.Message.Parts) > 0 || len(out.Message.ToolCalls) > 0}
 	})
+	if err == nil {
+		p.recordModel(q.Model, selection)
+	}
 	return out, err
 }
 
@@ -218,7 +276,7 @@ func (r *Registry) EmbeddingFor(clients map[string]EmbeddingProvider) (Embedding
 }
 
 func (p routedEmbedding) Embed(ctx context.Context, in []string) (vectors [][]float32, usage Usage, err error) {
-	err = dispatch(ctx, p.registry, MemoryEmbedding, p.clients, func(client EmbeddingProvider, pricing *TokenPricing) attempt {
+	err = dispatch(ctx, p.registry, MemoryEmbedding, p.clients, func(client EmbeddingProvider, pricing *TokenPricing, _ ChatSelection) attempt {
 		var callErr error
 		vectors, usage, callErr = client.Embed(ctx, in)
 		usage = usage.WithPricing(pricing)

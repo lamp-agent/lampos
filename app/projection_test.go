@@ -72,10 +72,15 @@ func TestResumePreservesPendingCardFromCommittedToolStep(t *testing.T) {
 }
 
 func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) {
+	t.Run("shared upstream", func(t *testing.T) { concurrentProjection(t, "owner", 1) })
+	t.Run("isolated credentials", func(t *testing.T) { concurrentProjection(t, "different-owner-token", 2) })
+}
+
+func concurrentProjection(t *testing.T, secondToken string, wantUpstreams int32) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := make(chan struct{})
-	var clients, calls atomic.Int32
+	var clients, upstreams, calls atomic.Int32
 	const private = "https://artifact.invalid/?ticket=SECRET_SENTINEL"
 	business := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -98,8 +103,9 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 				t.Error("streams did not open from the same gateway position")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			if clients.Add(1) == 2 {
-				close(start)
+			upstreams.Add(1)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
 			}
 			select {
 			case <-start:
@@ -127,6 +133,7 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 			send("model.started", map[string]any{"step": 3})
 			send("message.delta", map[string]any{"step": 3, "text": `<lamp-card type="entity-detail" ref="card" />`})
 			send("run.completed", map[string]any{"step": 3, "event_id": "e"})
+			send("feedback.negative", map[string]any{"reason": "missed_context"})
 			// End the upstream before the delayed business RPC returns.
 		default:
 			http.NotFound(w, r)
@@ -140,12 +147,12 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 	defer a.Close()
 	bff := httptest.NewServer(a)
 	defer bff.Close()
-	get := func(path string) ([]byte, error) {
+	get := func(path, token string) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, "GET", bff.URL+"/bff/v1/sessions/s/"+path, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer owner")
+		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := bff.Client().Do(req)
 		if err != nil {
 			return nil, err
@@ -154,6 +161,11 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 		if resp.StatusCode != 200 {
 			return nil, fmt.Errorf("unexpected HTTP %d", resp.StatusCode)
 		}
+		// Gate the publisher on two admitted browsers regardless of how many
+		// authenticated subscriptions those browsers need at the gateway.
+		if path == "stream" && clients.Add(1) == 2 {
+			close(start)
+		}
 		return io.ReadAll(resp.Body)
 	}
 	type reply struct {
@@ -161,8 +173,8 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 		err  error
 	}
 	results := make(chan reply, 2)
-	for range 2 {
-		go func() { b, err := get("stream"); results <- reply{b, err} }()
+	for _, token := range []string{"owner", secondToken} {
+		go func() { b, err := get("stream", token); results <- reply{b, err} }()
 	}
 	var snapshot page
 	for range 2 {
@@ -196,11 +208,11 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 			t.Fatal(err)
 		}
 		if snapshot.Events == nil {
-			raw, err := get("view")
+			raw, err := get("view", "owner")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(raw), "SECRET_SENTINEL") {
+			if strings.Contains(string(raw), "SECRET_SENTINEL") || strings.Contains(string(raw), "missed_context") {
 				t.Fatal("view leaked a private field")
 			}
 			if err = json.Unmarshal(raw, &snapshot); err != nil {
@@ -214,6 +226,8 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 	var expired, rejected, skeleton, fallback, hydrated int
 	for _, e := range snapshot.Events {
 		switch e.Type {
+		case "ui.feedback.negative":
+			t.Fatal("run feedback appeared in the presentation stream")
 		case "ui.slot.skeleton":
 			skeleton++
 		case "ui.slot.ready":
@@ -239,5 +253,8 @@ func TestConcurrentStreamsDrainHydrationAndExcludePrivateReceipts(t *testing.T) 
 	}
 	if skeleton != 3 || fallback != 2 || hydrated != 1 || expired != 1 || rejected != 1 || calls.Load() != 1 {
 		t.Fatal(skeleton, fallback, hydrated, expired, rejected, calls.Load())
+	}
+	if upstreams.Load() != wantUpstreams {
+		t.Fatalf("gateway subscriptions %d, want %d", upstreams.Load(), wantUpstreams)
 	}
 }

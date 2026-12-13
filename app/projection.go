@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +28,8 @@ type principal struct {
 	session, auth string
 	agent         string
 	expires       time.Time
+	im            imTimeline
+	activePrimary bool
 }
 
 // streamOutput applies the same authorization and network write deadlines to
@@ -228,6 +229,12 @@ func project(e neutralEvent, s *checkpoint) ([]UIEvent, bool, error) {
 		s.Lexer, _ = newLexer().MarshalBinary()
 		emitLifecycle()
 	case "agent.message.delta", "agent.run.completed":
+		// Scheduled answers are committed in one event. Never feed their
+		// untrusted content to the component lexer or a remote enricher.
+		if e.Type == "agent.run.completed" && string(d["personal_pulse"]) == "true" {
+			emitLifecycle()
+			break
+		}
 		l, err := loadLexer()
 		if err != nil {
 			return nil, false, err
@@ -348,6 +355,7 @@ func (a *Server) notify(key string) {
 type watch struct {
 	users   int
 	changed chan struct{}
+	feeds   map[projectionGrant]*projectionFeed
 }
 
 func (a *Server) watch(key string) func() {
@@ -373,6 +381,8 @@ func (a *Server) watch(key string) func() {
 // are discarded inside the transaction before the lexer or RPC is invoked.
 func (a *Server) ingest(life *sse.Lifetime, o principal, body io.Reader) error {
 	ctx := life.Context()
+	wakeIM, stopIM := a.imFeed(ctx, o)
+	defer stopIM()
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 4096), 4<<20)
 	var data []byte
@@ -403,6 +413,14 @@ func (a *Server) ingest(life *sse.Lifetime, o principal, body io.Reader) error {
 			}
 			a.notify(o.key())
 			a.hydrate(life, o, cp.Pending)
+			switch e.Type {
+			case "agent.run.started", "agent.run.completed", "agent.run.failed", "agent.run.canceled",
+				"agent.session.call_turn", "agent.steer.applied":
+				select {
+				case wakeIM <- struct{}{}:
+				default: // A pending pass already covers the latest committed head.
+				}
+			}
 			data = nil
 			wireID = ""
 		case strings.HasPrefix(line, "id:"):
@@ -520,35 +538,19 @@ func (a *Server) stream(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "invalid_view_cursor")
 		return
 	}
-	route := "/v1/agent-api/sessions/" + url.PathEscape(o.session) + "/stream?after_seq=" + strconv.FormatUint(cp.Source, 10)
-	streamStart := time.Now()
-	up, err := a.get(ctx, route, o.auth)
-	if err != nil {
-		if !life.Active() {
-			problem(w, http.StatusUnauthorized, "session_unavailable")
-			return
-		}
-		problem(w, 502, "agent_stream_unavailable")
+	feed, leave := a.joinProjection(life, o, cp.Source)
+	defer leave()
+	select {
+	case <-ctx.Done():
+		problem(w, http.StatusUnauthorized, "session_unavailable")
+		return
+	case <-feed.ready:
+	}
+	if feed.status != http.StatusOK {
+		problem(w, feed.status, feed.code)
 		return
 	}
-	var done chan struct{}
-	defer func() {
-		life.Close()
-		_ = up.Body.Close()
-		if done != nil {
-			<-done
-		}
-	}()
-	if up.StatusCode != 200 {
-		problem(w, up.StatusCode, "agent_stream_unavailable")
-		return
-	}
-	streamDeadline, status := authorizationDeadline(up.Header, streamStart)
-	if status != http.StatusOK {
-		problem(w, status, "session_unavailable")
-		return
-	}
-	life.Tighten(streamDeadline)
+	life.Tighten(feed.life.Deadline())
 	out := newStreamOutput(w)
 	if !life.Active() {
 		problem(w, http.StatusUnauthorized, "session_unavailable")
@@ -568,12 +570,13 @@ func (a *Server) stream(w http.ResponseWriter, r *http.Request) {
 	if !comment(": connected\n\n") {
 		return
 	}
-	a.hydrate(life, o, cp.Pending)
-	done = make(chan struct{})
-	go func() { defer close(done); _ = a.ingest(life, o, up.Body) }()
+	feed.startOnce.Do(func() {
+		a.hydrate(feed.life, o, cp.Pending)
+		close(feed.start)
+	})
 
 	batch := delivery.NewBatch(lease.QueueBytes)
-	var finished <-chan struct{} = done
+	var finished <-chan struct{} = feed.done
 	var drainUntil time.Time
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -582,9 +585,12 @@ func (a *Server) stream(w http.ResponseWriter, r *http.Request) {
 	recheck := func() bool {
 		current, status := a.principal(ctx, o.session, o.auth)
 		if status != http.StatusOK || current.viewer != o.viewer || current.agent != o.agent {
+			if status == http.StatusOK || status == http.StatusForbidden || status == http.StatusUnauthorized || status == http.StatusNotFound {
+				a.tightenProjection(feed, time.Now())
+			}
 			return false
 		}
-		life.Tighten(current.expires)
+		a.tightenProjection(feed, current.expires)
 		lastAuth = time.Now()
 		return life.Active()
 	}
@@ -637,7 +643,7 @@ func (a *Server) stream(w http.ResponseWriter, r *http.Request) {
 			drainUntil = time.Now().Add(5 * time.Second)
 		case <-ch:
 		case <-ticker.C:
-			a.hydrate(life, o, cp.Pending)
+			a.hydrate(feed.life, o, cp.Pending)
 		}
 	}
 }

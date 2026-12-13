@@ -3,9 +3,11 @@ package archtest
 import (
 	"fmt"
 	"os"
-	"path"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,13 +34,24 @@ func TestPostgresMigrationSafety(t *testing.T) {
 			t.Errorf("%s: expected version %04d", base, i+1)
 		}
 		down := strings.TrimSuffix(file, ".up.sql") + ".down.sql"
-		if undo, err := os.ReadFile(down); err != nil || len(strings.TrimSpace(string(undo))) == 0 {
+		undo, err := os.ReadFile(down)
+		if err != nil || len(strings.TrimSpace(string(undo))) == 0 {
 			t.Errorf("%s: missing or empty rollback %s", base, filepath.Base(down))
 		}
 		sql, err := os.ReadFile(file)
 		if err != nil || len(strings.TrimSpace(string(sql))) == 0 {
 			t.Errorf("%s: missing or empty migration", base)
 			continue
+		}
+		// The two directions must agree on the precise release fence. An old
+		// or duplicated pair can leave a DB pinned between binary versions.
+		if version >= 31 {
+			if !advancesWatermark(string(sql), version-1, version) {
+				t.Errorf("%s: expected guarded schema version %d -> %d", base, version-1, version)
+			}
+			if !advancesWatermark(string(undo), version, version-1) {
+				t.Errorf("%s: expected guarded schema version %d -> %d", filepath.Base(down), version, version-1)
+			}
 		}
 		for _, problem := range unsafePostgresDDL(version, string(sql)) {
 			t.Errorf("%s: %s", base, problem)
@@ -50,52 +63,105 @@ func TestPostgresMigrationSafety(t *testing.T) {
 	}
 }
 
+// The numbered files in this release use a single conditional UPDATE on
+// the singleton version row. Ignore incidental references in comments or
+// strings. The PostgreSQL rehearsal checks that the transition commits.
+func advancesWatermark(sql string, from, to int) bool {
+	text := strings.ToLower(ddlNoise.ReplaceAllString(sql, " "))
+	text = strings.Join(strings.Fields(text), "")
+	step := fmt.Sprintf("updatelamp_schema_versionsetversion=%dwhereid=1andversion=%d;", to, from)
+	return strings.Count(text, "updatelamp_schema_version") == 1 && strings.Contains(text, step)
+}
+
 func TestPostgresComposeInitializesEveryMigration(t *testing.T) {
-	deploy := filepath.Join("..", "..", "deploy")
-	data, err := os.ReadFile(filepath.Join(deploy, "docker-compose.infra.yml"))
+	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compose struct {
-		Services struct {
-			Postgres struct {
-				Volumes []yaml.Node
-			}
-		}
-	}
-	if err := yaml.Unmarshal(data, &compose); err != nil {
+	script := filepath.Join(root, "deploy", "compose", "init-postgres.sh")
+	dir := filepath.Join(root, "deploy", "postgres", "migrations")
+	if _, err := os.Stat(script); err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob(filepath.Join(deploy, "postgres", "migrations", "*.up.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatal("missing PostgreSQL migrations", err)
-	}
-	const initDir = "/docker-entrypoint-initdb.d/"
-	expected := make(map[string]string, len(files))
-	for _, f := range files {
-		base := filepath.Base(f)
-		expected[initDir+strings.TrimSuffix(base, ".up.sql")+".sql"] = path.Join("postgres", "migrations", base)
-	}
-	for _, volume := range compose.Services.Postgres.Volumes {
-		var mount struct{ Source, Target string }
-		if volume.Kind == yaml.ScalarNode {
-			parts := strings.Split(volume.Value, ":")
-			if len(parts) >= 2 {
-				mount.Source, mount.Target = parts[0], parts[1]
+	for _, name := range []string{"docker-compose.yml", "deploy/docker-compose.infra.yml"} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(root, name)
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
 			}
-		} else if err := volume.Decode(&mount); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(mount.Target, initDir) {
-			continue
-		}
-		if source, ok := expected[mount.Target]; !ok || source != path.Clean(mount.Source) {
-			t.Fatalf("unexpected or duplicate PostgreSQL initializer %s -> %s", mount.Source, mount.Target)
-		}
-		delete(expected, mount.Target)
+			var compose struct {
+				Services struct {
+					Postgres struct {
+						Volumes []yaml.Node
+					}
+				}
+			}
+			if err := yaml.Unmarshal(data, &compose); err != nil {
+				t.Fatal(err)
+			}
+			expected := map[string]string{
+				"/docker-entrypoint-initdb.d/01-lamp.sh": script,
+				"/lamp-migrations":                       dir,
+			}
+			for _, volume := range compose.Services.Postgres.Volumes {
+				if volume.Kind == yaml.ScalarNode {
+					if strings.HasSuffix(volume.Value, ":/var/lib/postgresql/data") {
+						continue
+					}
+					t.Fatalf("unexpected postgres volume %s", volume.Value)
+				}
+				var mount struct {
+					Source, Target, Type string
+					ReadOnly             bool `yaml:"read_only"`
+					Bind                 struct {
+						Create *bool `yaml:"create_host_path"`
+					}
+				}
+				if err := volume.Decode(&mount); err != nil {
+					t.Fatal(err)
+				}
+				if mount.Type != "bind" || !mount.ReadOnly || mount.Bind.Create == nil || *mount.Bind.Create ||
+					expected[mount.Target] != filepath.Join(filepath.Dir(file), mount.Source) {
+					t.Fatalf("unexpected, duplicate or writable initializer %s -> %s", mount.Source, mount.Target)
+				}
+				delete(expected, mount.Target)
+			}
+			for _, missing := range expected {
+				t.Errorf("missing PostgreSQL initializer %s", missing)
+			}
+		})
 	}
-	for _, missing := range expected {
-		t.Errorf("missing PostgreSQL initializer %s", missing)
+	if runtime.GOOS == "windows" {
+		return
+	} // POSIX entrypoint runs on the Linux image.
+	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatal("missing migrations", err)
+	}
+	for i := range files {
+		files[i] = filepath.Base(files[i])
+	}
+	// Stub the client only, so expansion order, quoted names, stop-on-error and
+	// rollback exclusion are tested against the same script as an empty PGDATA.
+	const shell = `
+ psql() {
+   [ "$#" -eq 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8" = "-X -v ON_ERROR_STOP=1 -U lamp -d lamp -f" ] || return 2
+   printf '%s\n' "$9"
+   [ "$9" != "$FAIL_AT" ]
+ }
+ . "$1"`
+	for _, failAt := range []string{"", files[0]} {
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", shell, "sh", script)
+		cmd.Env = []string{"LAMP_MIGRATION_DIR=" + dir, "POSTGRES_DB=lamp", "POSTGRES_USER=lamp", "FAIL_AT=" + failAt}
+		out, err := cmd.CombinedOutput()
+		expected := files
+		if failAt != "" {
+			expected = files[:1]
+		}
+		if (err != nil) != (failAt != "") || !slices.Equal(strings.Fields(string(out)), expected) {
+			t.Fatalf("migration execution (forced failure %q): %v\n%s", failAt, err, out)
+		}
 	}
 }
 
@@ -159,6 +225,11 @@ func unsafePostgresDDL(version int, sql string) []string {
 }
 
 func TestPostgresDDLGuard(t *testing.T) {
+	const step = "UPDATE lamp_schema_version SET version=39 WHERE id=1 AND version=38;"
+	if !advancesWatermark(step, 38, 39) || advancesWatermark(step, 39, 38) ||
+		advancesWatermark("-- "+step, 38, 39) || advancesWatermark(step+step, 38, 39) {
+		t.Fatal("migration guard accepted a missing, misdirected or duplicate version transition")
+	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS ix ON public."agent_runs" (status)`,
 		"CREATE INDEX ix /* note */ ON\n outbox_events(event_id)",

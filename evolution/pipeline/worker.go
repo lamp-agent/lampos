@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/evolution/arena"
-	"github.com/lamp-agent/lampos/evolution/miner"
 )
 
 type Miner interface {
@@ -28,6 +28,14 @@ type Arena interface {
 	Evaluate(context.Context, wire.ArenaRequest) (wire.Scorecard, error)
 }
 
+type trainingArena interface {
+	TrainingFailures(context.Context, wire.ArenaRequest) ([]json.RawMessage, error)
+}
+
+type baselineRestorer interface {
+	RestoreBaseline(context.Context, *wire.ArenaRequest, []wire.Candidate) error
+}
+
 type BrowserCompiler interface {
 	Propose(context.Context, wire.Lease) ([]wire.Proposal, error)
 }
@@ -35,18 +43,21 @@ type BrowserCompiler interface {
 type Worker struct {
 	// Paused is checked before a claim and between durably recorded stages.
 	// A paused campaign keeps its checkpoints for the next eligible lease.
-	Paused      func() bool
-	Store       wire.Store
-	Miner       Miner
-	Mutator     Mutator
-	Arena       Arena
-	Specialists interface {
+	Paused           func() bool
+	Store            wire.Store
+	ToolReplayPolicy wire.ToolReplayPolicy
+	Miner            Miner
+	Mutator          Mutator
+	Arena            Arena
+	Specialists      interface {
 		Miner
 		Arena
 	}
-	Browser  BrowserCompiler
-	ID       string
-	LeaseTTL time.Duration
+	Browser BrowserCompiler
+	// VerifyTransform is provided only by the isolated execution host.
+	VerifyTransform func(context.Context, arena.ExecutionTarget) error
+	ID              string
+	LeaseTTL        time.Duration
 }
 
 // RunOnce returns true when a campaign was claimed, including an unsuccessful
@@ -130,39 +141,89 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 	}
 	evidenceSource, evaluator := w.Miner, w.Arena
 	system := api.IsSystemAgentID(c.AgentID)
+	if (l.AgentSuite == nil) != (c.AgentSuite == nil) || (l.AgentSuite != nil &&
+		(system || l.AgentSuite.Validate() != nil || l.AgentSuite.Digest != c.AgentSuite.Digest || l.AgentSuite.Version != c.AgentSuite.Version || len(l.AgentSuite.Cases) != c.AgentSuite.CaseCount)) {
+		return w.fail(ctx, l, "invalid_agent_suite", api.ErrConflict)
+	}
+	if l.AgentSuite != nil && !arena.DeclaresFixtureTools(l.AgentSuite.Cases, l.Baseline) {
+		return w.fail(ctx, l, "tool_configuration_invalid", api.ErrConflict)
+	}
 	if system {
 		if w.Specialists == nil {
 			return w.fail(ctx, l, "missing_specialist_gate", api.ErrForbidden)
 		}
 		evidenceSource, evaluator = w.Specialists, w.Specialists
 	}
-	cases := l.Cases
-	var friction map[string]int
-	if len(cases) == 0 {
-		cases, friction, err = evidenceSource.Mine(ctx, l)
-		if err != nil {
-			return w.fail(ctx, l, "harvest_failed", err)
+	request := wire.ArenaRequest{CampaignID: c.ID, Owner: l.Owner, AgentID: c.AgentID, BaselineVersion: c.BaselineVersion,
+		Baseline: l.Baseline, Policy: p, AgentSuite: l.AgentSuite, FeedbackGate: c.FeedbackGate}
+	if l.AgentSuite.HasToolFixtures() {
+		if !w.ToolReplayPolicy.Valid() {
+			return w.fail(ctx, l, "tool_replay_not_configured", api.ErrConflict)
 		}
-		if len(cases) == 0 {
-			return w.fail(ctx, l, "no_verified_target_cases", api.ErrConflict)
-		}
-		if err = w.Store.SaveEvidence(ctx, l, cases); err != nil {
-			return err
-		}
-	} else if !system {
-		if friction, err = miner.Counts(l); err != nil {
-			return w.fail(ctx, l, "invalid_friction_receipts", err)
+		request.ToolReplayPolicy = w.ToolReplayPolicy
+	}
+	// Before the first proposal no observations have been committed. From
+	// then on, never mix measurements or training feedback across policies.
+	if len(c.Candidates) != 0 || c.ToolReplayPolicy != "" {
+		if c.ToolReplayPolicy != request.ToolReplayPolicy {
+			return w.fail(ctx, l, "tool_replay_policy_changed", api.ErrConflict)
 		}
 	}
-	inputs, trainingRows, err := trainingInputs(cases, system)
+	l.Campaign.ToolReplayPolicy = request.ToolReplayPolicy
+	// Unmarked campaigns keep their original comparison. For a marked
+	// campaign accept only the complete mask for its pinned generation.
+	if !wire.ValidBusinessFeedbackReasons(c.BusinessFeedbackCount, c.BusinessFeedbackReasons) ||
+		c.FeedbackGate != 0 && c.FeedbackGate != wire.ReviewedDecisions(c.BusinessFeedbackReasons) &&
+			c.FeedbackGate != wire.FeedbackRequirements(c.BusinessFeedbackReasons) ||
+		c.BusinessFeedbackCount > 0 && (l.AgentSuite == nil || arena.DiagnosticOnly(request) || system) {
+		return w.fail(ctx, l, "invalid_business_feedback", api.ErrConflict)
+	}
+	// An unmarked proposal was synthesized against the historical assignment.
+	// Only a first generation can pin a new partition in SaveProposals.
+	if !system {
+		if c.TrainingPartition != "" && c.TrainingPartition != arena.ConversationPartition {
+			return w.fail(ctx, l, "unknown_training_partition", api.ErrConflict)
+		}
+		if c.TrainingPartition == "" && len(c.Candidates) > 0 {
+			request.TrainingPartition = arena.LegacyPartition
+		} else {
+			l.Campaign.TrainingPartition = arena.ConversationPartition
+			request.TrainingPartition = arena.ConversationPartition
+		}
+	}
+	if arena.DiagnosticOnly(request) {
+		return w.diagnoseSuite(ctx, l, request)
+	}
+	cases, friction, err := w.targetCases(ctx, l, evidenceSource)
+	if err != nil {
+		return err
+	}
+	request.Cases = cases
+	inputs, trainingRows, err := trainingInputs(request, system)
 	if err != nil {
 		return w.fail(ctx, l, "invalid_target_case", err)
 	}
-	hasHoldout := len(trainingRows) < len(cases)
+	hasHoldout := len(trainingRows) < len(cases) || (l.AgentSuite != nil && len(l.AgentSuite.Cases) >= 2)
+	var samples *trainingSamples
 	l.Campaign.Policy = p
 	candidates := slices.Clone(c.Candidates)
+	// Scores committed after a takeover must reach the next generation.
+	l.Campaign.Candidates = candidates
 	if len(candidates)%p.CandidateCount != 0 || len(candidates) > p.CandidateCount*p.GenerationLimit() {
 		return w.fail(ctx, l, "invalid_candidate_generation_count", api.ErrConflict)
+	}
+	restore, _ := evaluator.(baselineRestorer)
+	pinBaseline := func() error {
+		if restore == nil || l.AgentSuite == nil || len(candidates) == 0 || len(request.BaselineProof) > 0 {
+			return nil
+		}
+		if err := restore.RestoreBaseline(ctx, &request, candidates); err != nil {
+			return w.fail(ctx, l, "invalid_agent_suite_baseline", err)
+		}
+		return nil
+	}
+	if err := pinBaseline(); err != nil {
+		return err
 	}
 	for generation := 0; generation < p.GenerationLimit(); generation++ {
 		start, end := generation*p.CandidateCount, (generation+1)*p.CandidateCount
@@ -170,7 +231,22 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 			if w.paused() {
 				return nil
 			}
-			candidates, err = w.propose(ctx, l, generation, inputs, trainingRows, friction)
+			if samples == nil {
+				samples, err = w.trainingSamples(ctx, l, evaluator, request, inputs)
+				if err != nil {
+					if gap, ok := err.(arena.FeedbackGap); ok {
+						store, ok := w.Store.(interface {
+							RecordFeedbackGap(context.Context, wire.Lease, wire.FeedbackGate) error
+						})
+						if !ok {
+							return w.fail(ctx, l, "briefing_diagnosis_unavailable", api.ErrConflict)
+						}
+						return store.RecordFeedbackGap(ctx, l, wire.FeedbackGate(gap))
+					}
+					return err
+				}
+			}
+			candidates, err = w.propose(ctx, l, generation, samples, trainingRows, friction)
 			if err != nil {
 				return err
 			}
@@ -187,30 +263,19 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 			if candidate.Version <= 0 {
 				continue
 			}
-			if candidate.Score == nil {
-				if w.paused() {
-					return nil
-				}
-				score, err := evaluator.Evaluate(ctx, wire.ArenaRequest{CampaignID: c.ID, Owner: l.Owner, AgentID: c.AgentID, BaselineVersion: c.BaselineVersion, CandidateVersion: candidate.Version, Baseline: l.Baseline, Candidate: candidate.Blueprint, Policy: p, Cases: cases})
-				if err != nil {
-					if ctx.Err() != nil {
-						return context.Cause(ctx)
-					}
-					return w.fail(ctx, l, "arena_unavailable", err)
-				}
-				if score.Verdict == wire.Passed && (!eligible(score, p) || (hasHoldout && !arena.HasPassingHoldout(score))) {
-					score.Verdict, score.Reason = wire.Rejected, "gate_evidence_outside_policy"
-				}
-				if score.Verdict != wire.Passed && score.Verdict != wire.Rejected {
-					return w.fail(ctx, l, "invalid_arena_verdict", api.ErrInvalid)
-				}
-				if err = w.Store.Score(ctx, l, candidate.Version, score); err != nil {
+			fresh := candidate.Score == nil
+			if fresh && w.paused() {
+				return nil
+			}
+			if err := w.scoreCandidate(ctx, l, evaluator, request, candidate, hasHoldout); err != nil {
+				return err
+			}
+			// Keep a committed control arm even if a long campaign outlives
+			// its process-local baseline cache entry.
+			if fresh && i+1 < p.CandidateCount*p.GenerationLimit() {
+				if err := pinBaseline(); err != nil {
 					return err
 				}
-				candidate.Score = &score
-			}
-			if candidate.Score.Verdict == wire.Passed && (!eligible(*candidate.Score, p) || (hasHoldout && !arena.HasPassingHoldout(*candidate.Score))) {
-				return w.fail(ctx, l, "stored_score_outside_policy", api.ErrConflict)
 			}
 		}
 	}
@@ -218,47 +283,114 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 	return err
 }
 
-func trainingInputs(cases []json.RawMessage, system bool) (inputs, trainingRows []json.RawMessage, err error) {
+func (w Worker) scoreCandidate(ctx context.Context, l wire.Lease, evaluator Arena, q wire.ArenaRequest, candidate *wire.Candidate, hasHoldout bool) error {
+	q.CandidateVersion, q.Candidate = candidate.Version, candidate.Blueprint
+	admissible := func(s wire.Scorecard) bool {
+		return eligible(s, q.Policy) && (!hasHoldout || arena.HasPassingHoldout(s)) &&
+			(q.AgentSuite == nil || arena.VerifyAgentSuite(ctx, q, s, l.Campaign.Candidates...))
+	}
+	if s := candidate.Score; s != nil {
+		if s.Verdict != wire.Rejected && (s.Verdict != wire.Passed || !admissible(*s)) {
+			return w.fail(ctx, l, "stored_score_outside_policy", api.ErrConflict)
+		}
+		return nil
+	}
+	score, err := evaluator.Evaluate(ctx, q)
+	if err != nil {
+		return w.fail(ctx, l, "arena_unavailable", err)
+	}
+	if score.Verdict == wire.Passed && !admissible(score) {
+		score.Verdict, score.Reason = wire.Rejected, "gate_evidence_outside_policy"
+	}
+	if score.Verdict != wire.Passed && score.Verdict != wire.Rejected {
+		return w.fail(ctx, l, "invalid_arena_verdict", api.ErrInvalid)
+	}
+	if !api.IsSystemAgentID(q.AgentID) {
+		if err := arena.CheckExecution(ctx, *candidate, q.Cases, q.Policy.Mode == wire.AutoCanary, w.VerifyTransform, &score); err != nil {
+			return err
+		}
+	}
+	if err = w.Store.Score(ctx, l, candidate.Version, score); err != nil {
+		return err
+	}
+	candidate.Score = &score
+	return nil
+}
+
+func trainingInputs(request wire.ArenaRequest, system bool) (inputs []trainingExample, trainingRows []json.RawMessage, err error) {
+	cases := request.Cases
 	parsed := make([]eval.Case, 0, len(cases))
-	rows := make(map[string]json.RawMessage, len(cases))
+	seen := make(map[string]bool, len(cases))
 	for _, raw := range cases {
 		var recorded eval.Case
-		if json.Unmarshal(raw, &recorded) != nil || len(recorded.Input) == 0 || (!system && len(recorded.Expected) == 0) || recorded.ID == "" || rows[recorded.ID] != nil {
+		if json.Unmarshal(raw, &recorded) != nil || len(recorded.Input) == 0 || (!system && len(recorded.Expected) == 0) || recorded.ID == "" || seen[recorded.ID] {
 			return nil, nil, api.ErrInvalid
 		}
+		if !system {
+			// Creator fixtures must never use the personal input path, even
+			// for a small set which would otherwise retain adjacent history.
+			var input struct {
+				Fixtures         json.RawMessage `json:"tool_fixtures"`
+				CaptureTurns     json.RawMessage `json:"capture_turns"`
+				TurnChecks       json.RawMessage `json:"turn_checks"`
+				JSONSchema       json.RawMessage `json:"json_schema"`
+				EventPayload     json.RawMessage `json:"event_payload"`
+				SyntheticEvent   json.RawMessage `json:"synthetic_event"`
+				EventDecision    json.RawMessage `json:"event_decision"`
+				ExpectSuppressed json.RawMessage `json:"expect_suppressed"`
+			}
+			if json.Unmarshal(recorded.Input, &input) != nil || input.Fixtures != nil || input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+				input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
+				return nil, nil, api.ErrInvalid
+			}
+			// A schema-only creator case has no marker in the Agent input.
+			// Reject it before its prompt can be mistaken for personal evidence.
+			if recorded.Grader == "trajectory" {
+				var expected struct {
+					Invariants struct {
+						JSONSchema json.RawMessage `json:"json_schema"`
+					} `json:"invariants"`
+				}
+				if json.Unmarshal(recorded.Expected, &expected) != nil || expected.Invariants.JSONSchema != nil {
+					return nil, nil, api.ErrInvalid
+				}
+			}
+		}
 		parsed = append(parsed, recorded)
-		rows[recorded.ID] = raw
+		seen[recorded.ID] = true
 	}
 	var holdout []eval.Case
 	if !system {
-		parsed, holdout = arena.SplitHoldout(parsed)
+		parsed, holdout, err = arena.SplitPersonal(parsed, request.TrainingPartition)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	for _, c := range parsed {
-		if len(holdout) > 0 {
+		if len(holdout) > 0 || request.AgentSuite != nil {
 			// Recent turns may include a neighboring held-out episode from the
 			// same session. The Architect sees only this training observation.
-			var observation struct {
-				Prompt               string `json:"prompt"`
-				FailedAttemptSummary string `json:"failed_attempt_summary,omitempty"`
-				HumanCorrection      string `json:"human_correction,omitempty"`
-			}
-			if json.Unmarshal(c.Input, &observation) != nil || strings.TrimSpace(observation.Prompt) == "" {
+			var sample observation
+			if json.Unmarshal(c.Input, &sample) != nil || strings.TrimSpace(sample.Prompt) == "" {
 				return nil, nil, api.ErrInvalid
 			}
-			c.Input, _ = json.Marshal(observation)
+			c.Input, _ = json.Marshal(sample)
 		}
-		inputs = append(inputs, c.Input)
-		trainingRows = append(trainingRows, rows[c.ID])
+		inputs = append(inputs, trainingExample{id: c.ID, input: c.Input})
+		// The browser compiler joins a fresh, authorized episode by ID.
+		// It has no use for grader labels or the surrounding chat transcript.
+		ref, _ := json.Marshal(map[string]string{"id": c.ID})
+		trainingRows = append(trainingRows, ref)
 	}
 	return inputs, trainingRows, nil
 }
 
-func (w Worker) propose(ctx context.Context, l wire.Lease, generation int, inputs, trainingRows []json.RawMessage, friction map[string]int) ([]wire.Candidate, error) {
+func (w Worker) propose(ctx context.Context, l wire.Lease, generation int, samples *trainingSamples, trainingRows []json.RawMessage, friction map[string]int) ([]wire.Candidate, error) {
 	c := l.Campaign
 	p := c.Policy
 	var workflows []wire.Proposal
 	if generation == 0 && w.Browser != nil && slices.Contains(p.AllowedTargets, wire.SkillCrystallization) && (friction[wire.BrowserWorkflowReady]+friction[wire.CrystallizedSkillDrift] > 0) {
-		browserLease := l
+		browserLease := personalEvidence(l)
 		browserLease.Cases = trainingRows
 		var err error
 		workflows, err = w.Browser.Propose(ctx, browserLease)
@@ -275,7 +407,9 @@ func (w Worker) propose(ctx context.Context, l wire.Lease, generation int, input
 		var err error
 		proposed, err = w.Mutator.Synthesize(ctx, wire.SynthesisRequest{
 			Reserved: len(workflows), AgentID: c.AgentID, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline,
-			Policy: p, Inputs: inputs, Friction: friction, Rejections: l.Rejections, ParetoFeedback: feedback,
+			BusinessFeedbackCount: c.BusinessFeedbackCount, BusinessFeedbackReasons: maps.Clone(c.BusinessFeedbackReasons),
+			Policy: p, Inputs: samples.inputs, Friction: friction, Rejections: staticRejections(l.Rejections), ParetoFeedback: feedback,
+			Generation: generation + 1, Iteration: iterationFeedback(c.Candidates, samples.ids),
 		})
 		if err != nil {
 			return nil, w.fail(ctx, l, "architect_failed", err)
@@ -285,6 +419,7 @@ func (w Worker) propose(ctx context.Context, l wire.Lease, generation int, input
 	if len(proposed.Proposals) != p.CandidateCount {
 		return nil, w.fail(ctx, l, "invalid_candidate_count", api.ErrInvalid)
 	}
+	rejectDuplicates(l, proposed.Proposals)
 	return w.Store.SaveProposals(ctx, l, proposed.Diagnosis, proposed.Proposals)
 }
 

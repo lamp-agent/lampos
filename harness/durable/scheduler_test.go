@@ -66,6 +66,34 @@ type idleStore struct {
 	entered chan struct{}
 }
 
+func TestWriterSaturationRequeuesWithoutCrash(t *testing.T) {
+	db, seeded := seed(t)
+	completed := make(chan store.Run, 1)
+	zero := 0
+	_, cancel, done := start(t, durable.Config{
+		Store: db, MaxWorkers: 1, LeaseTTL: time.Minute, MaxCrashTakeovers: &zero,
+		Execute: func(ctx context.Context, r store.Run) (store.Run, error) {
+			if r.CheckpointStep == 0 {
+				return db.CommitRunStep(ctx, r, store.RunStep{Status: store.RunRunning, Checkpoint: json.RawMessage(`{"step":1}`)})
+			}
+			if r.LeaseEpoch == 1 {
+				return r, store.ErrSessionWriteCapacity
+			}
+			next, err := db.CommitRunStep(ctx, r, store.RunStep{Status: store.RunCompleted})
+			if err == nil {
+				completed <- r
+			}
+			return next, err
+		},
+	})
+	r := receive(t, completed)
+	if r.ID != seeded.ID || r.LeaseEpoch != 2 || r.CrashTakeoverCount != 0 || r.CheckpointStep != 1 || string(r.Checkpoint) != `{"step":1}` {
+		t.Fatalf("unexpected retry: %+v", r)
+	}
+	cancel()
+	receive(t, done)
+}
+
 func TestRemoteCancellationInterruptsAnActiveStreamBeforeHeartbeat(t *testing.T) {
 	db, seeded := seed(t)
 	started, stopped := make(chan store.Run, 1), make(chan error, 1)

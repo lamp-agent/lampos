@@ -136,17 +136,24 @@ func advanceClaim(r *Run, limit int) string {
 type parentFenceKey struct{}
 
 type dispatchLimitsKey struct{}
-type dispatchLimits struct{ workers, waiting int }
+type dispatchLimits struct{ workers, waiting, cluster int }
 
-// WithDispatchLimits applies the server's configured worker reservations
-// and waiting queue capacity to the atomic admission of a spawned child.
+// WithDispatchLimits applies a shared tenant limit and queue capacity.
 func WithDispatchLimits(ctx context.Context, maxWorkers, queueCapacity int) context.Context {
-	return context.WithValue(ctx, dispatchLimitsKey{}, dispatchLimits{maxWorkers, queueCapacity})
+	return WithDispatchCapacity(ctx, maxWorkers, queueCapacity, 0)
+}
+
+// WithDispatchCapacity governs child admission and claims across replicas.
+// A zero cluster limit lets independent tenants use all available executors.
+// A positive cluster limit additionally bounds all live delegated work.
+func WithDispatchCapacity(ctx context.Context, tenantWorkers, queueCapacity, clusterWorkers int) context.Context {
+	return context.WithValue(ctx, dispatchLimitsKey{}, dispatchLimits{tenantWorkers, queueCapacity, clusterWorkers})
 }
 
 func childLimits(ctx context.Context) (dispatchLimits, error) {
 	limits, ok := ctx.Value(dispatchLimitsKey{}).(dispatchLimits)
-	if ok && (limits.workers < 1 || limits.waiting < 1) {
+	if ok && (limits.workers < 1 || limits.workers > math.MaxInt32 || limits.waiting < 1 ||
+		limits.cluster < 0 || limits.cluster > math.MaxInt32) {
 		return limits, api.ErrInvalid
 	}
 	return limits, nil
@@ -399,6 +406,11 @@ func validStep(s RunStep) error {
 }
 
 func validRunEvent(e RunEvent) error {
+	// A worker lease cannot cast a user vote via AppendRunEvent or a step.
+	// Only the participant-checked feedback writer may append this receipt.
+	if e.Type == negativeFeedbackEvent {
+		return api.ErrInvalid
+	}
 	if strings.TrimSpace(e.Type) == "" || len(e.Type) > 128 || e.Seq != 0 || e.RunID != "" || (len(e.Data) > 0 && !json.Valid(e.Data)) {
 		return api.ErrInvalid
 	}

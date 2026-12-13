@@ -40,6 +40,13 @@ func NewResponses(e model.Endpoint, client *http.Client, lookup func(string) str
 	}}, nil
 }
 
+func (p *ResponsesClient) turn(ctx context.Context, req *model.ChatRequest) (*Client, error) {
+	c := *p.client
+	var err error
+	c.key, err = c.endpoint.BindTurn(ctx, req, c.key)
+	return &c, err
+}
+
 func (p *ResponsesClient) body(req model.ChatRequest, stream bool) (map[string]any, error) {
 	if len(req.Messages) == 0 {
 		return nil, errors.New("empty chat history")
@@ -55,8 +62,15 @@ func (p *ResponsesClient) body(req model.ChatRequest, stream bool) (map[string]a
 	if req.MaxCompletionTokens > 0 {
 		body["max_output_tokens"] = req.MaxCompletionTokens
 	}
-	if p.client.endpoint.ExposeReasoningSummary {
-		body["reasoning"] = map[string]string{"summary": "auto"}
+	if e := p.client.endpoint; e.ExposeReasoningSummary || e.ReasoningEffort != "" {
+		options := make(map[string]string)
+		if e.ExposeReasoningSummary {
+			options["summary"] = "auto"
+		}
+		if e.ReasoningEffort != "" {
+			options["effort"] = e.ReasoningEffort
+		}
+		body["reasoning"] = options
 	}
 	input := make([]map[string]any, 0, len(req.Messages))
 	for i, m := range req.Messages {
@@ -73,6 +87,10 @@ func (p *ResponsesClient) body(req model.ChatRequest, stream bool) (map[string]a
 			}
 			continue
 		}
+		if items := replayResponse(req, m); items != nil {
+			input = append(input, items...)
+			continue
+		}
 		var err error
 		input, err = appendResponsesMessage(input, m)
 		if err != nil {
@@ -86,6 +104,9 @@ func (p *ResponsesClient) body(req model.ChatRequest, stream bool) (map[string]a
 		return nil, err
 	}
 	if len(tools) > 0 {
+		// Stateless reasoning models may need this explicit opt-in on older
+		// API revisions. No server-side conversation or previous_response_id.
+		body["include"] = []string{"reasoning.encrypted_content"}
 		defs := make([]map[string]any, 0, len(tools))
 		for _, t := range tools {
 			// Keep the registered schema intact. Strict-mode normalization
@@ -204,13 +225,15 @@ func (e *responsesError) fault() error {
 }
 
 type responsesOutput struct {
-	Type      string   `json:"type"`
-	ID        string   `json:"id"`
-	Role      api.Role `json:"role"`
-	CallID    string   `json:"call_id"`
-	Name      string   `json:"name"`
-	Arguments string   `json:"arguments"`
-	Status    string   `json:"status"`
+	Encrypted string            `json:"encrypted_content"`
+	Summary   []responseSummary `json:"summary"`
+	Type      string            `json:"type"`
+	ID        string            `json:"id"`
+	Role      api.Role          `json:"role"`
+	CallID    string            `json:"call_id"`
+	Name      string            `json:"name"`
+	Arguments string            `json:"arguments"`
+	Status    string            `json:"status"`
 	Content   []struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
@@ -307,12 +330,16 @@ func (r responsesReply) output(finish string) (string, []model.ToolCall, error) 
 func (p *ResponsesClient) Complete(ctx context.Context, req model.ChatRequest) (result model.ChatResult, err error) {
 	ctx, observation := model.ObserveChat(ctx, req, "openai", p.client.endpoint.Model)
 	defer func() { observation.End(err) }()
+	client, err := p.turn(ctx, &req)
+	if err != nil {
+		return result, err
+	}
 	body, err := p.body(req, false)
 	if err != nil {
 		return result, err
 	}
 	var reply responsesReply
-	if err = p.client.request(ctx, "openai-responses", "/responses", body, func(_ context.Context, b io.Reader) error {
+	if err = client.request(ctx, "openai-responses", "/responses", body, func(_ context.Context, b io.Reader) error {
 		return decodeReply(b, &reply)
 	}); err != nil {
 		return result, err
@@ -345,5 +372,6 @@ func (p *ResponsesClient) Complete(ctx context.Context, req model.ChatRequest) (
 	observation.CaptureText(text)
 	result.FinishReason = finish
 	result.Message = model.Message{Role: api.Assistant, Parts: []model.Part{{Text: text}}, ToolCalls: calls}
+	result.Message.Continuation = reply.continuation(req, text, calls, p.client.endpoint.ExposeReasoningSummary)
 	return result, nil
 }

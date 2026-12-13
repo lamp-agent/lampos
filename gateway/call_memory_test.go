@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
@@ -70,6 +71,26 @@ func TestSplitRealtimeMemoryUsesCurrentCanonicalSession(t *testing.T) {
 	rows, err = dotNotes.SearchAgent(ctx, f.root.Owner, local.DotID, f.root.AgentID, true, "notebook")
 	if err != nil || len(rows) != 1 || rows[0] != dotFact {
 		t.Fatalf("global facts %+v: %v", rows, err)
+	}
+	window := &harness.MemoryRange{Axis: "recorded", From: time.Now().Add(-time.Hour), Until: time.Now().Add(time.Hour)}
+	ranged := notes.(harness.TemporalAgentMemoryStore)
+	if _, err := ranged.SearchAgentRange(ctx, local.Owner, local.DotID, agent, true, "notebook", true, window); !errors.Is(err, api.ErrForbidden) {
+		t.Fatalf("time filter bypassed global read limit: %v", err)
+	}
+	rec, err := f.repo.PutFactStudio(ctx, harness.Memory{Owner: local.Owner, DotID: local.DotID, AgentID: agent, Scope: harness.AgentScoped, Fact: "recorded notebook"}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err = ranged.SearchAgentRange(ctx, local.Owner, local.DotID, agent, false, "notebook", true, window)
+	if err != nil || len(rows) != 1 || rows[0].ID != rec.ID {
+		t.Fatalf("split ranged recall: %+v %v", rows, err)
+	}
+	if err := f.repo.DeleteFact(ctx, local.Owner, rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = ranged.SearchAgentRange(ctx, local.Owner, local.DotID, agent, false, "notebook", true, window)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("forgotten split call evidence: %+v %v", rows, err)
 	}
 
 	// The running caller cannot use a grant after publication revokes memory.

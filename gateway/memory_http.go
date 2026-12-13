@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -64,14 +65,28 @@ type studioItemInput struct {
 }
 
 type studioItem struct {
-	ID         string     `json:"id"`
-	Scope      string     `json:"scope"`
-	AgentID    string     `json:"agent_id"`
-	Kind       string     `json:"kind"`
-	Fact       string     `json:"fact"`
-	Salience   float64    `json:"salience"`
-	ValidFrom  time.Time  `json:"valid_from"`
-	IngestedAt *time.Time `json:"ingested_at"`
+	ID           string          `json:"id"`
+	Scope        string          `json:"scope"`
+	AgentID      string          `json:"agent_id"`
+	Kind         string          `json:"kind"`
+	Fact         string          `json:"fact"`
+	Salience     float64         `json:"salience"`
+	ValidFrom    time.Time       `json:"valid_from"`
+	IngestedAt   *time.Time      `json:"ingested_at"`
+	SupersededAt *time.Time      `json:"superseded_at,omitempty"`
+	Merged       bool            `json:"merged,omitempty"`
+	Evidence     *studioEvidence `json:"evidence,omitempty"`
+}
+
+type studioEvidence struct {
+	SessionID string `json:"session_id"`
+	Start     uint64 `json:"start_seq"`
+	End       uint64 `json:"end_seq"`
+}
+
+type studioPage struct {
+	Items                 []studioItem `json:"items"`
+	EvidenceTimeAvailable bool         `json:"evidence_time_available"`
 }
 
 type studioGraph struct {
@@ -80,15 +95,17 @@ type studioGraph struct {
 }
 
 type memoryStudioRequest struct {
-	Owner  api.Scope
-	Action string
-	Core   studioCoreInput
-	Item   studioItemInput
-	Format string
-	Query  string
-	Kind   string
-	ID     string
-	Limit  int
+	Owner   api.Scope
+	Action  string
+	Core    studioCoreInput
+	Item    studioItemInput
+	Format  string
+	Query   string
+	Kind    string
+	ID      string
+	Limit   int
+	History bool                 `json:",omitempty"`
+	Window  *harness.MemoryRange `json:",omitempty"`
 }
 
 func (s *service) mountMemoryStudio(mux *http.ServeMux) {
@@ -112,8 +129,12 @@ func (s *service) mountMemoryStudio(mux *http.ServeMux) {
 
 func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner api.Scope, action string) {
 	q := memoryStudioRequest{Owner: owner, Action: action}
-	params := r.URL.Query()
-	var err error
+	// URL.Query silently drops malformed pairs, potentially widening a search.
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		fail(w, api.ErrInvalid)
+		return
+	}
 	switch action {
 	case "read_core", "export_core":
 		q.Core.AgentID, q.Format = params.Get("agent_id"), params.Get("format")
@@ -128,6 +149,11 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 		err = decodeStudioJSON(w, r, &in)
 		q.Format, q.Core.AgentID, q.Core.Content = in.Format, in.AgentID, in.Content
 	case "list_items", "graph":
+		if action == "list_items" {
+			if err = q.readFilters(params); err != nil {
+				break
+			}
+		}
 		q.Query, q.Kind = params.Get("q"), params.Get("kind")
 		if raw := params.Get("limit"); raw != "" {
 			q.Limit, err = strconv.Atoi(raw)
@@ -155,15 +181,46 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 		fail(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	switch action {
 	case "delete_item":
-		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
 	case "create_item":
 		writeJSON(w, http.StatusCreated, result)
 	default:
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+func (q *memoryStudioRequest) readFilters(params url.Values) error {
+	for key, values := range params {
+		switch key {
+		case "q", "kind", "limit", "history", "axis", "from", "until":
+		default:
+			return api.ErrInvalid
+		}
+		if len(values) != 1 {
+			return api.ErrInvalid
+		}
+	}
+	if params.Has("history") {
+		if v := params.Get("history"); v != "true" && v != "false" {
+			return api.ErrInvalid
+		}
+		q.History = params.Get("history") == "true"
+	}
+	if params.Has("axis") || params.Has("from") || params.Has("until") {
+		from, err := time.Parse(time.RFC3339, params.Get("from"))
+		if err != nil {
+			return api.ErrInvalid
+		}
+		until, err := time.Parse(time.RFC3339, params.Get("until"))
+		q.Window = &harness.MemoryRange{Axis: params.Get("axis"), From: from, Until: until}
+		if err != nil || !q.Window.Valid() {
+			return api.ErrInvalid
+		}
+	}
+	return nil
 }
 
 func decodeStudioJSON(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -344,24 +401,22 @@ func studioKind(kind string) string {
 func (s *service) studioList(ctx context.Context, mem *store.Memory, q memoryStudioRequest) (any, error) {
 	kind := studioKind(q.Kind)
 	limit, err := studioLimit(q, 50, 100)
-	if err != nil || kind == "invalid" {
+	if err != nil || kind == "invalid" || !q.Window.Valid() {
 		return nil, api.ErrInvalid
 	}
 	query := strings.TrimSpace(q.Query)
 	var items []studioItem
 	if s.db != nil {
-		items, err = s.pgStudioList(ctx, q.Owner, query, kind, limit)
+		items, err = s.pgStudioList(ctx, q.Owner, query, kind, limit, q.History, q.Window)
 	} else {
 		var records []store.StudioMemoryRecord
-		records, err = mem.ListFacts(ctx, q.Owner, query, kind, limit)
+		records, err = mem.ListFactsRange(ctx, q.Owner, query, kind, limit, q.History, q.Window)
 		items = make([]studioItem, 0, len(records))
 		for _, record := range records {
 			items = append(items, studioItemView(record))
 		}
 	}
-	return struct {
-		Items []studioItem `json:"items"`
-	}{items}, err
+	return studioPage{Items: items, EvidenceTimeAvailable: s.db != nil}, err
 }
 
 func (s *service) studioCreate(ctx context.Context, mem *store.Memory, owner api.Scope, in studioItemInput) (studioItem, error) {
@@ -395,6 +450,7 @@ func studioItemView(record store.StudioMemoryRecord) studioItem {
 	return studioItem{
 		ID: record.ID, Scope: record.Scope, AgentID: record.AgentID, Kind: record.Kind, Fact: record.Fact,
 		Salience: float64(record.Salience), ValidFrom: record.ValidFrom, IngestedAt: record.IngestedAt,
+		SupersededAt: record.SupersededAt, Merged: record.SupersededAt != nil && record.RetractionReason == "duplicate",
 	}
 }
 

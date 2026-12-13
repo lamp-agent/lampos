@@ -193,6 +193,14 @@ func (g guardedChat) prepareChat(q ChatRequest) (ChatRequest, error) {
 	}
 	q.Tools, err = CanonicalTools(q.Tools)
 	q.Messages = cloneMessages(q.Messages)
+	// Only the native adapters understand the private replay contract. Keep
+	// it out of extension input and ignore any extension-supplied receipt.
+	if g.endpoint.Protocol == "plugin-chat" {
+		q = model.TrackReplay(q, false)
+		for i := range q.Messages {
+			q.Messages[i].Continuation = nil
+		}
+	}
 	if q.ToolChoice != nil {
 		choice := *q.ToolChoice
 		q.ToolChoice = &choice
@@ -219,6 +227,9 @@ func (g guardedChat) Complete(ctx context.Context, q ChatRequest) (ChatResult, e
 	return plugin.Invoke(ctx, g.r, g.id, "complete", func(c context.Context) (v ChatResult, err error) {
 		err = g.admit(c, func(c context.Context) error {
 			v, err = g.p.Complete(c, q)
+			if g.endpoint.Protocol == "plugin-chat" {
+				v.Message.Continuation = nil
+			}
 			return err
 		})
 		return v, err
@@ -260,6 +271,9 @@ func (g guardedChat) stream(ctx context.Context, q ChatRequest, emit func(ChatDe
 				}
 				if err := c.Err(); err != nil {
 					return err
+				}
+				if g.endpoint.Protocol == "plugin-chat" {
+					d.Continuation = nil
 				}
 				return emit(d)
 			})

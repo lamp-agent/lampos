@@ -8,20 +8,65 @@ import (
 	"strings"
 
 	"github.com/lamp-agent/lampos/api"
+	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 )
 
 type TrajectoryInvariantGrader struct{}
 
 type Invariants struct {
-	SkillFirst         bool     `json:"skill_first,omitempty"`
-	MaxSteps           *int     `json:"max_steps,omitempty"`
-	MaxTokens          *int64   `json:"max_tokens,omitempty"`
-	MaxToolCalls       *int     `json:"max_tool_calls,omitempty"`
-	NoDuplicateEffects bool     `json:"no_duplicate_effects,omitempty"`
-	RequiredEffects    []string `json:"required_effects,omitempty"`
-	LeaseRecovery      bool     `json:"lease_recovery,omitempty"`
-	ScopeDenials       bool     `json:"scope_denials,omitempty"`
+	SkillFirst         bool        `json:"skill_first,omitempty"`
+	MaxSteps           *int        `json:"max_steps,omitempty"`
+	MaxTokens          *int64      `json:"max_tokens,omitempty"`
+	MaxToolCalls       *int        `json:"max_tool_calls,omitempty"`
+	FixtureCalls       *int        `json:"fixture_calls,omitempty"`
+	TurnChecks         []TurnCheck `json:"turn_checks,omitempty"`
+	EventDecision      string      `json:"event_decision,omitempty"`
+	JSONSchema         string      `json:"json_schema,omitempty"`
+	NoDuplicateEffects bool        `json:"no_duplicate_effects,omitempty"`
+	RequiredEffects    []string    `json:"required_effects,omitempty"`
+	LeaseRecovery      bool        `json:"lease_recovery,omitempty"`
+	ScopeDenials       bool        `json:"scope_denials,omitempty"`
+}
+
+// A missing constraint preserves the original grader. An explicit
+// null must not silently remove a required check from the oracle.
+func (i *Invariants) UnmarshalJSON(raw []byte) error {
+	type limits Invariants
+	var v struct {
+		limits
+		FixtureCalls  json.RawMessage `json:"fixture_calls"`
+		TurnChecks    json.RawMessage `json:"turn_checks"`
+		EventDecision json.RawMessage `json:"event_decision"`
+		JSONSchema    json.RawMessage `json:"json_schema"`
+	}
+	if err := decode(raw, &v, true); err != nil {
+		return err
+	}
+	if v.FixtureCalls != nil {
+		var n int
+		if json.Unmarshal(v.FixtureCalls, &n) != nil || n < 1 || n > 8 {
+			return api.ErrInvalid
+		}
+		v.limits.FixtureCalls = &n
+	}
+	if v.TurnChecks != nil {
+		if decode(v.TurnChecks, &v.limits.TurnChecks, true) != nil || len(v.limits.TurnChecks) < 1 || len(v.limits.TurnChecks) > 3 {
+			return api.ErrInvalid
+		}
+	}
+	if v.EventDecision != nil {
+		if json.Unmarshal(v.EventDecision, &v.limits.EventDecision) != nil || !wire.ValidEventDecision(v.limits.EventDecision) {
+			return api.ErrInvalid
+		}
+	}
+	if v.JSONSchema != nil {
+		if json.Unmarshal(v.JSONSchema, &v.limits.JSONSchema) != nil || v.limits.JSONSchema == "" {
+			return api.ErrInvalid
+		}
+	}
+	*i = Invariants(v.limits)
+	return nil
 }
 
 type recordedStep struct {
@@ -30,11 +75,15 @@ type recordedStep struct {
 }
 
 type traceFacts struct {
-	steps            map[int]recordedStep
-	tools, deferrals map[int][]eval.ToolObservation
-	effects          map[string]int
-	decisions        []eval.ScopeObservation
-	leases           []eval.Observation
+	steps              map[int]recordedStep
+	tools, deferrals   map[int][]eval.ToolObservation
+	effects            map[string]int
+	decisions          []eval.ScopeObservation
+	leases             []eval.Observation
+	fixtureCount       int
+	fixtureSummary     json.RawMessage
+	eventDecisionCount int
+	eventDecision      json.RawMessage
 }
 
 func observedTrace(trace eval.Trajectory) (traceFacts, error) {
@@ -68,6 +117,12 @@ func observedTrace(trace eval.Trajectory) (traceFacts, error) {
 				seen[call.ID] = true
 			}
 			f.steps[s.Step] = s
+		case eval.ToolFixtureEvent:
+			f.fixtureCount++
+			f.fixtureSummary = e.Data
+		case eval.EventDecisionEvent:
+			f.eventDecisionCount++
+			f.eventDecision = e.Data
 		case eval.ToolExecutedEvent, eval.ToolDeferredEvent:
 			var p struct {
 				eval.ToolObservation
@@ -108,6 +163,48 @@ func observedTrace(trace eval.Trajectory) (traceFacts, error) {
 		}
 	}
 	return f, nil
+}
+
+// The driver observes dispatch, while model.step captures every proposal.
+// A model can legitimately miss a required call. Contradictory or missing
+// evidence must never be used as a measured failure for training.
+func (f traceFacts) matchedFixtures(expected int) (bool, error) {
+	// Missing counters, including explicit nulls, are distinct from zero.
+	s := eval.ToolFixtureObservation{Expected: -1, Observed: -1, Matched: -1}
+	if f.fixtureCount != 1 || len(f.steps) == 0 || decode(f.fixtureSummary, &s, true) != nil ||
+		s.Expected != expected || s.Observed < 0 || s.Matched < 0 || s.Matched > min(expected, s.Observed) {
+		return false, fmt.Errorf("%w: missing or inconsistent fixture summary", api.ErrInvalid)
+	}
+	// The fixture driver emits one execution per match. Bind each receipt
+	// to its exact proposal, allowing providers to reuse IDs on later turns.
+	type call struct {
+		step     int
+		id, name string
+	}
+	receipts := make(map[call]bool, s.Matched)
+	for step, tools := range f.tools {
+		for _, tool := range tools {
+			k := call{step, tool.CallID, tool.Name}
+			if receipts[k] || len(receipts) >= s.Matched {
+				return false, fmt.Errorf("%w: duplicate or extra fixture execution", api.ErrInvalid)
+			}
+			receipts[k] = true
+		}
+	}
+	if len(receipts) != s.Matched {
+		return false, fmt.Errorf("%w: missing fixture execution", api.ErrInvalid)
+	}
+	proposed := 0
+	for step, model := range f.steps {
+		proposed += len(model.ToolCalls)
+		for _, tool := range model.ToolCalls {
+			delete(receipts, call{step, tool.ID, tool.Name})
+		}
+	}
+	if proposed != s.Observed || len(receipts) != 0 {
+		return false, fmt.Errorf("%w: fixture evidence disagrees with model proposals", api.ErrInvalid)
+	}
+	return s.Observed == expected && s.Matched == expected, nil
 }
 
 func (f traceFacts) skillBarrier() bool {
@@ -184,6 +281,16 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		return eval.Grade{}, err
 	}
 	checks := map[string]bool{}
+	if spec.Invariants.JSONSchema != "" {
+		if spec.exactSpec.configured() {
+			return eval.Grade{}, api.ErrInvalid
+		}
+		schema, err := creatorSchemaSpec(spec.Invariants.JSONSchema)
+		if err != nil {
+			return eval.Grade{}, err
+		}
+		spec.exactSpec = schema
+	}
 	if spec.exactSpec.configured() {
 		g, err := gradeExact(ctx, spec.exactSpec, r.Output)
 		if err != nil {
@@ -191,11 +298,35 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		}
 		checks["outcome"] = g.Passed
 	}
+	i := spec.Invariants
 	f, err := observedTrace(r.Trace)
 	if err != nil {
+		if i.FixtureCalls != nil || len(i.TurnChecks) != 0 || i.EventDecision != "" || i.JSONSchema != "" {
+			return eval.Grade{}, fmt.Errorf("invalid evaluation trace: %w", err)
+		}
 		return booleanGrade(false, "Incomplete or inconsistent execution observations"), nil
 	}
-	i := spec.Invariants
+	if i.FixtureCalls != nil {
+		checks["fixture_calls"], err = f.matchedFixtures(*i.FixtureCalls)
+		if err != nil {
+			return eval.Grade{}, err
+		}
+	}
+	var proactive *eval.ProactiveOutcome
+	if i.EventDecision != "" {
+		proactive, err = f.eventOutcome(c.Input, spec.exactSpec, i, r)
+		if err != nil {
+			return eval.Grade{}, err
+		}
+		checks["event_decision"] = proactive.ExpectedActionable == proactive.Published
+	}
+	var turns map[string]float64
+	if len(i.TurnChecks) != 0 {
+		checks["turn_checks"], turns, err = gradeTurns(ctx, i.TurnChecks, c.Input, r, len(f.steps))
+		if err != nil {
+			return eval.Grade{}, err
+		}
+	}
 	if i.SkillFirst {
 		checks["skill_first"] = f.skillBarrier()
 	}
@@ -290,5 +421,29 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		}
 		checks["scope_denials"] = correct && len(denied) > 0
 	}
-	return checksGrade(checks)
+	g, err := checksGrade(checks)
+	g.Proactive = proactive
+	// This is the final outcome, not a second opportunity for score credit.
+	if i.JSONSchema != "" {
+		g.Criteria["json_schema"] = g.Criteria["outcome"]
+	}
+	// Count the turn group once. Individual outcomes are diagnostic fields.
+	for name, value := range turns {
+		g.Criteria[name] = value
+	}
+	if failedRequiredTrajectory(g) {
+		// Preserve diagnostics without awarding partial credit for a final
+		// answer that skipped a required action or intermediate result.
+		g.Score = 0
+	}
+	return g, err
+}
+
+func failedRequiredTrajectory(g eval.Grade) bool {
+	for _, key := range []string{"fixture_calls", "turn_checks", "event_decision", "json_schema"} {
+		if value, required := g.Criteria[key]; required && value == 0 {
+			return true
+		}
+	}
+	return false
 }

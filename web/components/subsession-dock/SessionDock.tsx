@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, isActive, jsonBody, runLabel, signOut, type Me, type Session } from "../../lib/gateway";
 import { Brand, Icon } from "../workbench/Symbol";
 import { ThemeToggle } from "../workbench/ThemeToggle";
+import { JumpShortcut } from "../workbench/JumpShortcut";
 import { workspaceViews, type WorkspaceView } from "../workbench/workspaceViews";
 import { agentName, defaultAgent, openAgentSession, type AgentBinding, type AgentDefinition } from "../../lib/agents";
 
@@ -14,6 +15,8 @@ export function SessionDock({
   onSelect,
   onRefresh,
   open,
+  compact,
+  onCompact,
   onClose,
   bindings,
   definitions,
@@ -31,6 +34,7 @@ export function SessionDock({
   onMission,
   onWorkspace,
   onAgent,
+  onLumi,
   onPalette,
 }: {
   me: Me;
@@ -39,6 +43,8 @@ export function SessionDock({
   onSelect: (s: Session) => void;
   onRefresh: () => void;
   open: boolean;
+  compact: boolean;
+  onCompact: (compact: boolean) => void;
   onClose: () => void;
   bindings: AgentBinding[];
   definitions: AgentDefinition[];
@@ -56,6 +62,7 @@ export function SessionDock({
   onMission: () => void;
   onWorkspace: (view: WorkspaceView) => void;
   onAgent: (id: string) => void;
+  onLumi: () => void;
   onPalette: () => void;
 }) {
   const [create, setCreate] = useState(false);
@@ -65,6 +72,15 @@ export function SessionDock({
   const [stopping, setStopping] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const owner = useRef<AbortController | null>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const from = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      if (from instanceof HTMLElement && from.isConnected) from.focus();
+    };
+  }, [open]);
   useEffect(() => {
     const c = new AbortController();
     owner.current = c;
@@ -111,34 +127,51 @@ export function SessionDock({
   }
 
   return (
-    <aside className={"dock" + (open ? " open" : "")} aria-label="Session dock">
+    <aside className={"dock" + (open ? " open" : "") + (compact ? " compact" : "")} aria-label="Session dock">
       <div className="dock-brand">
         <Brand />
-        <button className="icon-btn mobile-only" aria-label="Close sessions" onClick={onClose}>
+        <button type="button" className="icon-btn dock-resize"
+          title={compact ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!compact} onClick={() => onCompact(!compact)}>
+          <Icon name="panes" />
+        </button>
+        <button ref={closeButton} className="icon-btn mobile-only" aria-label="Close sessions" onClick={onClose}>
           <Icon name="close" />
         </button>
       </div>
 
-      <button type="button" className="dock-search-btn" onClick={onPalette} aria-label="Open command palette">
+      <button type="button" className="dock-search-btn" title="Open command palette" onClick={onPalette} aria-label="Open command palette">
         <Icon name="search" size={14} />
         <span>Quick jump…</span>
-        <kbd className="kbd">⌘K</kbd>
+        <JumpShortcut />
       </button>
 
       <div className="dock-section">
         <div className="mini-label">Companion</div>
+        {me.lumi_home && (
+          <button
+            className={"nav-item" + (selected?.agent_id === me.lumi_home.agent_id && selected.kind === "PRIMARY_DOT" ? " selected" : "")}
+            title={"Lumi · " + me.lumi_home.agent_id}
+            onClick={onLumi}
+          >
+            <Icon name="dot" size={16} />
+            <span>{bindings.some(b => b.agent_id === me.lumi_home?.agent_id) ? "Lumi" : "Open Lumi in Hub"}</span>
+          </button>
+        )}
         <button
           className={"nav-item" + (selected?.id === me.primary_session.id ? " selected" : "")}
+          title={me.lumi_home ? "Original conversation" : "Lumi"}
           onClick={() => onSelect(me.primary_session)}
         >
           <Icon name="dot" size={16} />
-          <span>Lumi</span>
+          <span>{me.lumi_home ? "Original conversation" : "Lumi"}</span>
         </button>
-        <button className={"nav-item" + (voice ? " selected" : "")} onClick={onVoice}>
+        <button title="Voice Studio" className={"nav-item" + (voice ? " selected" : "")} onClick={onVoice}>
           <Icon name="headphones" size={16} />
           <span>Voice Studio</span>
         </button>
-        <button className={"nav-item" + (computer ? " selected" : "")} onClick={onComputer}>
+        <button title="Cloud Computer" className={"nav-item" + (computer ? " selected" : "")} onClick={onComputer}>
           <Icon name="desktop" size={16} />
           <span>Cloud Computer</span>
         </button>
@@ -146,20 +179,20 @@ export function SessionDock({
 
       <div className="dock-section">
         <div className="mini-label">Platform</div>
-        <button className={"nav-item" + (hub && !evolution ? " selected" : "")} onClick={onHub}>
-          <Icon name="panes" size={16} />
+        <button title="Agent Hub" className={"nav-item" + (hub && !evolution ? " selected" : "")} onClick={onHub}>
+          <Icon name="users" size={16} />
           <span>Agent Hub</span>
         </button>
-        <button className={"nav-item" + (evolution ? " selected" : "")} onClick={onEvolution}>
+        <button title="Evolution Lab" className={"nav-item" + (evolution ? " selected" : "")} onClick={onEvolution}>
           <Icon name="flask" size={16} />
           <span>Evolution Lab</span>
         </button>
-        <button className={"nav-item" + (mission ? " selected" : "")} onClick={onMission}>
+        <button title="Mission Control" className={"nav-item" + (mission ? " selected" : "")} onClick={onMission}>
           <Icon name="wave" size={16} />
           <span>Mission Control</span>
           {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
         </button>
-        <a className="nav-item" href="/eval">
+        <a title="Evaluations" className="nav-item" href="/eval">
           <Icon name="stack" size={16} />
           <span>Evaluations</span>
         </a>
@@ -170,6 +203,7 @@ export function SessionDock({
         {workspaceViews.map(({ id, label, icon }) => (
           <button
             key={id}
+            title={label}
             type="button"
             className={"nav-item" + (activeView === id ? " selected" : "")}
             aria-current={activeView === id ? "page" : undefined}
@@ -181,14 +215,15 @@ export function SessionDock({
         ))}
       </nav>
 
-      {bindings.some((b) => b.agent_id !== defaultAgent) && (
+      {bindings.some((b) => b.agent_id !== defaultAgent && b.agent_id !== me.lumi_home?.agent_id) && (
         <section className="dock-section installed-nav" aria-label="Installed agents">
           <h2 className="mini-label">Installed agents</h2>
           {bindings
-            .filter((b) => b.agent_id !== defaultAgent)
+            .filter((b) => b.agent_id !== defaultAgent && b.agent_id !== me.lumi_home?.agent_id)
             .map((binding) => (
               <button
                 key={binding.agent_id}
+                title={agentName(binding.agent_id)}
                 className={"nav-item" + (selected?.agent_id === binding.agent_id ? " selected" : "")}
                 onClick={() => onAgent(binding.agent_id)}
               >
@@ -207,7 +242,7 @@ export function SessionDock({
               className="icon-btn"
               aria-label="New task session"
               title="New task session"
-              onClick={() => setCreate(!create)}
+              onClick={() => { if (compact && !open) onCompact(false); setCreate(!create); }}
             >
               <Icon name="plus" size={15} />
             </button>
@@ -248,6 +283,7 @@ export function SessionDock({
             <div className="nav-row" key={task.id}>
               <button
                 className={"nav-item" + (selected?.id === task.id ? " selected" : "")}
+                title={task.title || "Task session"}
                 onClick={() => onSelect(task)}
               >
                 <Icon name="folder" size={15} />

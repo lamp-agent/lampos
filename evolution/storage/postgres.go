@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -18,11 +19,19 @@ import (
 )
 
 type Postgres struct {
-	db   *sql.DB
-	gate SpecialistGate
+	db               *sql.DB
+	gate             SpecialistGate
+	toolReplayPolicy wire.ToolReplayPolicy
 }
 
 func NewPostgres(db *sql.DB) *Postgres { return &Postgres{db: db} }
+
+// WithToolReplayPolicy binds a copy to the execution policy of this worker's
+// trial environment. Read it independently of persisted claims and scores.
+func (s Postgres) WithToolReplayPolicy(policy wire.ToolReplayPolicy) *Postgres {
+	s.toolReplayPolicy = policy
+	return &s
+}
 
 var _ wire.Store = (*Postgres)(nil)
 
@@ -34,6 +43,7 @@ type scanner interface{ Scan(...any) error }
 type definition struct {
 	user   string
 	active int
+	suite  int
 	policy wire.Policy
 }
 
@@ -46,7 +56,7 @@ func owned(ctx context.Context, q queryer, o api.Scope, id string, lock bool) (d
 		return d, api.ErrInvalid
 	}
 	hash := sha256.Sum256([]byte(o.TenantID))
-	query := `SELECT u.id,a.latest_version,a.evolution_policy FROM agent_definitions a JOIN users u ON u.id=a.owner_user_id WHERE a.id=$1 AND a.status='ACTIVE' AND a.visibility IN ('PRIVATE','PUBLIC') AND u.tenant_id=$2 AND u.subject=$3`
+	query := `SELECT u.id,a.latest_version,a.evolution_policy FROM agent_definitions a JOIN users u ON u.id=a.owner_user_id WHERE a.id=$1 AND a.status='ACTIVE' AND a.visibility IN ('PRIVATE','PUBLIC') AND u.tenant_id=$2 AND u.subject=$3 AND NOT u.erasing AND u.traffic_class='LIVE'`
 	if lock {
 		query += " FOR UPDATE OF a"
 	}
@@ -62,6 +72,9 @@ func owned(ctx context.Context, q queryer, o api.Scope, id string, lock bool) (d
 		return d, err
 	}
 	d.policy, err = d.policy.Normalized()
+	if err == nil && lock {
+		err = d.loadSuiteVersion(ctx, q, id)
+	}
 	return d, err
 }
 func (s *Postgres) GetPolicy(ctx context.Context, o api.Scope, id string) (wire.Policy, error) {
@@ -95,12 +108,23 @@ func (s *Postgres) ConfigurePolicy(ctx context.Context, o api.Scope, id string, 
 	return p, tx.Commit()
 }
 
-const campaignCols = `id,agent_id,baseline_version,COALESCE(winner,0),status,policy,harvested_case_ids,diagnosis_summary,reason,created_at,updated_at`
+const campaignCols = `id,agent_id,baseline_version,COALESCE(winner,0),status,policy,harvested_case_ids,diagnosis_summary,reason,created_at,updated_at,business_feedback_count,
+ coalesce(business_app_id,'')<>'',
+ (SELECT jsonb_build_object('version',v.version,'sha256',v.digest,'case_count',v.case_count,'created_at',v.created_at,'diagnostic_only',NOT v.canary_eligible)
+ FROM evolution_agent_suites v WHERE v.user_id=evolution_campaigns.user_id
+ AND v.agent_id=evolution_campaigns.agent_id AND v.version=evolution_campaigns.suite_version)`
+
+const invalidFeedbackCheckpoint = "invalid_business_feedback_checkpoint"
+
+// Distinguish a corrupt classification from transient read errors, policy
+// conflicts and unrelated checkpoint formats during a claim.
+var errFeedbackCheckpoint = fmt.Errorf("%w: %s", api.ErrConflict, invalidFeedbackCheckpoint)
 
 func scanCampaign(row scanner) (wire.Campaign, error) {
 	var c wire.Campaign
-	var p, ids []byte
-	err := row.Scan(&c.ID, &c.AgentID, &c.BaselineVersion, &c.Winner, &c.Status, &p, &ids, &c.Diagnosis, &c.Reason, &c.CreatedAt, &c.UpdatedAt)
+	var p, ids, suite []byte
+	var business bool
+	err := row.Scan(&c.ID, &c.AgentID, &c.BaselineVersion, &c.Winner, &c.Status, &p, &ids, &c.Diagnosis, &c.Reason, &c.CreatedAt, &c.UpdatedAt, &c.BusinessFeedbackCount, &business, &suite)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, wire.ErrNotFound
 	}
@@ -110,8 +134,99 @@ func scanCampaign(row scanner) (wire.Campaign, error) {
 	if err = json.Unmarshal(p, &c.Policy); err != nil {
 		return c, err
 	}
+	if len(suite) > 0 {
+		if err = json.Unmarshal(suite, &c.AgentSuite); err != nil {
+			return c, err
+		}
+	}
+	if err := readCampaignCheckpoint(&c, p, business); err != nil {
+		retired := c.Status == wire.Failed || c.Status == wire.RolledBack || c.Status == wire.Rejected
+		if !errors.Is(err, errFeedbackCheckpoint) || !retired || c.Reason != invalidFeedbackCheckpoint {
+			return wire.Campaign{}, err
+		}
+		// Preserve the original checkpoint in SQL. Show the terminal failure
+		// without projecting any unverified votes into the owner's history.
+		c.BusinessFeedbackCount, c.BusinessFeedbackReasons = 0, nil
+	}
 	err = json.Unmarshal(ids, &c.CaseIDs)
 	return c, err
+}
+
+// Keep private checkpoints out of the public policy contract. JSONB keys
+// are case sensitive. A second spelling must not override the scheduler's
+// counts or change the partition seen by a replacement worker.
+func readCampaignCheckpoint(c *wire.Campaign, policy []byte, business bool) error {
+	const feedbackKey = "_business_feedback_reasons"
+	const gateKey = "_briefing_gate"
+	const partitionKey = "_training_partition"
+	var checkpoint map[string]json.RawMessage
+	if json.Unmarshal(policy, &checkpoint) != nil || checkpoint == nil {
+		return api.ErrConflict
+	}
+	for name := range checkpoint {
+		if name != partitionKey && strings.EqualFold(name, partitionKey) {
+			return api.ErrConflict
+		}
+	}
+	var partition string
+	if raw := checkpoint[partitionKey]; raw != nil && (json.Unmarshal(raw, &partition) != nil || partition == "") {
+		return api.ErrConflict
+	}
+	// The scheduler pins the original vote count and optional classification.
+	// Never reinterpret a manual campaign as feedback, even if its audience
+	// happens to be a business app. Unclassified historical votes stay valid.
+	if c.BusinessFeedbackCount > 0 && (!business || c.AgentSuite == nil || c.AgentSuite.DiagnosticOnly || api.IsSystemAgentID(c.AgentID)) {
+		return api.ErrConflict
+	}
+	for name := range checkpoint {
+		if name != feedbackKey && strings.EqualFold(name, feedbackKey) ||
+			name != gateKey && strings.EqualFold(name, gateKey) {
+			return errFeedbackCheckpoint
+		}
+	}
+	var reasons map[string]int
+	if raw := checkpoint[feedbackKey]; raw != nil && (c.BusinessFeedbackCount == 0 || json.Unmarshal(raw, &reasons) != nil || reasons == nil) {
+		return errFeedbackCheckpoint
+	}
+	if !wire.ValidBusinessFeedbackReasons(c.BusinessFeedbackCount, reasons) {
+		return errFeedbackCheckpoint
+	}
+	var gate wire.FeedbackGate
+	if raw := checkpoint[gateKey]; raw != nil {
+		var version string
+		if json.Unmarshal(raw, &version) != nil {
+			return errFeedbackCheckpoint
+		}
+		switch version {
+		case "training_decisions_v1":
+			// Previously classified chat votes were only diagnostic. Replaying
+			// a v1 campaign must not change the baseline it already measured.
+			gate = wire.ReviewedDecisions(reasons)
+			if gate == 0 {
+				return errFeedbackCheckpoint
+			}
+		case "training_checks_v2":
+			gate = wire.FeedbackRequirements(reasons)
+			if gate&chatFeedbackChecks == 0 {
+				return errFeedbackCheckpoint
+			}
+		default:
+			return errFeedbackCheckpoint
+		}
+	}
+	c.FeedbackGate = gate
+	c.TrainingPartition = partition
+	if raw := checkpoint["_tool_replay_policy"]; raw != nil {
+		// Preserve an unreadable marker as an incompatible pin so the
+		// campaign remains claimable for failure and visible for rollback.
+		if json.Unmarshal(raw, &c.ToolReplayPolicy) != nil || !c.ToolReplayPolicy.Valid() {
+			c.ToolReplayPolicy = "invalid"
+		}
+	}
+	if len(reasons) > 0 {
+		c.BusinessFeedbackReasons = reasons
+	}
+	return nil
 }
 
 const blueprintExpr = `(to_jsonb(v)-'specialist_badge'-'parent_version'-'lifecycle_state'-'rolled_back')`
@@ -194,10 +309,30 @@ func (s *Postgres) List(ctx context.Context, o api.Scope, agent string) ([]wire.
 		if err != nil {
 			return nil, err
 		}
+		if items[i].Status == wire.CanaryActive && !api.IsSystemAgentID(agent) {
+			items[i].Trial, err = trialProgress(ctx, tx, o, d.user, items[i])
+			if err != nil {
+				return nil, err
+			}
+		}
+		if items[i].Status == wire.PendingApproval && !api.IsSystemAgentID(agent) {
+			if err = projectPendingExecution(ctx, tx, &items[i]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return items, tx.Commit()
 }
 func (s *Postgres) Trigger(ctx context.Context, o api.Scope, agent, op string) (wire.Campaign, error) {
+	return s.trigger(ctx, o, agent, op, 0, "")
+}
+func (s *Postgres) TriggerForSuite(ctx context.Context, o api.Scope, agent, op string, version int, digest string) (wire.Campaign, error) {
+	if version <= 0 || len(digest) != 64 || api.IsSystemAgentID(agent) {
+		return wire.Campaign{}, api.ErrInvalid
+	}
+	return s.trigger(ctx, o, agent, op, version, digest)
+}
+func (s *Postgres) trigger(ctx context.Context, o api.Scope, agent, op string, version int, digest string) (wire.Campaign, error) {
 	var c wire.Campaign
 	if strings.TrimSpace(op) == "" || len(op) > 200 {
 		return c, api.ErrInvalid
@@ -225,6 +360,19 @@ func (s *Postgres) Trigger(ctx context.Context, o api.Scope, agent, op string) (
 	if err != nil {
 		return c, err
 	}
+	if version > 0 && (c.AgentSuite == nil || c.AgentSuite.Version != version || c.AgentSuite.Digest != digest) {
+		return wire.Campaign{}, api.ErrConflict
+	}
+	if c.Status == wire.Queued && c.AgentSuite != nil && c.AgentSuite.DiagnosticOnly {
+		// A baseline-only check cannot use or consume private examples.
+		// Return signals selected by the shared admission function in the
+		// same transaction, before any worker can see this campaign.
+		if _, err := tx.ExecContext(ctx, `UPDATE friction_signals SET campaign_id=NULL
+ WHERE campaign_id=$1 AND user_id=$2 AND agent_id=$3`,
+			c.ID, d.user, agent); err != nil {
+			return wire.Campaign{}, err
+		}
+	}
 	return c, tx.Commit()
 }
 func validTTL(d time.Duration) bool { return d >= time.Millisecond && d <= 24*time.Hour }
@@ -250,6 +398,17 @@ func (s *Postgres) Claim(ctx context.Context, worker string, ttl time.Duration) 
 		return nil, err
 	}
 	l.Campaign, err = get(ctx, tx, user, agent, id, false, true)
+	if errors.Is(err, errFeedbackCheckpoint) {
+		// Rolling back a permanently corrupt oldest item would block every
+		// tenant's next claim. Retire only this lease, including its proposals.
+		if failErr := failLease(ctx, tx, id, worker, l.Epoch, invalidFeedbackCheckpoint); failErr != nil {
+			return nil, failErr
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			return nil, commitErr
+		}
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +430,23 @@ func (s *Postgres) Claim(ctx context.Context, worker string, ttl time.Duration) 
 		// The embedded track is the sole source of specialist evidence.
 		return &l, tx.Commit()
 	}
+	if ref := l.Campaign.AgentSuite; ref != nil {
+		d, err := owned(ctx, tx, l.Owner, agent, false)
+		if err != nil {
+			return nil, err
+		}
+		if d.user != user {
+			return nil, api.ErrForbidden
+		}
+		suite, err := loadAgentSuite(ctx, tx, user, agent, ref.Version)
+		if err != nil {
+			return nil, err
+		}
+		if suite.Digest != ref.Digest {
+			return nil, api.ErrConflict
+		}
+		l.AgentSuite = &suite
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.session_id,coalesce(f.run_id::text,''),f.kind,f.event_seq,f.created_at
  FROM friction_signals f JOIN sessions s ON s.id=f.session_id JOIN dots d ON d.id=s.dot_id WHERE f.campaign_id=$1 AND f.user_id=$2 AND d.user_id=f.user_id AND s.agent_id=$3 AND f.agent_id=$3 AND f.agent_version=$4 ORDER BY f.created_at,f.id LIMIT 64`, id, user, agent, l.Campaign.BaselineVersion)
 	if err != nil {
@@ -289,7 +465,7 @@ func (s *Postgres) Claim(ctx context.Context, worker string, ttl time.Duration) 
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT left(cc.scorecard->>'reason',512) FROM evolution_candidates cc JOIN evolution_campaigns c ON c.id=cc.campaign_id
  WHERE c.user_id=$1 AND c.agent_id=$2 AND c.id<>$3 AND cc.gate_verdict='REJECTED' AND length(cc.scorecard->>'reason')>0
- AND cc.scorecard->'evidence'->'holdout' IS NULL ORDER BY c.created_at DESC,cc.ordinal LIMIT 12`, user, agent, id)
+ AND c.suite_version IS NULL AND cc.scorecard->'evidence'->'holdout' IS NULL ORDER BY c.created_at DESC,cc.ordinal LIMIT 12`, user, agent, id)
 	if err != nil {
 		return nil, err
 	}
@@ -363,6 +539,14 @@ func (s *Postgres) work(ctx context.Context, l wire.Lease) (work, error) {
 		return w, err
 	}
 	c, err := get(ctx, tx, d.user, l.Campaign.AgentID, l.Campaign.ID, false, false)
+	// The worker derived its training inputs from this exact classification.
+	// Keep the lease and the locked snapshot in agreement even before there
+	// is a scored candidate to attest to the required checks.
+	if err == nil && (c.FeedbackGate != l.Campaign.FeedbackGate ||
+		c.BusinessFeedbackCount != l.Campaign.BusinessFeedbackCount ||
+		!maps.Equal(c.BusinessFeedbackReasons, l.Campaign.BusinessFeedbackReasons)) {
+		err = api.ErrConflict
+	}
 	if err != nil {
 		tx.Rollback()
 		return w, err
@@ -374,6 +558,9 @@ func (w work) touch(ctx context.Context, l wire.Lease) error {
 }
 func (w work) current() bool { return w.d.current(w.c) }
 func (d definition) current(c wire.Campaign) bool {
+	if c.AgentSuite == nil && d.suite != 0 || c.AgentSuite != nil && d.suite != c.AgentSuite.Version {
+		return false
+	}
 	p, err := c.Policy.Normalized()
 	if err != nil || !d.policy.Enabled || d.active != c.BaselineVersion {
 		return false

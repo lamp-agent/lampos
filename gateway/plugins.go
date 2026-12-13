@@ -74,6 +74,7 @@ type pluginReply struct {
 	Extensions []packageSummary     `json:"extensions"`
 	Enrichers  []extension.Enricher `json:"enrichers,omitempty"`
 	MCPServers []string             `json:"mcp_servers,omitempty"`
+	MCPAccess  map[string]mcpAccess `json:"mcp_access,omitempty"`
 }
 
 func (s *service) mountPlugins(mux *http.ServeMux) {
@@ -335,7 +336,7 @@ func (s *service) pluginScope(ctx context.Context, q pluginRequest) (extension.S
 }
 
 func (s *service) localPlugins(ctx context.Context, q pluginRequest) (pluginReply, error) {
-	if q.Action == "mcp.list" || q.Action == "mcp.install" {
+	if q.Action == "mcp.list" || q.Action == "mcp.install" || q.Action == "mcp.remove" {
 		return s.localMCPHub(ctx, q)
 	}
 	out := pluginReply{Plugins: []plugin.Descriptor{}, Extensions: []packageSummary{}}

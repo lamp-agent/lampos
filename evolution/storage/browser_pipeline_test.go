@@ -323,6 +323,12 @@ func TestPostgresBrowserCampaignAndDriftRepair(t *testing.T) {
 				t.Fatalf("workflow guide reads=%d status=%s score=%s baseline=%v candidate=%v", model.reads.Load(), c.Status, candidate.Score.Reason, candidate.Score.TargetedBaseline, candidate.Score.TargetedCandidate)
 			}
 			original, digest = manifest, fresh
+			if candidate.Score.ExecutionStatus != arena.GuidanceOnly {
+				t.Fatalf("guide-only score claimed browser coverage: %v", candidate.Score)
+			}
+			if _, err = repo.Decide(ctx, a.scope, a.agent, c.ID, "approve"); !errors.Is(err, api.ErrConflict) {
+				t.Fatal("browser workflow entered a live canary without execution evidence", err)
+			}
 			// A creator manually publishes the same pinned digest. A later repair
 			// must consult the live grant and CAS even outside its old campaign.
 			if _, err = repo.Decide(ctx, a.scope, a.agent, c.ID, "reject"); err != nil {

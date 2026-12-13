@@ -142,7 +142,8 @@ def scheduled(front, owner, dsn, session):
             check(rows == original, "suppression published into shared conversation")
         else:
             check(len(rows) == len(original) + 1 and rows[-1]["role"] == "assistant"
-                  and rows[-1]["text"] == ALERT, "actionable trigger did not reach primary history")
+                  and rows[-1]["text"] == ALERT and rows[-1].get("personal_pulse") is True
+                  and "tool" not in rows[-1], "actionable trigger lost its inbox identity or exposed private metadata")
         count = table_count(dsn, "SELECT count(*) FROM run_stream_events WHERE run_id IN (SELECT r.id"
                             + firing + ") AND event_type='turn.completed'")
         check(count == int(not quiet), "incorrect visible completion count")

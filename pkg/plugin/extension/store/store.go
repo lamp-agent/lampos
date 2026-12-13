@@ -41,13 +41,15 @@ type Store interface {
 // MCP registrations belong to the personal owner. Agent-scoped extension
 // manifests alone cannot express this scope, especially for shared agents.
 type MCPRegistration struct {
-	ServerID string
-	Endpoint string
-	AgentIDs []string
+	ServerID   string
+	Endpoint   string
+	AgentIDs   []string
+	Generation string
 }
 
 type MCPHub interface {
 	RegisterMCP(context.Context, api.Scope, MCPRegistration) error
+	RemoveMCP(context.Context, api.Scope, string) error
 	ListMCP(context.Context, api.Scope) ([]MCPRegistration, error)
 }
 

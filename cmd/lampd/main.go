@@ -36,7 +36,7 @@ func mountApp(ctx context.Context, origin, mediaDir string) (http.Handler, func(
 		}
 		dir = filepath.Join(filepath.Dir(mediaDir), "app-views")
 	}
-	server, err := app.Open(ctx, app.Config{GatewayURL: origin, ViewDir: dir, PostgresDSN: dsn, BusinessRPCURL: os.Getenv("LAMP_APP_ENTITY_RPC_URL"), ResponseDirectives: os.Getenv("LAMP_APP_RESPONSE_DIRECTIVES")})
+	server, err := app.Open(ctx, app.Config{GatewayURL: origin, ViewDir: dir, PostgresDSN: dsn, BusinessRPCURL: os.Getenv("LAMP_APP_ENTITY_RPC_URL"), ResponseDirectives: os.Getenv("LAMP_APP_RESPONSE_DIRECTIVES"), Lumi: app.LumiFromEnv(os.Getenv)})
 	if err != nil {
 		return nil, nil, err
 	}

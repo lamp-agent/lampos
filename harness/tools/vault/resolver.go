@@ -4,6 +4,7 @@ package vault
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -65,6 +66,10 @@ const refreshDeadline = 10 * time.Second
 const refreshWindow = time.Minute
 const leaseDeadline = 30 * time.Second
 
+// This namespace belongs to Runtime's pinned MCP adapter. It is deliberately
+// absent from the SaaS connector allowlist used for Agent blueprints.
+var mcpProvider = regexp.MustCompile(`^mcp[.][a-z][a-z0-9-]{0,19}$`)
+
 func NewResolver(store Store, policy Policy) *Resolver {
 	return &Resolver{store: store, policy: policy, now: time.Now, flights: make(map[flightKey]*flight)}
 }
@@ -76,7 +81,7 @@ func NewResolver(store Store, policy Policy) *Resolver {
 func (r *Resolver) WithToken(ctx context.Context, req Request, use func(context.Context, []byte) error) error {
 	if r == nil || r.store == nil || r.policy == nil || use == nil || req.Owner.Validate() != nil ||
 		req.ConnectionID == "" || req.SessionID == "" || !api.ValidAgentID(req.AgentID) || req.AgentVersion < 1 ||
-		!api.ValidConnectorProvider(req.Provider) || len(req.Scopes) == 0 {
+		(!api.ValidConnectorProvider(req.Provider) && !mcpProvider.MatchString(req.Provider)) || len(req.Scopes) == 0 {
 		return api.ErrInvalid
 	}
 	requested, err := api.NormalizeConnectorScopes(req.Scopes)

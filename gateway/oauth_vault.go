@@ -19,6 +19,7 @@ import (
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/harness/tools/vault"
 	"github.com/lamp-agent/lampos/pkg/crypto/envelope"
 	"github.com/lamp-agent/lampos/pkg/identity"
@@ -28,6 +29,7 @@ import (
 const connectorNamespace = "connectors"
 
 type connectorVault struct {
+	mcpClient *http.Client
 	providers map[string]connectorProvider
 	http      *http.Client
 	storage   *connectorStore
@@ -35,13 +37,21 @@ type connectorVault struct {
 }
 
 func (c Config) validateConnectors(roles Roles, getenv func(string) string) error {
-	if len(c.Connectors) == 0 || !roles.Gateway && !roles.Harness {
+	if roles.Gateway {
+		if len(c.GitHubIssueHooks) != 0 && !roles.Harness && c.SchedulerURL == "" {
+			return errors.New("github issue webhooks require scheduler_url on a dedicated Gateway")
+		}
+		if _, err := c.issueHooks(getenv); err != nil {
+			return err
+		}
+	}
+	if !c.hasConnectorVault() || !roles.Gateway && !roles.Harness {
 		return nil
 	}
 	if c.Storage.Driver != "postgres" {
 		return errors.New("connectors require PostgreSQL storage")
 	}
-	if _, err := connectorProviders(c.Connectors, roles, getenv); err != nil {
+	if _, err := c.oauthProviders(roles, getenv); err != nil {
 		return err
 	}
 	if roles.Harness {
@@ -53,17 +63,26 @@ func (c Config) validateConnectors(roles Roles, getenv func(string) string) erro
 }
 
 func (s *service) initConnectorVault(getenv func(string) string) error {
-	if len(s.config.Connectors) == 0 || !s.roles.Gateway && !s.roles.Harness {
+	if s.roles.Gateway {
+		hooks, err := s.config.issueHooks(getenv)
+		if err != nil {
+			return err
+		}
+		s.githubIssueHooks = hooks
+	}
+	if !s.config.hasConnectorVault() || !s.roles.Gateway && !s.roles.Harness {
 		return nil
 	}
 	if s.config.Storage.Driver != "postgres" || s.roles.Gateway && s.cache == nil || s.roles.Harness && s.db == nil {
 		return errors.New("connectors require PostgreSQL on Runtime and shared Valkey on Gateway")
 	}
-	providers, err := connectorProviders(s.config.Connectors, s.roles, getenv)
+	providers, err := s.config.oauthProviders(s.roles, getenv)
 	if err != nil {
 		return err
 	}
-	v := &connectorVault{providers: providers}
+	v := &connectorVault{providers: providers, mcpClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}}
 	if s.roles.Harness {
 		keys, err := envelope.ParseLocalKeyRing(getenv("LAMP_ENVELOPE_KEYS"))
 		if err != nil {
@@ -80,6 +99,15 @@ func (s *service) initConnectorVault(getenv func(string) string) error {
 }
 
 func (s *service) connectorLeasePolicy(ctx context.Context, req vault.Request) ([]string, error) {
+	if p := s.connectorVault.providers[req.Provider]; p.mcp != nil {
+		caller := tools.CurrentMCPCaller(ctx)
+		mount, err := s.mcpMount(*p.mcp)(ctx, req.Owner, caller, "")
+		if err != nil || !p.permits(req.Owner) || req.SessionID != caller.SessionID || req.AgentID != caller.AgentID ||
+			req.AgentVersion != caller.Version || !strings.HasSuffix(mount, "/"+req.ConnectionID) {
+			return nil, api.ErrForbidden
+		}
+		return p.Scopes, nil
+	}
 	owner, actor, err := identity.BoundPersonalRun(ctx)
 	if err != nil || owner != req.Owner || actor.SessionID != req.SessionID || actor.AgentID != req.AgentID ||
 		actor.AgentVersion != req.AgentVersion || harness.UntrustedInterop(ctx) || !connectorID.MatchString(req.ConnectionID) {
@@ -94,6 +122,11 @@ func (s *service) connectorLeasePolicy(ctx context.Context, req vault.Request) (
 	}
 	if run.Origin != store.OriginUserTurn || run.LeaseEpoch != actor.LeaseEpoch {
 		return nil, api.ErrForbidden
+	}
+	// Re-resolving a label (or a previously implicit default) after a tool
+	// approval must not silently move an action to a different account.
+	if err := s.connectorVault.storage.checkRunGrant(ctx, req, run.Checkpoint); err != nil {
+		return nil, err
 	}
 	current, err := registry.ResolveSession(ctx, s.agents, owner, actor.AgentID, actor.SessionID, actor.AgentVersion)
 	if err != nil {
@@ -113,19 +146,26 @@ type connectorMetadata struct {
 	Scopes       []string   `json:"scopes"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	Status       string     `json:"status"`
+	mcpBinding   string
 }
 
 type connectorIntent struct {
 	AccountLabel string   `json:"account_label,omitempty"`
 	Scopes       []string `json:"scopes,omitempty"`
+	ReplaceID    string   `json:"replace_connection_id,omitempty"`
 }
 
 type connectorState struct {
 	connectorIntent
-	Owner    api.Scope
-	Provider string
-	Verifier string
-	Expiry   time.Time
+	// Remember a revoked row too. A callback opened before a second
+	// authorize/revoke pair must not restore the old consent.
+	RevokedID     string `json:"revoked_id,omitempty"`
+	Owner         api.Scope
+	Provider      string
+	MCPBinding    string `json:"mcp_binding,omitempty"`
+	RequireIssuer bool   `json:"require_issuer,omitempty"`
+	Verifier      string
+	Expiry        time.Time
 }
 
 func connectorStateCipher(proof string) (cipher.AEAD, error) {
@@ -156,6 +196,9 @@ func (s *service) registerConnectorRoutes(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("GET "+connectorPath, s.authenticated(s.connectorList))
+	if len(s.githubIssueHooks) != 0 {
+		mux.HandleFunc("POST "+connectorPath+"/github/webhooks/{hook_id}", s.receiveGitHubIssue)
+	}
 	if s.connectorVault == nil {
 		return
 	}
@@ -174,8 +217,10 @@ func (s *service) connectorList(w http.ResponseWriter, r *http.Request, owner ap
 			return
 		}
 		connections = append(connections, out.Connections...)
-		for provider := range v.providers {
-			configured = append(configured, provider)
+		for provider, p := range v.providers {
+			if p.mcp == nil {
+				configured = append(configured, provider)
+			}
 		}
 		slices.Sort(configured)
 	}
@@ -197,14 +242,11 @@ func (s *service) connectorRevoke(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *service) connectorAuthorize(w http.ResponseWriter, r *http.Request, owner api.Scope) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	p, exists := s.connectorVault.providers[r.PathValue("provider")]
-	if !exists {
+	if !exists || !p.permits(owner) {
 		fail(w, store.ErrNotFound)
-		return
-	}
-	if _, err := s.connectorControl(r.Context(), connectorRequest{Action: "authorize", Owner: owner}); err != nil {
-		fail(w, err)
 		return
 	}
 	var q connectorIntent
@@ -221,6 +263,34 @@ func (s *service) connectorAuthorize(w http.ResponseWriter, r *http.Request, own
 		fail(w, api.ErrInvalid)
 		return
 	}
+	existing, err := s.connectorControl(r.Context(), connectorRequest{Action: "authorize", Owner: owner})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var current, revoked string
+	for _, account := range existing.Connections {
+		if account.Provider == p.Provider && account.AccountLabel == q.AccountLabel {
+			if account.Status == "ACTIVE" {
+				current = account.ID
+			} else {
+				revoked = account.ID
+			}
+			break
+		}
+	}
+	if current != q.ReplaceID {
+		fail(w, api.ErrConflict)
+		return
+	}
+	var requireIssuer bool
+	if p.mcp != nil {
+		requireIssuer, err = p.checkMetadata(r.Context(), s.connectorVault.mcpClient)
+		if err != nil {
+			callProblem(w, http.StatusBadGateway, "mcp_oauth_metadata_unavailable")
+			return
+		}
+	}
 	state, proof, err := newOAuthState()
 	if err != nil {
 		fail(w, err)
@@ -235,7 +305,8 @@ func (s *service) connectorAuthorize(w http.ResponseWriter, r *http.Request, own
 	if deadline := authorizationDeadline(r.Context()); !deadline.IsZero() && deadline.Before(expiry) {
 		expiry = deadline
 	}
-	tx := connectorState{q, owner, p.Provider, verifier, expiry}
+	tx := connectorState{connectorIntent: q, RevokedID: revoked, Owner: owner, Provider: p.Provider, MCPBinding: p.binding,
+		RequireIssuer: requireIssuer, Verifier: verifier, Expiry: expiry}
 	payload, err := json.Marshal(tx)
 	if err != nil {
 		fail(w, err)
@@ -257,6 +328,12 @@ func (s *service) connectorAuthorize(w http.ResponseWriter, r *http.Request, own
 }
 
 func (p connectorProvider) validIntent(q connectorIntent) bool {
+	if p.mcp != nil && (q.AccountLabel != "" || !slices.Equal(q.Scopes, p.Scopes)) {
+		return false
+	}
+	if q.ReplaceID != "" && !connectorID.MatchString(q.ReplaceID) {
+		return false
+	}
 	if q.AccountLabel != "" && (!utf8.ValidString(q.AccountLabel) || !validLoginID(q.AccountLabel, 160)) {
 		return false
 	}
@@ -277,7 +354,8 @@ func (s *service) connectorCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["state"]) != 1 || len(query["code"]) != 1 || query.Get("error") != "" {
+	if err != nil || len(query["state"]) != 1 || len(query["code"]) != 1 || query.Get("error") != "" ||
+		p.mcp != nil && query.Has("iss") && (len(query["iss"]) != 1 || query.Get("iss") != p.mcp.OAuth.Issuer) {
 		fail(w, api.ErrInvalid)
 		return
 	}
@@ -305,7 +383,8 @@ func (s *service) connectorCallback(w http.ResponseWriter, r *http.Request) {
 	payload, err := cipher.Open(nil, nil, sealed, []byte(state))
 	defer clear(payload)
 	var tx connectorState
-	if err != nil || json.Unmarshal(payload, &tx) != nil || tx.Provider != p.Provider || !time.Now().Before(tx.Expiry) {
+	if err != nil || json.Unmarshal(payload, &tx) != nil || tx.Provider != p.Provider || tx.MCPBinding != p.binding ||
+		tx.RequireIssuer && !query.Has("iss") || !p.permits(tx.Owner) || !time.Now().Before(tx.Expiry) {
 		fail(w, api.ErrForbidden)
 		return
 	}
@@ -383,7 +462,11 @@ func (s *service) applyConnector(ctx context.Context, q connectorRequest) (conne
 		values, err := v.storage.list(ctx, q.Owner)
 		return connectorReply{Connections: values}, err
 	case "authorize":
-		return connectorReply{}, v.storage.verifyOwner(ctx, q.Owner)
+		if err := v.storage.verifyOwner(ctx, q.Owner); err != nil {
+			return connectorReply{}, err
+		}
+		values, err := v.storage.list(ctx, q.Owner)
+		return connectorReply{Connections: values}, err
 	case "revoke":
 		if !connectorID.MatchString(q.ID) {
 			return connectorReply{}, api.ErrInvalid
@@ -400,7 +483,9 @@ func (s *service) applyConnector(ctx context.Context, q connectorRequest) (conne
 		}
 		p, ok := v.providers[tx.Provider]
 		scopes, err := api.NormalizeConnectorScopes(tx.Scopes)
-		if err != nil || !ok || !p.validIntent(connectorIntent{tx.AccountLabel, scopes}) {
+		if err != nil || !ok || tx.MCPBinding != p.binding || !p.permits(q.Owner) ||
+			!p.validIntent(connectorIntent{AccountLabel: tx.AccountLabel, Scopes: scopes, ReplaceID: tx.ReplaceID}) ||
+			tx.RevokedID != "" && (tx.ReplaceID != "" || !connectorID.MatchString(tx.RevokedID)) {
 			return connectorReply{}, api.ErrInvalid
 		}
 		if err := v.storage.verifyOwner(ctx, q.Owner); err != nil {
@@ -413,7 +498,8 @@ func (s *service) applyConnector(ctx context.Context, q connectorRequest) (conne
 		if err := s.guardOrgRole(ctx, q.Owner, "member"); err != nil {
 			return connectorReply{}, err
 		}
-		connection, err := v.storage.put(ctx, q.Owner, p.Provider, tx.AccountLabel, granted, tokens)
+		expected := connectorGrant{active: tx.ReplaceID, revoked: tx.RevokedID}
+		connection, err := v.storage.put(ctx, q.Owner, p.Provider, tx.AccountLabel, expected, granted, tokens)
 		return connectorReply{Connection: &connection}, err
 	default:
 		return connectorReply{}, api.ErrInvalid

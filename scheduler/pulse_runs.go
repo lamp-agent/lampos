@@ -15,11 +15,13 @@ import (
 
 type scheduledInput struct {
 	Text              string
+	AnalysisOnly      bool             `json:"analysis_only,omitempty"`
 	Events            []bufferEvent    `json:"events,omitempty"`
 	Participant       *api.Participant `json:"participant,omitempty"`
 	WeaveStart        uint64           `json:"weave_start_seq,omitempty"`
 	WeaveEnd          uint64           `json:"weave_end_seq,omitempty"`
 	ConsolidateMemory bool             `json:"consolidate_memory,omitempty"`
+	SnapshotRevision  int64            `json:"snapshot_revision,omitempty"`
 }
 type bufferEvent struct {
 	traceParent, traceState string
@@ -52,16 +54,27 @@ func enqueue(ctx context.Context, tx *sql.Tx, sid, tenant, origin string, input 
 	if origin == "MEMORY_WEAVE" {
 		kind = "MEMORY_WEAVE"
 	}
+	// An older Runtime ignores new input fields. Fence the very first claim
+	// in the same INSERT so it cannot treat a briefing as a tool-enabled run.
+	var checkpointVersion any
+	phase := ""
+	if input.AnalysisOnly {
+		if origin != "PROACTIVE_EVENT_BATCH" || len(input.Events) == 0 || input.Participant == nil || input.Participant.ActorType != "HUMAN" {
+			return "", api.ErrForbidden
+		}
+		checkpointVersion, phase = api.BriefingCheckpointVersion, "STEP_COMMITTED"
+	}
 	var id string
 	parent, state := telemetry.Serialize(ctx)
-	err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs(id,user_id,tenant_subject,dot_id,session_id,parent_session_id,mode,input,run_overrides,origin,run_kind,trace_parent,trace_state)
-		SELECT gen_random_uuid(),d.user_id,$2,s.dot_id,s.id,s.parent_session_id,'immediate',$3,$4,$5,$6,$7,$8
+	err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs(id,user_id,tenant_subject,dot_id,session_id,parent_session_id,mode,input,run_overrides,origin,run_kind,trace_parent,trace_state,checkpoint,checkpoint_phase)
+		SELECT gen_random_uuid(),d.user_id,$2,s.dot_id,s.id,s.parent_session_id,'immediate',$3,$4,$5,$6,$7,$8,
+		       CASE WHEN $9::integer IS NOT NULL THEN jsonb_build_object('checkpoint_version',$9::integer,'phase',$10::text) END,$10
 		FROM sessions s JOIN dots d ON d.id=s.dot_id WHERE s.id=$1 AND s.status='ACTIVE' RETURNING id`,
-		sid, []byte(tenant), string(encoded), string(overrides), origin, kind, parent, state).Scan(&id)
+		sid, []byte(tenant), string(encoded), string(overrides), origin, kind, parent, state, checkpointVersion, phase).Scan(&id)
 	if err != nil {
 		return "", err
 	}
-	if err = queueStatus(ctx, tx, sid, id, 0, 0, 0, ""); err != nil {
+	if err = queueStatus(ctx, tx, sid, id, 0, 0, 0, phase); err != nil {
 		return "", err
 	}
 	if kind == "TURN" {

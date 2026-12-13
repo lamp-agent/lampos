@@ -33,6 +33,8 @@ func toolResultEvent(m providers.Message, a activity) (harness.SessionEvent, err
 }
 
 func runToolEvent(m providers.Message, a activity, batchID string) (harness.SessionEvent, error) {
+	// Provider-private replay material never belongs to canonical history.
+	m.Continuation = nil
 	b, err := json.Marshal(eventPayload{Message: m, Activity: a, Version: 1, BatchID: batchID})
 	return harness.SessionEvent{Role: m.Role, Modality: api.ToolUse, Tool: b}, err
 }
@@ -224,6 +226,7 @@ func (h *DynamicHarness) recallModelMemory(ctx context.Context, session harness.
 }
 
 func (h *DynamicHarness) projectInput(ctx context.Context, session harness.Session, messages []providers.Message, state *viewState, p HarnessProfile, defs []providers.ToolDefinition, live *callHistory) ([]providers.Message, error) {
+	messages = h.refreshMemoryReceipts(ctx, session, p, messages, live != nil)
 	var sources seedObservations
 	if live != nil {
 		sources = make(seedObservations)
@@ -420,8 +423,16 @@ func buildModelMessages(ctx context.Context, in []providers.Message, leases map[
 		}
 		if m.Role == api.Assistant {
 			calls = make(map[string]providers.ToolCall, len(m.ToolCalls))
-			for _, c := range m.ToolCalls {
+			masked := false
+			for i, c := range m.ToolCalls {
 				calls[c.ID] = c
+				if (turn < count || sources != nil) && (c.Name == "save_memory" || c.Name == "search_memory" || c.Name == "memory_search") {
+					if !masked {
+						m.ToolCalls = slices.Clone(m.ToolCalls)
+						masked = true
+					}
+					m.ToolCalls[i].Arguments = "{}"
+				}
 			}
 		}
 		if m.Role == api.Tool || m.UntrustedSource != "" {

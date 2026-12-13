@@ -101,7 +101,7 @@ func (p *Client) chatRequest(req model.ChatRequest) (string, []byte, error) {
 	if !validModel(id) || req.MaxCompletionTokens < 0 {
 		return "", nil, errors.New("invalid Gemini model or completion token limit")
 	}
-	body, err := historyRequest(id, req.Messages)
+	body, err := historyRequest(id, req)
 	if err != nil {
 		return "", nil, err
 	}
@@ -122,10 +122,10 @@ func (p *Client) chatRequest(req model.ChatRequest) (string, []byte, error) {
 	return id, data, err
 }
 
-func historyRequest(id string, messages []model.Message) (generateRequest, error) {
+func historyRequest(id string, req model.ChatRequest) (generateRequest, error) {
 	var body generateRequest
 	names := make(map[string]string)
-	for _, m := range messages {
+	for _, m := range req.Messages {
 		if m.Role == api.Tool {
 			name, ok := names[m.ToolCallID]
 			if !ok {
@@ -160,6 +160,9 @@ func historyRequest(id string, messages []model.Message) (generateRequest, error
 		case api.User:
 			body.Contents = append(body.Contents, content{Role: "user", Parts: parts})
 		case api.Assistant:
+			if m.Continuation != nil {
+				parts = restoreParts(req, m, parts)
+			}
 			body.Contents = append(body.Contents, content{Role: "model", Parts: parts})
 		default:
 			return body, errors.New("unknown Gemini message role")
@@ -198,7 +201,7 @@ func messageParts(m model.Message, modelID string, calls map[string]string) ([]p
 			// Shared history carries function calls without Gemini's private
 			// reasoning state. Google supports this value for migrated history.
 			// https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures
-			x.ThoughtSignature = "skip_thought_signature_validator"
+			x.ThoughtSignature = migratedSignature
 		}
 		parts = append(parts, x)
 	}

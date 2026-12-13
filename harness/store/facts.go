@@ -26,6 +26,24 @@ func validateFact(f harness.Memory) error {
 	if !validID(f.ID) || !validID(f.DotID) || strings.TrimSpace(f.Fact) == "" || !utf8.ValidString(f.Fact) || len(f.Fact) > 65535 {
 		return fmt.Errorf("%w: memory requires UUID identities and a nonempty UTF-8 fact of at most 65535 bytes", api.ErrInvalid)
 	}
+	// A tool save can cite only its single committed origin. Multi-event
+	// ranges are assigned by the separately fenced weaver.
+	if f.SourceSessionID != "" || f.SourceStart != 0 || f.SourceEnd != 0 {
+		if !validID(f.SourceSessionID) || f.SourceStart == 0 || f.SourceStart != f.SourceEnd {
+			return api.ErrInvalid
+		}
+	}
+	return nil
+}
+
+func checkFactOrigin(f harness.Memory, s harness.Session, page []harness.SessionEvent) error {
+	if s.Owner != f.Owner || s.DotID != f.DotID || s.Topology == "GROUP" || (f.AgentID != "" && s.AgentID != f.AgentID) ||
+		len(page) != 1 || page[0].SourceSessionID != "" || page[0].Seq != f.SourceStart {
+		return api.ErrForbidden
+	}
+	if _, trust := page[0].Provenance(s); trust != api.TrustedOwner {
+		return api.ErrForbidden
+	}
 	return nil
 }
 
@@ -46,12 +64,22 @@ func (m *Memory) putFactLocked(f harness.Memory) error {
 	if primary == nil || primary.session.DotID != f.DotID {
 		return ErrNotFound
 	}
+	if f.SourceSessionID != "" {
+		source, err := m.find(f.Owner, f.SourceSessionID)
+		if err != nil {
+			return err
+		}
+		if err := checkFactOrigin(f, source.session, source.eventPage(f.SourceStart-1, 1)); err != nil {
+			return err
+		}
+	}
 	if m.studio != nil {
-		if _, retired := m.studio.superseded[f.ID]; retired {
+		if _, retired := m.studio.forgotten[f.ID]; retired {
 			return api.ErrConflict
 		}
 	}
-	if old, ok := m.facts[f.ID]; ok && (old.SupersededAt != nil || old.Owner != f.Owner || old.DotID != f.DotID || old.AgentID != f.AgentID || old.Scope != f.Scope) {
+	if old, ok := m.facts[f.ID]; ok && (old.SupersededAt != nil || old.Owner != f.Owner || old.DotID != f.DotID || old.AgentID != f.AgentID || old.Scope != f.Scope ||
+		old.SourceSessionID != f.SourceSessionID || old.SourceStart != f.SourceStart || old.SourceEnd != f.SourceEnd) {
 		return api.ErrConflict
 	}
 	if m.facts == nil {
@@ -71,7 +99,21 @@ func (m *Memory) bumpMemoryGenerationLocked(owner api.Scope) {
 }
 
 func (m *Memory) SearchAgent(ctx context.Context, owner api.Scope, dotID, agentID string, includeGlobal bool, query string) ([]harness.Memory, error) {
-	if !api.ValidAgentID(agentID) {
+	return m.SearchAgentRange(ctx, owner, dotID, agentID, includeGlobal, query, false, nil)
+}
+
+func (c *Cached) SearchAgentRange(ctx context.Context, owner api.Scope, dotID, agentID string, includeGlobal bool, query string, history bool, window *harness.MemoryRange) ([]harness.Memory, error) {
+	if temporal, ok := c.Repository.(harness.TemporalAgentMemoryStore); ok {
+		return temporal.SearchAgentRange(ctx, owner, dotID, agentID, includeGlobal, query, history, window)
+	}
+	if window != nil || history {
+		return nil, api.ErrInvalid
+	}
+	return c.SearchAgent(ctx, owner, dotID, agentID, includeGlobal, query)
+}
+
+func (m *Memory) SearchAgentRange(ctx context.Context, owner api.Scope, dotID, agentID string, includeGlobal bool, query string, history bool, window *harness.MemoryRange) ([]harness.Memory, error) {
+	if !api.ValidAgentID(agentID) || !window.Valid() {
 		return nil, api.ErrInvalid
 	}
 	if err := owner.Validate(); err != nil {
@@ -88,9 +130,17 @@ func (m *Memory) SearchAgent(ctx context.Context, owner api.Scope, dotID, agentI
 	}
 	out := make([]harness.Memory, 0)
 	for _, f := range m.facts {
-		if f.SupersededAt == nil && f.Owner == owner && f.DotID == dotID && ((includeGlobal && f.Scope == harness.UserGlobal) || (f.AgentID == agentID && f.Scope == harness.AgentScoped)) && strings.Contains(f.Fact, query) {
-			out = append(out, f)
+		visible := includeGlobal && f.Scope == harness.UserGlobal || f.AgentID == agentID && f.Scope == harness.AgentScoped
+		if f.Owner != owner || f.DotID != dotID || !visible || (!history && f.SupersededAt != nil) || !matchMemoryTime(f, window) || !strings.Contains(f.Fact, query) {
+			continue
 		}
+		if f.SupersededByID != "" {
+			next := m.facts[f.SupersededByID]
+			if next.Owner != owner || next.DotID != dotID || next.Scope != f.Scope || next.AgentID != f.AgentID {
+				f.SupersededByID = ""
+			}
+		}
+		out = append(out, f)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID
@@ -99,4 +149,20 @@ func (m *Memory) SearchAgent(ctx context.Context, owner api.Scope, dotID, agentI
 		out = out[:MemorySearchLimit]
 	}
 	return out, nil
+}
+
+func matchMemoryTime(f harness.Memory, window *harness.MemoryRange) bool {
+	if window == nil {
+		return true
+	}
+	switch window.Axis {
+	case "valid":
+		return !f.ValidFrom.IsZero() && f.ValidFrom.Before(window.Until) &&
+			(f.ValidTo == nil || f.ValidTo.After(window.From)) &&
+			(f.SupersededAt == nil || f.SupersededAt.After(window.From))
+	case "recorded":
+		return f.IngestedAt != nil && !f.IngestedAt.Before(window.From) && f.IngestedAt.Before(window.Until)
+	}
+	// The ephemeral fixture has no durable event timestamps.
+	return false
 }

@@ -14,102 +14,16 @@ services:
       POSTGRES_DB: lamp
       POSTGRES_USER: lamp
       POSTGRES_PASSWORD: ${LAMP_POSTGRES_PASSWORD:-lampos_dev_password}
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - lampos_postgres:/var/lib/postgresql/data
       - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0001_core_identity_and_runs.up.sql
-        target: /docker-entrypoint-initdb.d/0001_core_identity_and_runs.sql
+        source: ./deploy/compose/init-postgres.sh
+        target: /docker-entrypoint-initdb.d/01-lamp.sh
       - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0002_durable_run_recovery.up.sql
-        target: /docker-entrypoint-initdb.d/0002_durable_run_recovery.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0003_call_and_eval_timelines.up.sql
-        target: /docker-entrypoint-initdb.d/0003_call_and_eval_timelines.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0004_computer_cluster.up.sql
-        target: /docker-entrypoint-initdb.d/0004_computer_cluster.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0005_multi_agent_platform.up.sql
-        target: /docker-entrypoint-initdb.d/0005_multi_agent_platform.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0006_interactive_business_api.up.sql
-        target: /docker-entrypoint-initdb.d/0006_interactive_business_api.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0007_scheduler_and_temporal_memory.up.sql
-        target: /docker-entrypoint-initdb.d/0007_scheduler_and_temporal_memory.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0008_plans_and_swarms.up.sql
-        target: /docker-entrypoint-initdb.d/0008_plans_and_swarms.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0009_edge_devices_and_mounts.up.sql
-        target: /docker-entrypoint-initdb.d/0009_edge_devices_and_mounts.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0010_session_timeline_and_mission_control.up.sql
-        target: /docker-entrypoint-initdb.d/0010_session_timeline_and_mission_control.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0011_coediting_canvas_and_mediagen.up.sql
-        target: /docker-entrypoint-initdb.d/0011_coediting_canvas_and_mediagen.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0012_eval_v2_metrics.up.sql
-        target: /docker-entrypoint-initdb.d/0012_eval_v2_metrics.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0013_bounded_rsi_evolution.up.sql
-        target: /docker-entrypoint-initdb.d/0013_bounded_rsi_evolution.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0014_trace_context_propagation.up.sql
-        target: /docker-entrypoint-initdb.d/0014_trace_context_propagation.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0015_ifc_taint_tracking.up.sql
-        target: /docker-entrypoint-initdb.d/0015_ifc_taint_tracking.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0016_speculative_generations.up.sql
-        target: /docker-entrypoint-initdb.d/0016_speculative_generations.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0017_browser_trace_crystallization.up.sql
-        target: /docker-entrypoint-initdb.d/0017_browser_trace_crystallization.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0018_agent_interop_mcp_a2a.up.sql
-        target: /docker-entrypoint-initdb.d/0018_agent_interop_mcp_a2a.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0019_extension_packages.up.sql
-        target: /docker-entrypoint-initdb.d/0019_extension_packages.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0020_storage_hygiene_and_erasure.up.sql
-        target: /docker-entrypoint-initdb.d/0020_storage_hygiene_and_erasure.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0021_multiagent_observability.up.sql
-        target: /docker-entrypoint-initdb.d/0021_multiagent_observability.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0022_system_specialist_catalog.up.sql
-        target: /docker-entrypoint-initdb.d/0022_system_specialist_catalog.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0023_platform_schema_version.up.sql
-        target: /docker-entrypoint-initdb.d/0023_platform_schema_version.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0024_synthetic_drill_isolation.up.sql
-        target: /docker-entrypoint-initdb.d/0024_synthetic_drill_isolation.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0025_scaling_hnsw_and_retention.up.sql
-        target: /docker-entrypoint-initdb.d/0025_scaling_hnsw_and_retention.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0026_edge_mount_capabilities.up.sql
-        target: /docker-entrypoint-initdb.d/0026_edge_mount_capabilities.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0027_cognitive_graph_memory.up.sql
-        target: /docker-entrypoint-initdb.d/0027_cognitive_graph_memory.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0028_evolution_generations.up.sql
-        target: /docker-entrypoint-initdb.d/0028_evolution_generations.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0029_enterprise_iam_oauth_and_channels.up.sql
-        target: /docker-entrypoint-initdb.d/0029_enterprise_iam_oauth_and_channels.sql
-      - <<: *pg-migration
-        source: ./deploy/postgres/migrations/0030_owner_mcp_servers.up.sql
-        target: /docker-entrypoint-initdb.d/0030_owner_mcp_servers.sql
+        source: ./deploy/postgres/migrations
+        target: /lamp-migrations
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "lamp", "-d", "lamp"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "lamp", "-d", "lamp"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -118,8 +32,6 @@ services:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
     command: ["valkey-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
-    ports:
-      - "127.0.0.1:6379:6379"
     volumes:
       - lampos_valkey:/data
     healthcheck:
@@ -129,33 +41,39 @@ services:
       retries: 20
 
   minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    build:
+      context: ./deploy/minio
+      args: [GOPROXY]
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${LAMP_MINIO_USER:-lampos_minio}
       MINIO_ROOT_PASSWORD: ${LAMP_MINIO_PASSWORD:-lampos_minio_password}
-    ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
     volumes:
       - lampos_media:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9000/minio/health/ready"]
       interval: 5s
       timeout: 3s
       retries: 20
 
   minio-init:
-    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 $${LAMP_MINIO_USER:-lampos_minio} $${LAMP_MINIO_PASSWORD:-lampos_minio_password} &&
-      mc mb --ignore-existing local/lamp
-      "
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        signed() {
+          curl --silent --show-error --max-time 15 --output /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user "$${LAMP_MINIO_USER}:$${LAMP_MINIO_PASSWORD}" "$$@" http://minio:9000/lamp
+        }
+        case "$$(signed --head --write-out '%{http_code}')" in
+          200) ;;
+          404) signed --fail --request PUT --data-binary '' ;;
+          *) echo 'Unable to check the object bucket' >&2; exit 1 ;;
+        esac
+        signed --fail --head
     environment:
       LAMP_MINIO_USER: ${LAMP_MINIO_USER:-lampos_minio}
       LAMP_MINIO_PASSWORD: ${LAMP_MINIO_PASSWORD:-lampos_minio_password}
@@ -167,6 +85,7 @@ services:
       target: allinone
       args:
         SERVICE: lampd
+        GOPROXY:
     restart: unless-stopped
     depends_on:
       postgres:
@@ -177,24 +96,42 @@ services:
         condition: service_completed_successfully
     environment:
       LAMP_LISTEN: 0.0.0.0:8080
-      LAMP_POSTGRES_DSN: postgres://lamp:${LAMP_POSTGRES_PASSWORD:-lampos_dev_password}@postgres:5432/lamp?sslmode=disable
+      LAMP_DEMO_MODE: ${LAMP_DEMO_MODE:-0}
+      LAMP_EMBED_EVOLUTION: ${LAMP_EMBED_EVOLUTION:-0}
+      LAMP_WEB_PORT: ${LAMP_WEB_PORT:-3000}
+      LAMP_WORKBENCH_ORIGIN: ${LAMP_WORKBENCH_ORIGIN:-}
+      LAMP_INTEROP_PUBLIC_ORIGIN: ${LAMP_INTEROP_PUBLIC_ORIGIN:-}
+      LAMP_POSTGRES_DSN: &pg-dsn postgres://lamp:${LAMP_POSTGRES_PASSWORD:-lampos_dev_password}@postgres:5432/lamp?sslmode=disable
       LAMP_VALKEY_URL: redis://valkey:6379/0
       LAMP_S3_ACCESS_KEY: ${LAMP_MINIO_USER:-lampos_minio}
       LAMP_S3_SECRET_KEY: ${LAMP_MINIO_PASSWORD:-lampos_minio_password}
-      LAMP_USER_TOKEN: ${LAMP_USER_TOKEN:-lampos-local-dev-token}
-      LAMP_PERSONAL_BOOTSTRAP_TOKEN: ${LAMP_PERSONAL_BOOTSTRAP_TOKEN:-lampos-local-bootstrap-secret-32bytes-minimum}
-      LAMP_CALL_SIGNING_KEY: ${LAMP_CALL_SIGNING_KEY:-lampos-local-call-signing-secret-32bytes-min}
+      LAMP_APP_POSTGRES_DSN: *pg-dsn
+      LAMP_APP_LUMI_AGENT_ID: ${LAMP_APP_LUMI_AGENT_ID:-}
+      LAMP_APP_LUMI_CREATOR_ID: ${LAMP_APP_LUMI_CREATOR_ID:-}
+      LAMP_APP_LUMI_TENANT_ID: ${LAMP_APP_LUMI_TENANT_ID:-}
+      LAMP_USER_TOKEN: ${LAMP_USER_TOKEN:-}
+      LAMP_PERSONAL_BOOTSTRAP_TOKEN: ${LAMP_PERSONAL_BOOTSTRAP_TOKEN:-}
+      LAMP_CALL_SIGNING_KEY: ${LAMP_CALL_SIGNING_KEY:-}
+      LAMP_ENVELOPE_KEYS: ${LAMP_ENVELOPE_KEYS:-}
+      LAMP_REASONING_KEYS: ${LAMP_REASONING_KEYS:-}
+      LAMP_RUN_CHECKPOINT_WRITE_VERSION: ${LAMP_RUN_CHECKPOINT_WRITE_VERSION:-1}
+      LAMP_AUDIT_DIR: /app/var/audit
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${LAMP_API_PORT:-8080}:8080"
     volumes:
       - lampos_app_var:/app/var
-      - ${LAMP_CONFIG_FILE:-./deploy/configs/lamp.quickstart.yaml}:/app/configs/active.yaml:ro
+      - type: bind
+        source: ${LAMP_CONFIG_FILE:-./deploy/configs/lamp.quickstart.yaml}
+        target: /app/configs/active.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/sh", "/app/start.sh"]
     command: ["--config", "/app/configs/active.yaml", "--roles=all"]
 
   web:
@@ -208,11 +145,11 @@ services:
     environment:
       LAMP_APP_URL: http://lampd:8080
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${LAMP_WEB_PORT:-3000}:3000"
 
   # ---- Optional Profiles ----
   livekit:
-    image: livekit/livekit-server:v1.9.0
+    image: livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
     profiles: ["voice"]
     command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "127.0.0.1"]
     ports:

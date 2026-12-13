@@ -1,10 +1,132 @@
 openapi: "3.1.0"
 info:
-  title: "lamp Gateway"
+  title: "LampOS Gateway"
   version: "0.29.0"
   description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
 security: [{"bearer":[]}]
 paths:
+  '/v1/agent-api/skills/import':
+    $ref: './agent-api.yaml#/paths/~1skills~1import'
+  '/v1/agent-api/admin/resilience/defcon':
+    $ref: './agent-api.yaml#/paths/~1admin~1resilience~1defcon'
+  '/v1/agent-api/agents/{agent_id}/eval-suites':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-suites'
+  '/v1/agent-api/agents/{agent_id}/eval-suites/{version}':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-suites~1%7Bversion%7D'
+  '/v1/agent-api/agents/{agent_id}/eval-jobs':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-jobs'
+  '/v1/agent-api/agents/{agent_id}/eval-jobs/{job_id}':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-jobs~1%7Bjob_id%7D'
+  '/v1/agent-api/sessions/{session_id}/drill-sandbox/jobs':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1drill-sandbox~1jobs'
+  '/v1/agent-api/developer/apps':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps'
+  '/v1/agent-api/developer/apps/{app_id}/rotate':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps~1%7Bapp_id%7D~1rotate'
+  '/v1/agent-api/developer/apps/{app_id}':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps~1%7Bapp_id%7D'
+  '/v1/agent-api/auth/token':
+    $ref: './agent-api.yaml#/paths/~1auth~1token'
+  '/v1/agent-api/sessions/{session_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D'
+  '/v1/agent-api/sessions/{session_id}/runs':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1runs'
+  '/v1/agent-api/sessions/{session_id}/queue':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1queue'
+  '/v1/agent-api/sessions/{session_id}/queue/{item_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1queue~1%7Bitem_id%7D'
+  '/v1/agent-api/sessions/{session_id}/queue/{item_id}/promote-to-steer':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1queue~1%7Bitem_id%7D~1promote-to-steer'
+  '/v1/agent-api/sessions/{session_id}/artifacts':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts'
+  '/v1/agent-api/sessions/{session_id}/artifacts/{artifact_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D'
+  '/v1/agent-api/sessions/{session_id}/artifacts/{artifact_id}/access':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1access'
+  '/v1/agent-api/sessions/{session_id}/artifacts/{artifact_id}/content':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1content'
+  '/v1/agent-api/sessions/{session_id}/tool-results/{call_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1tool-results~1%7Bcall_id%7D'
+  # The legacy /v1 endpoints keep their operation IDs. Give the namespaced
+  # aliases unique IDs and reference the same request and response contracts.
+  '/v1/agent-api/agents':
+    get:
+      operationId: listAgentsViaAgentAPI
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1agents/get/responses/200'}
+        'default': {$ref: './agent-api.yaml#/paths/~1agents/get/responses/default'}
+    post:
+      operationId: createAgentViaAgentAPI
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: './agent-api.yaml#/paths/~1agents/post/requestBody'}
+      responses:
+        '201': {$ref: './agent-api.yaml#/paths/~1agents/post/responses/201'}
+        'default': {$ref: './agent-api.yaml#/paths/~1agents/post/responses/default'}
+  '/v1/agent-api/agents/{agent_id}':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    get:
+      operationId: getAgentViaAgentAPI
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: '#/paths/~1v1~1agents~1%7Bagent_id%7D/get/parameters/0'}]
+      responses:
+        '200': {$ref: '#/paths/~1v1~1agents~1%7Bagent_id%7D/get/responses/200'}
+        'default': {$ref: '#/paths/~1v1~1agents~1%7Bagent_id%7D/get/responses/default'}
+  '/v1/agent-api/agents/{agent_id}/versions':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: publishAgentViaAgentAPI
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1versions/post/parameters/0'}]
+      requestBody: {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1versions/post/requestBody'}
+      responses:
+        '201': {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1versions/post/responses/201'}
+        '412': {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1versions/post/responses/412'}
+        'default': {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1versions/post/responses/default'}
+  '/v1/agent-api/agents/{agent_id}/sessions':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: openAgentSessionViaAgentAPI
+      security: [{bearer: []}]
+      requestBody: {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1sessions/post/requestBody'}
+      responses:
+        '201': {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1sessions/post/responses/201'}
+        'default': {$ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1sessions/post/responses/default'}
+  '/v1/agent-api/me/agents':
+    get:
+      operationId: listAgentBindingsViaAgentAPI
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200': {$ref: '#/paths/~1v1~1me~1agents/get/responses/200'}
+        'default': {$ref: '#/paths/~1v1~1me~1agents/get/responses/default'}
+  '/v1/agent-api/me/agents/{agent_id}/install':
+    parameters: [{$ref: '#/components/parameters/AgentID'}]
+    post:
+      operationId: installAgentViaAgentAPI
+      security: [{bearer: []}, {appKey: [], appOwner: []}]
+      requestBody: {$ref: './agent-api.yaml#/paths/~1me~1agents~1%7Bagent_id%7D~1install/post/requestBody'}
+      responses:
+        '200': {$ref: './agent-api.yaml#/paths/~1me~1agents~1%7Bagent_id%7D~1install/post/responses/200'}
+        'default': {$ref: './agent-api.yaml#/paths/~1me~1agents~1%7Bagent_id%7D~1install/post/responses/default'}
+  '/v1/agent-api/sessions/{session_id}/events':
+    parameters: [{$ref: '#/components/parameters/WorkbenchSessionID'}]
+    get:
+      operationId: getWorkbenchHistoryViaAgentAPI
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters: [{$ref: '#/components/parameters/WorkbenchAfterSeq'}, {$ref: '#/components/parameters/WorkbenchLimit'}]
+      responses:
+        '200': {$ref: '#/paths/~1v1~1sessions~1%7Bsession_id%7D~1events/get/responses/200'}
+        'default': {$ref: '#/paths/~1v1~1sessions~1%7Bsession_id%7D~1events/get/responses/default'}
+  '/v1/agent-api/memory/items':
+    $ref: './agent-api.yaml#/paths/~1memory~1items'
+  '/v1/agent-api/triggers':
+    $ref: './agent-api.yaml#/paths/~1triggers'
+  '/v1/agent-api/triggers/{trigger_id}':
+    $ref: './agent-api.yaml#/paths/~1triggers~1%7Btrigger_id%7D'
+  '/v1/agent-api/triggers/{trigger_id}/events':
+    $ref: './agent-api.yaml#/paths/~1triggers~1%7Btrigger_id%7D~1events'
+  '/v1/agent-api/triggers/{trigger_id}/event-status':
+    $ref: './agent-api.yaml#/paths/~1triggers~1%7Btrigger_id%7D~1event-status'
   '/v1/agent-api/specialists':
     $ref: './agent-api.yaml#/paths/~1specialists'
   '/v1/agent-api/users/{user_id}/erase':
@@ -235,12 +357,32 @@ paths:
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1approve'
   '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/reject':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1reject'
+  '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/start-trial':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1start-trial'
   '/v1/agent-api/agents/{agent_id}/evolution/{campaign_id}/rollback':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1rollback'
+  '/v1/agent-api/agents/{agent_id}/messages':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1messages'
+  '/v1/agent-api/sessions/{session_id}/messages':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1messages'
+  '/v1/agent-api/sessions/{session_id}/stream':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1stream'
+  '/v1/agent-api/sessions/{session_id}/steer':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1steer'
+  '/v1/agent-api/runs/{run_id}':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D'
+  '/v1/agent-api/runs/{run_id}/cancel':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1cancel'
+  '/v1/agent-api/runs/{run_id}/hitl':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1hitl'
+  '/v1/agent-api/runs/{run_id}/respond':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1respond'
   '/v1/agent-api/runs/{run_id}/trace-tree':
     $ref: './agent-api.yaml#/paths/~1runs~1{run_id}~1trace-tree'
   '/v1/agent-api/runs/{run_id}/feedback':
     $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1feedback'
+  '/v1/agent-api/runs/{run_id}/briefing-review':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1briefing-review'
   '/v1/agent-api/canvases/{canvas_id}':
     $ref: './agent-api.yaml#/paths/~1canvases~1%7Bcanvas_id%7D'
   '/v1/agent-api/canvases/{canvas_id}/revisions':
@@ -439,7 +581,7 @@ paths:
   "/v1/system/Capabilities":
     get:
       operationId: "systemCapabilities"
-      description: "Gateway implementation status"
+      description: "Deployment capabilities for client feature discovery. A listed capability does not grant the caller access or establish current service health."
       x-implementation: "phase-1"
       responses:
         "200":
@@ -954,7 +1096,10 @@ paths:
           description: Short-lived transport credentials. Treat tokens as secrets.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/CallAccess'}
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/CallAccess'}
+                  - {required: [transport, sync_call_context]}
         default: {$ref: '#/components/responses/RequestError'}
   /v1/realtime/calls/{call_id}/ws:
     parameters: [{in: path, name: call_id, required: true, schema: {type: string, format: uuid}}]
@@ -1199,9 +1344,39 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [connections]
+                required: [connections, providers, configured_providers]
                 properties:
                   connections: {type: array, items: {$ref: '#/components/schemas/PersonalConnector'}}
+                  providers: {type: array, items: {type: string}, description: Supported personal connector providers.}
+                  configured_providers: {type: array, items: {type: string}, description: Providers enabled for authorization on this deployment.}
+        default: {$ref: '#/components/responses/RequestError'}
+  '/v1/connectors/github/webhooks/{hook_id}':
+    post:
+      operationId: receiveGitHubIssue
+      summary: Accept a signed GitHub issue delivery for an operator-bound personal trigger
+      description: >
+        Enabled only for configured repositories. The signature covers the original
+        bytes. Opened, reopened and closed issues are projected into signed Pulse
+        events. The full body and delivery header are never forwarded.
+      security: []
+      parameters:
+        - {name: hook_id, in: path, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}}
+        - {name: X-GitHub-Event, in: header, required: true, schema: {type: string, enum: [ping, issues]}}
+        - {name: X-Hub-Signature-256, in: header, required: true, schema: {type: string, pattern: '^sha256=[0-9a-fA-F]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [repository], description: Raw GitHub payload up to 1 MiB.}
+      responses:
+        '202':
+          description: Event accepted or deduplicated.
+          content: {application/json: {schema: {type: object, required: [external_event_id, duplicate], properties: {external_event_id: {type: string}, duplicate: {type: boolean}}}}}
+        '204': {description: Verified ping or unsupported issue action.}
+        '401': {description: Invalid webhook signature.}
+        '403': {description: Repository or trigger does not match the configured binding.}
+        '412': {description: The trigger was edited. Review its revision and update the binding.}
+        '429': {description: Event buffer or tenant admission limit reached.}
         default: {$ref: '#/components/responses/RequestError'}
   '/v1/connectors/{provider}/authorize':
     parameters:
@@ -1209,15 +1384,21 @@ paths:
     post:
       operationId: beginPersonalConnectorAuthorization
       summary: Begin authorizing a personal connector with PKCE S256
+      description: For a deployment-approved mcp.* provider use the default account and the full approved scopes from the MCP catalog.
       requestBody:
         content:
           application/json:
             schema:
               type: object
               properties:
-                account_label: {type: string}
+                account_label: {type: string, maxLength: 160, description: "Exact label within this provider. Omit for the default account."}
+                replace_connection_id:
+                  type: string
+                  format: uuid
+                  description: "Required when reconnecting an active label. Must match that label's current ID through callback. A new authorization receives a fresh ID."
                 scopes: {type: array, items: {type: string}}
       responses:
+        '409': {$ref: '#/components/responses/RequestError'}
         '200':
           description: Authorization URL for the configured provider.
           content:
@@ -1233,11 +1414,13 @@ paths:
       - {$ref: '#/components/parameters/ConnectorProvider'}
       - {$ref: '#/components/parameters/OAuthCode'}
       - {$ref: '#/components/parameters/OAuthState'}
+      - {name: iss, in: query, description: Required when advertised by the MCP authorization server., schema: {type: string, format: uri}}
     get:
       operationId: completePersonalConnectorAuthorization
       summary: Store a personal connection under the owner bound to the authorization request
       security: []
       responses:
+        '409': {$ref: '#/components/responses/RequestError'}
         '200':
           description: Personal connection metadata.
           content:
@@ -1758,7 +1941,7 @@ components:
     OIDCProvider: {name: provider, in: path, required: true, schema: {type: string}}
     OAuthCode: {name: code, in: query, required: true, schema: {type: string}}
     OAuthState: {name: state, in: query, required: true, schema: {type: string}}
-    ConnectorProvider: {name: provider, in: path, required: true, schema: {type: string, enum: [github, google, notion, slack, linear]}}
+    ConnectorProvider: {name: provider, in: path, required: true, schema: {type: string, pattern: '^(github|google|notion|slack|linear|mcp[.][a-z][a-z0-9-]{0,19})$'}}
     OrganizationID: {name: org_id, in: path, required: true, schema: {type: string}}
     ChannelID: {name: channel_id, in: path, required: true, schema: {type: string}}
     InteropTrace: {name: traceparent, in: header, description: Optional W3C Trace Context parent., schema: {type: string}}
@@ -1812,6 +1995,8 @@ components:
         application/json:
           schema: {"$ref":"#/components/schemas/Error"}
   securitySchemes:
+    drillGrant: {$ref: './agent-api.yaml#/components/securitySchemes/drillGrant'}
+    artifactTicket: {$ref: './agent-api.yaml#/components/securitySchemes/artifactTicket'}
     appServiceBearer: {$ref: './agent-api.yaml#/components/securitySchemes/appServiceBearer'}
     appKey: {$ref: './agent-api.yaml#/components/securitySchemes/appKey'}
     appOwner: {$ref: './agent-api.yaml#/components/securitySchemes/appOwner'}
@@ -1857,7 +2042,7 @@ components:
       required: [id, provider, account_label, scopes, status]
       properties:
         id: {type: string, format: uuid}
-        provider: {type: string, enum: [github, google, notion, slack, linear]}
+        provider: {type: string, pattern: '^(github|google|notion|slack|linear|mcp[.][a-z][a-z0-9-]{0,19})$'}
         account_label: {type: string}
         scopes: {type: array, items: {type: string}}
         expires_at: {type: string, format: date-time}
@@ -2710,6 +2895,7 @@ components:
       type: object
       required: [user, dot, primary_session]
       properties:
+        loopback_chat: {type: boolean, description: Combined server with deterministic loopback chat routes. Does not grant any capability.}
         user: {type: object, required: [id, tenant_id], properties: {id: {type: string}, tenant_id: {type: string}}}
         dot: {type: object, required: [id, user_id], properties: {id: {type: string, format: uuid}, user_id: {type: string}}}
         primary_session: {$ref: '#/components/schemas/Session'}
@@ -3011,12 +3197,20 @@ components:
             enum: ["gateway","harness","realtime"]
         phase:
           type: "integer"
-          enum: [3, 4, 5, 17, 19]
+          enum: [3, 4, 5, 17, 19, 20, 23, 28]
         sync_call_context:
           type: "boolean"
         available:
           type: "array"
-          description: "Enabled routes depend on role and configuration. A configured evolution control backend enables evolution_lab. Configured Hands enables personal_computer and desktop_proxy. Configured object storage enables image_presign."
+          description: >-
+            Enabled routes depend on role and configuration. A configured evolution control backend
+            enables evolution_lab. Configured Hands enables personal_computer and desktop_proxy.
+            Configured object storage enables image_presign. pulse_triggers indicates durable
+            scheduling. pulse_config_only is mutually exclusive and allows temporary configuration
+            only, without timer execution or event ingestion. If both are absent, clients should
+            not promise scheduling. pulse_personal_snapshots additionally indicates support for
+            at least one read-only Google snapshot. Each use still requires an eligible connection,
+            an authorized personal session and the current Agent grant.
           items:
             type: "string"
             minLength: 1
@@ -3149,6 +3343,9 @@ components:
         bot_hop_count: {type: integer, minimum: 0, maximum: 65535}
         cached_prompt_tokens: {type: integer, minimum: 0, description: Included in input_tokens.}
         subtype: {enum: [STEER]}
+        proactive: {type: boolean, description: "True on a committed proactive briefing, including business and personal automations. Suppressed runs have no briefing event."}
+        personal_pulse: {type: boolean, description: "True only for personal automation results. Render text only."}
+        run_id: {type: string, format: uuid, description: "Producing run for a direct personal answer eligible for feedback. Absent for inherited, automated and older answers. Business clients retain their authenticated submission receipts."}
         id:
           type: "string"
         session_id:

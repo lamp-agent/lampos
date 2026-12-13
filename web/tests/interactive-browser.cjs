@@ -97,7 +97,12 @@ async function installFixture(page) {
     if (p === "/me/agents" || p === "/subsessions") return json([]);
     if (p === "/agents/dot-default") return json({ definition: def, version: { agent_id: def.agent_id, version: 1, sandbox_policy: "CLIENT_EDGE", tool_policy: { allowed_tools: ["edge_write_file", "edge_read_file"] } } });
     const after = Number(url.searchParams.get("after_seq"));
-    if (p === path + "/events") return json(history.slice(after));
+    if (p === path + "/im") {
+      const messages = history.slice(after).map((e, i) => ({
+        ...e, im_seq: after + i + 1, message_id: "lm_" + e.id, display: e.personal_pulse ? "pulse" : "text",
+      }));
+      return json({ session_id: sid, lineage_revision: 0, cursor: history.length, more: false, messages });
+    }
     if (p === path + "/runs") return json(!url.searchParams.get("status") || url.searchParams.get("status") === run.status ? [run] : []);
     if (p === path + "/snapshot") {
       const raw = journal.slice(after, after + 8);
@@ -195,6 +200,12 @@ async function main() {
     await wordmark.waitFor();
     assert.equal(await wordmark.innerText(), "LampOS");
     assert.equal(await page.title(), "LampOS — Personal Agent OS");
+    await page.locator(".lumi-field:not([data-motion=loading])").waitFor();
+    if (await button("Pause Lumi animation").count()) {
+      await button("Pause Lumi animation").click();
+      await page.locator(".lumi-field[data-motion=paused]").waitFor();
+      await button("Play Lumi animation").click();
+    }
     await page.getByLabel("Workspace handle").fill("reader"); await button("Enter workspace").click();
     await button("Queue next").waitFor();
     await button("Local devices").click();
@@ -384,6 +395,28 @@ async function main() {
     await page.reload({ waitUntil: "domcontentloaded" });
     await text("Steering instruction expired").first().waitFor();
     assert(ui.streams.some(seq => seq > 0), "reconnect resumes at a business cursor");
+    await button("Collapse sidebar").click();
+    await button("Expand sidebar").waitFor();
+    await button("Expand sidebar").click();
+    const plain = "Review latest issue <order id='q'/> ![remote](https://example.invalid/thumbnail)";
+    ui.history.push({ session_id: sid, seq_no: ui.history.length + 1, id: "update", role: "assistant", modality: "TEXT", personal_pulse: true, text: plain });
+    ui.emit("run.completed", { event_id: "update", personal_pulse: true }, "pulse-run");
+    await page.locator(".history").getByText(plain, { exact: true }).waitFor();
+    await button("Pulse inbox").click();
+    const inbox = page.getByRole("dialog", { name: "Pulse inbox" });
+    await inbox.getByText(plain, { exact: true }).waitFor();
+    assert.equal(await inbox.locator("a,img,order").count(), 0);
+    await inbox.getByLabel("Search updates").fill("unrelated");
+    await text("No matching updates").waitFor();
+    await inbox.getByLabel("Search updates").fill("issue");
+    await button("Show in conversation").click();
+    await page.locator(".turn-block.located").waitFor();
+    await page.setViewportSize({ width: 375, height: 740 });
+    await button("Open sessions").click();
+    await button("Close sessions").waitFor();
+    await page.keyboard.press("Escape");
+    await button("Open sessions").waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(direct, []); assert.deepEqual(errors, []); assert.deepEqual(ui.errors, []);
     console.log("Interactive workbench browser checks passed");
   } catch (err) {

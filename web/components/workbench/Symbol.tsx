@@ -117,25 +117,13 @@ export function Brand() {
   return (
     <div className="brand">
       <span className="brand-symbol" aria-hidden="true">
-        <svg viewBox="0 0 28 28" width="18" height="18" fill="none">
-          <ellipse cx="14" cy="14" rx="11" ry="5" stroke="currentColor" strokeWidth="1.8" transform="rotate(-30 14 14)" opacity="0.92" />
-          <ellipse cx="14" cy="14" rx="11" ry="5" stroke="currentColor" strokeWidth="1.8" transform="rotate(30 14 14)" opacity="0.72" />
-          <circle cx="14" cy="14" r="3.6" fill="currentColor" />
+        <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="2.3">
+          {[0, 60, 120].map((angle) => (
+            <ellipse key={angle} cx="16" cy="16" rx="14" ry="7.6" transform={`rotate(${angle} 16 16)`} />
+          ))}
         </svg>
       </span>
       <strong>LampOS</strong>
-    </div>
-  );
-}
-
-export function Orb({ small = false }: { small?: boolean }) {
-  return (
-    <div aria-hidden="true" className={"orb" + (small ? " small" : "")}>
-      <span className="orb-aura" />
-      <i />
-      <i />
-      <i />
-      <b />
     </div>
   );
 }

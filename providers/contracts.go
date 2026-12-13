@@ -18,6 +18,15 @@ type ChatRequest = model.ChatRequest
 type ChatResult = model.ChatResult
 type ToolDelta = model.ToolDelta
 type ChatDelta = model.ChatDelta
+type Continuation = model.Continuation
+
+const MaxContinuationBytes = model.MaxContinuationBytes
+
+// ParseContinuation restores a private tool-turn receipt after the caller has
+// authenticated and decrypted it within the original run.
+func ParseContinuation(data []byte) (*Continuation, error) {
+	return model.ParseContinuation(data)
+}
 
 // CanonicalTools returns the same ordered definitions for inference and replay.
 func CanonicalTools(tools []ToolDefinition) ([]ToolDefinition, error) {

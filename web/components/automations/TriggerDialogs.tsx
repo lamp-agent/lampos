@@ -1,10 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { agentName, defaultAgent, type AgentBinding } from "../../lib/agents";
-import { api, jsonBody } from "../../lib/gateway";
+import { api, GatewayError, jsonBody } from "../../lib/gateway";
 import { Icon } from "../workbench/Symbol";
+import { SnapshotFields, useSnapshotAccounts } from "./SnapshotFields";
 import {
   ifMatch, localDateInput, pulseError, triggerChanged, triggerKinds, triggerPath,
-  type Trigger, type TriggerKind, type TriggerSpec,
+  configurationNotice, personalNotice, type PulseMode, type Trigger, type TriggerKind, type TriggerSpec,
 } from "./triggers";
 
 const cronPresets = [
@@ -46,6 +47,7 @@ export function PulseDialog({ title, busy, onClose, children }: {
 
 type Draft = Pick<TriggerSpec, "agent_id" | "session_id" | "kind" | "instruction"> & {
   cron: string;
+  snapshot?: TriggerSpec["snapshot"];
   timezone: string;
   misfire_policy: NonNullable<TriggerSpec["misfire_policy"]>;
   fire_at: string;
@@ -60,6 +62,7 @@ function initialDraft(primary: string, trigger?: Trigger): Draft {
     kind: trigger?.kind ?? "CRON",
     instruction: trigger?.instruction ?? "",
     cron: trigger?.cron ?? cronPresets[0].value,
+    snapshot: trigger?.snapshot,
     timezone: trigger?.timezone || "UTC",
     misfire_policy: trigger?.misfire_policy ?? "FIRE_ONCE_NOW",
     fire_at: trigger?.fire_at ? localDateInput(new Date(trigger.fire_at)) : "",
@@ -86,7 +89,7 @@ function buildSpec(draft: Draft, original?: Trigger): TriggerSpec {
         throw new Error("Enter a cron expression with five fields.");
       }
       return {
-        ...spec, cron, timezone: draft.timezone.trim() || "UTC",
+        ...spec, cron, timezone: draft.timezone.trim() || "UTC", snapshot: draft.snapshot,
         misfire_policy: draft.misfire_policy, max_catchup_seconds: original?.max_catchup_seconds,
       };
     }
@@ -122,9 +125,12 @@ function operationID(operation: { current: { content: string; id: string } }, co
   return operation.current.id;
 }
 
-export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onReload }: {
+export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot, bindings, onClose, onSave, onReload }: {
   trigger?: Trigger;
   primary: string;
+  personal: boolean;
+  mode: PulseMode;
+  allowSnapshot: boolean;
   bindings: AgentBinding[];
   onClose: () => void;
   onSave: (row: Trigger) => void;
@@ -134,13 +140,15 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
+  const accounts = useSnapshotAccounts(allowSnapshot && draft.kind === "CRON" ? draft.snapshot : undefined);
+  const blocked = mode === "unverified" || (!!draft.snapshot && (!allowSnapshot || !accounts.valid || draft.kind !== "CRON"));
   const operation = useRef({ content: "", id: "" });
   const installed = Array.from(new Set([defaultAgent, draft.agent_id, ...bindings.map((binding) => binding.agent_id)]));
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((old) => ({ ...old, [key]: value }));
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || conflict) return;
+    if (busy || conflict || blocked) return;
     setBusy(true);
     setError("");
     try {
@@ -154,7 +162,12 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
         : await api<Trigger>("/triggers", request);
       onSave(saved);
     } catch (cause) {
-      setError(pulseError(cause));
+      if (draft.snapshot && cause instanceof GatewayError && cause.status === 403) {
+        setError("Snapshot denied. Check the account's permissions and the target agent's tool and connector policy.");
+        accounts.refresh();
+      } else {
+        setError(pulseError(cause));
+      }
       setConflict(triggerChanged(cause));
     } finally {
       setBusy(false);
@@ -177,26 +190,34 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
   return (
     <PulseDialog title={trigger ? "Edit trigger" : "Create trigger"} busy={busy} onClose={onClose}>
       <form className="pulse-form" onSubmit={save}>
+        {mode === "configuration" && <p className="pulse-notice">{configurationNotice}</p>}
+        {mode === "scheduled" && personal && <p className="pulse-notice">{personalNotice}</p>}
         <fieldset className="pulse-form-grid" disabled={busy}>
           <label className="studio-field">
             <span>Target agent</span>
             <select value={draft.agent_id} disabled={!!trigger} onChange={(event) => {
               const id = event.target.value;
               const session = id === defaultAgent ? primary : bindings.find((binding) => binding.agent_id === id)?.primary_session_id;
-              setDraft((old) => ({ ...old, agent_id: id, session_id: session ?? "" }));
+              setDraft((old) => ({ ...old, agent_id: id, session_id: session ?? "", snapshot: undefined }));
             }}>
               {installed.map((id) => <option key={id} value={id}>{agentName(id)}</option>)}
             </select>
           </label>
           <label className="studio-field">
             <span>Trigger type</span>
-            <select value={draft.kind} disabled={!!trigger} onChange={(event) => set("kind", event.target.value as TriggerKind)}>
+            <select value={draft.kind} disabled={!!trigger} onChange={(event) => {
+              const kind = event.target.value as TriggerKind;
+              setDraft(old => ({ ...old, kind, snapshot: undefined }));
+            }}>
               {Object.entries(triggerKinds).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select>
           </label>
           <label className="studio-field pulse-form-wide">
             <span>Session ID</span>
-            <input className="pulse-mono" value={draft.session_id} onChange={(event) => set("session_id", event.target.value)} readOnly={!!trigger} required />
+            <input className="pulse-mono" value={draft.session_id} onChange={(event) => {
+              const session_id = event.target.value;
+              setDraft(old => ({ ...old, session_id, snapshot: undefined }));
+            }} readOnly={!!trigger} required />
           </label>
           {draft.kind === "CRON" && (
             <>
@@ -222,6 +243,18 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
                   <option value="SKIP_MISSED">Skip missed runs</option>
                 </select>
               </label>
+              {allowSnapshot && (
+                <SnapshotFields selected={draft.snapshot} state={accounts} onChange={snapshot => {
+                  set("snapshot", snapshot);
+                  setError("");
+                }} />
+              )}
+              {!allowSnapshot && draft.snapshot && (
+                <div className="pulse-form-wide pulse-snapshot">
+                  <p role="alert">This workspace cannot verify the saved read-only snapshot.</p>
+                  <button type="button" className="studio-button" onClick={() => set("snapshot", undefined)}>Remove snapshot</button>
+                </div>
+              )}
             </>
           )}
           {draft.kind === "ONE_SHOT_TIMER" && (
@@ -244,7 +277,8 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
           )}
           <label className="studio-field pulse-form-wide">
             <span>Instruction</span>
-            <textarea value={draft.instruction} onChange={(event) => set("instruction", event.target.value)} maxLength={8192} placeholder="Tell the agent what to do when this trigger runs." rows={4} required />
+            <textarea value={draft.instruction} onChange={(event) => set("instruction", event.target.value)} maxLength={8192}
+              placeholder={personal ? "What should your briefing cover?" : "Tell the agent what to do when this trigger runs."} rows={3} required />
           </label>
         </fieldset>
         {error && <p className="pulse-error" role="alert">{error}</p>}
@@ -252,7 +286,9 @@ export function TriggerEditor({ trigger, primary, bindings, onClose, onSave, onR
           <button type="button" className="studio-button" onClick={onClose} disabled={busy}>Cancel</button>
           {conflict
             ? <button type="button" className="studio-button" data-variant="primary" onClick={() => void loadLatest()} disabled={busy}>Load latest trigger</button>
-            : <button type="submit" className="studio-button" data-variant="primary" disabled={busy}>{busy ? "Saving…" : trigger ? "Save changes" : "Create trigger"}</button>}
+            : <button type="submit" className="studio-button" data-variant="primary" disabled={busy || blocked}>
+                {busy ? "Saving…" : mode === "configuration" ? "Save configuration" : trigger ? "Save changes" : "Create trigger"}
+              </button>}
         </div>
       </form>
     </PulseDialog>
@@ -280,7 +316,7 @@ export function TestEventDialog({ trigger, onClose, onSend }: {
       let data: unknown;
       try { data = JSON.parse(payload); }
       catch { throw new Error("Enter a valid JSON payload."); }
-      const request = jsonBody({ external_event_id: operationID(operation, JSON.stringify(data)), payload: data });
+      const request = jsonBody({ external_event_id: operationID(operation, JSON.stringify(data)), trigger_revision: trigger.revision, payload: data });
       const body = new TextEncoder().encode(String(request.body));
       if (body.byteLength > 65536) throw new Error("The test event must fit within 64 KiB.");
       const headers = new Headers(request.headers);

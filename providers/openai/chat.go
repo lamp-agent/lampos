@@ -178,6 +178,9 @@ func (p *Client) chatBody(req model.ChatRequest, stream bool) (map[string]any, e
 		modelID = p.endpoint.Model
 	}
 	body := map[string]any{"model": modelID, "messages": ms, "stream": stream}
+	if effort := p.endpoint.ReasoningEffort; effort != "" {
+		body["reasoning_effort"] = effort
+	}
 	if req.MaxCompletionTokens < 0 {
 		return nil, errors.New("negative completion token limit")
 	}

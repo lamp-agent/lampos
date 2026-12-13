@@ -34,7 +34,7 @@ go run ./cmd/lamp-eval specialists --agent sys.deep-researcher --agent-version 1
 
 ## 2. Systems Engineering & `Chaos-AgentBench` Scorecard
 
-Every systems claim below was verified against live local infrastructure (PostgreSQL 17.12 + pgvector 0.8.7, Valkey 8, Firecracker 1.18.0 + Jailer/KVM, gVisor `runsc`, and LiveKit 1.13.11 SFU) under Go's `-race` detector:
+These systems checks use local infrastructure (PostgreSQL 17.12 + pgvector 0.8.7, Valkey 8, Firecracker 1.18.0 + Jailer/KVM, gVisor `runsc`, and LiveKit 1.13.11 SFU). The LiveKit browser check runs in Windows Chromium against a cross-compiled Go test binary. Queue, identity, playback and codec tests run separately under Go's `-race` detector in Linux.
 
 | Dimension | Benchmark / Test | Verified Result | Verification Command / Harness |
 |---|---|---:|---|
@@ -45,7 +45,7 @@ Every systems claim below was verified against live local infrastructure (Postgr
 | **pgvector HNSW ANN Memory Search** | PG 17.12 + pgvector 0.8.7 `halfvec(1536)` on 6,000 vectors | **`1.917 ms`** (`Index Scan using memories_embedding_hnsw_idx`) | Migration `0025` + `EXPLAIN ANALYZE` |
 | **Firecracker MicroVM Filtered Egress** | Real KVM + Firecracker 1.18.0 + Jailer + `vsock` proxy (`SO_PEERCRED`) | **PASS** (`6.99 s` cold boot + allowlisted egress + blocked egress) | `computer/drivers/firecracker` Linux KVM test |
 | **gVisor Filtered Egress** | Standalone `runsc` (`release-20261130.0`) + Docker `runc` | **PASS** (allowlist pass, non-allowlist blocked) | `computer/drivers/docker` gVisor egress test |
-| **Full-Duplex WebRTC Audio/Video Bridge** | LiveKit 1.13.11 SFU + Chrome (Opus + VP8 → JPEG + DataChannel) | **PASS** (barge-in, semantic EOU, soft quota) | `realtime/livekit_bridge_test.go` + `web/tests/call-browser.cjs` |
+| **Full-Duplex WebRTC Audio/Video Bridge** | LiveKit 1.13.11 SFU + Chromium, synthetic media, scripted provider | **2 / 2 PASS** (signal reconnect, Opus input and playout, VP8 camera, JPEG screen fallback with simulated H.264-only sender capabilities) | [Run TestLiveKitBrowserSFU](adr/0005-unified-realtime-voice-video-and-barge-in.md#verify-the-browser-and-sfu) |
 | **Architecture & Package Fitness** | Layering, import cycles, migration order, cross-platform builds (5 OS/arch targets) | **100% PASS** (`0` violations) | `make lint && make cross-build` |
 
 ---

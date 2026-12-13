@@ -27,6 +27,8 @@ realtime_soft_quota: false
 session_cache_ttl: 24h
 runtime_url: "http://lamp-runtime:8081"
 scheduler_url: "http://lamp-scheduler:8093"
+# Match lamp.scheduler.yaml during rollout. See docs/DISPATCH.md.
+scheduler: {ready_transport: dual, ready_shards: 1}
 # Set LAMP_EVOLUTION_LISTEN=0.0.0.0:8095 on the private lamp-evolved service.
 # Use the same PostgreSQL primary and skill object storage as runtime.
 evolution_url: "http://lamp-evolved:8095"
@@ -75,7 +77,9 @@ web_tools:
 #   app_daily_media_units: 10000
 #   user_daily_media_units: 100
 #   max_run_media_units: 30
-dispatch: {max_workers: 16, queue_capacity: 128}
+# max_workers is local. Child reservations and queues are shared per tenant.
+# Set cluster_max_workers on every Runtime to enforce an extra fleet ceiling.
+dispatch: {max_workers: 16, tenant_max_workers: 64, cluster_max_workers: 0, queue_capacity: 128}
 durable:
   max_crash_takeovers: 3
   lease_ttl: 15s
@@ -130,13 +134,13 @@ passwordless_bootstrap:
 #       issuer: https://sso.example.com/realms/employees
 #       client_id: lamp-gateway
 #       client_secret_env: LAMP_WORKFORCE_OIDC_SECRET
-#       redirect_url: https://agents.example.com/v1/auth/oidc/workforce/callback
+#       redirect_url: https://agents.example.com/sso/v1/auth/oidc/workforce/callback
 #       scopes: [openid, email]
 #       default_org_id: example
 #       default_role: member
 # Configure connector metadata on Gateway and Runtime. Only Runtime needs the
-# connector client secret and LAMP_ENVELOPE_KEYS. Use the same HTTPS Gateway
-# origin for authorization starts and callbacks. Slack requires PKCE to
+# connector client secret and LAMP_ENVELOPE_KEYS. Register the HTTPS workbench
+# origin for web sign-in and connector callbacks. Slack requires PKCE to
 # be enabled on the app. Notion requires explicitly configured PKCE relay URLs.
 # connectors:
 #   - provider: github

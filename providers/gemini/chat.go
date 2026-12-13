@@ -21,6 +21,7 @@ import (
 type outputPart struct {
 	Text         string        `json:"text"`
 	Thought      bool          `json:"thought"`
+	Signature    string        `json:"thoughtSignature"`
 	FunctionCall *functionCall `json:"functionCall"`
 }
 
@@ -88,6 +89,7 @@ type generation struct {
 	finish       string
 	wireUsage    wireUsage
 	usage        model.Usage
+	receipt      partRecorder
 }
 
 func (g *generation) consume(r generateReply, pricing *model.TokenPricing) (model.ChatDelta, error) {
@@ -119,6 +121,7 @@ func (g *generation) consume(r generateReply, pricing *model.TokenPricing) (mode
 	}
 	var visible, summary strings.Builder
 	for _, p := range c.Content.Parts {
+		g.receipt.record(p)
 		switch {
 		case p.Thought:
 			const maxSummaryBytes = 4 << 10
@@ -189,9 +192,13 @@ func (g *generation) addCall(input functionCall) (model.ToolCall, error) {
 	return call, nil
 }
 
-func (p *Client) Complete(ctx context.Context, req model.ChatRequest) (out model.ChatResult, err error) {
+func (p Client) Complete(ctx context.Context, req model.ChatRequest) (out model.ChatResult, err error) {
 	ctx, observation := model.ObserveChat(ctx, req, "gemini", p.endpoint.Model)
 	defer func() { observation.End(err) }()
+	p.key, err = p.endpoint.BindTurn(ctx, &req, p.key)
+	if err != nil {
+		return out, err
+	}
 	id, data, err := p.chatRequest(req)
 	if err != nil {
 		return out, err
@@ -201,7 +208,7 @@ func (p *Client) Complete(ctx context.Context, req model.ChatRequest) (out model
 	if err != nil {
 		return out, err
 	}
-	g := generation{seed: sha256.Sum256(data)}
+	g := generation{seed: sha256.Sum256(data), receipt: partRecorder{summaries: p.endpoint.ExposeReasoningSummary}}
 	d, err := g.consume(r, p.endpoint.Pricing)
 	out.Usage = g.usage
 	if err != nil {
@@ -217,6 +224,7 @@ func (p *Client) Complete(ctx context.Context, req model.ChatRequest) (out model
 	}
 	if g.finish == "tool_calls" {
 		out.Message.ToolCalls = g.calls
+		out.Message.Continuation = g.receipt.capture(req, g.calls)
 	}
 	out.FinishReason = g.finish
 	d.FinishReason = g.finish
@@ -235,13 +243,18 @@ func (p *Client) Stream(ctx context.Context, req model.ChatRequest, emit func(mo
 	})
 }
 
-func (p *Client) stream(ctx context.Context, req model.ChatRequest, emit func(model.ChatDelta) error, observation *model.ChatObservation) error {
+func (p Client) stream(ctx context.Context, req model.ChatRequest, emit func(model.ChatDelta) error, observation *model.ChatObservation) error {
+	var err error
+	p.key, err = p.endpoint.BindTurn(ctx, &req, p.key)
+	if err != nil {
+		return err
+	}
 	id, data, err := p.chatRequest(req)
 	if err != nil {
 		return err
 	}
 	return p.request(ctx, id, "streamGenerateContent", true, data, func(ctx context.Context, b io.Reader) error {
-		g := generation{seed: sha256.Sum256(data)}
+		g := generation{seed: sha256.Sum256(data), receipt: partRecorder{summaries: p.endpoint.ExposeReasoningSummary}}
 		err := readSSE(b, func(data []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -261,6 +274,9 @@ func (p *Client) stream(ctx context.Context, req model.ChatRequest, emit func(mo
 				}
 				return err
 			}
+			if !p.endpoint.ExposeReasoningSummary {
+				d.PublicSummary = ""
+			}
 			observation.Delta(r.ModelVersion, d)
 			if d.Text != "" || d.PublicSummary != "" || len(d.Tools) != 0 || d.Usage != nil {
 				return emit(d)
@@ -276,6 +292,7 @@ func (p *Client) stream(ctx context.Context, req model.ChatRequest, emit func(mo
 		d := model.ChatDelta{FinishReason: g.finish}
 		if g.finish == "tool_calls" {
 			d.ToolCalls = g.calls
+			d.Continuation = g.receipt.capture(req, g.calls)
 		}
 		observation.Delta("", d)
 		return emit(d)

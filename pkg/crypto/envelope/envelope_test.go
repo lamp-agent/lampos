@@ -85,3 +85,35 @@ func TestNoDefaultKEKAndCanceledOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPayloadCipherIsBoundedAndSeparatedFromCredentials(t *testing.T) {
+	ring, err := NewLocal("test", map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := PayloadCipher{Keys: ring}
+	ctx, aad := t.Context(), Context("run", "step")
+	for _, size := range []int{64, maxPayload} {
+		data := bytes.Repeat([]byte{42}, size)
+		encoded, err := c.Seal(ctx, aad, data)
+		if err != nil || bytes.Contains(encoded, data) {
+			t.Fatal("payload sealing failed", err)
+		}
+		got, err := c.Open(ctx, aad, encoded)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatal("payload could not be restored", err)
+		}
+		if plain, err := Open(ctx, ring, aad, encoded); err == nil || len(plain) != 0 {
+			t.Fatal("credential reader accepted a payload")
+		}
+		if _, err := c.Open(ctx, Context("other", "step"), encoded); err == nil {
+			t.Fatal("payload crossed a scope")
+		}
+	}
+	if _, err := c.Seal(ctx, aad, make([]byte, maxPayload+1)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("oversized state accepted", err)
+	}
+	if _, err := Seal(ctx, ring, aad, make([]byte, maxSecret+1)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("credential limit changed", err)
+	}
+}

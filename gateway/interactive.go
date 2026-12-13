@@ -50,6 +50,7 @@ func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 		"GET /runs/{run_id}":                                           "run",
 		"POST /runs/{run_id}/cancel":                                   "cancel",
 		"POST /runs/{run_id}/feedback":                                 "feedback",
+		"POST /runs/{run_id}/briefing-review":                          "briefing-review",
 		"POST /runs/{run_id}/respond":                                  "respond",
 		"POST /runs/{run_id}/hitl":                                     "hitl",
 	} {
@@ -101,11 +102,15 @@ func (s *service) interactiveHTTP(w http.ResponseWriter, r *http.Request, o api.
 			err = api.ErrInvalid
 		}
 	case "feedback":
-		var b struct {
-			Rating string `json:"rating"`
-		}
-		if err = decode(&b); err == nil && b.Rating != "negative" {
-			err = api.ErrInvalid
+		var b api.NegativeFeedback
+		err = decode(&b)
+		q.FeedbackReason = b.Reason
+	case "briefing-review":
+		p, ok := appCaller(r.Context())
+		if !ok || !p.Policy.Managed || p.ActorType != "" && p.ActorType != "HUMAN" {
+			err = api.ErrForbidden
+		} else {
+			err = decode(&q.BriefingReview)
 		}
 	case "respond", "hitl":
 		err = decode(&q.Decision)
@@ -204,7 +209,7 @@ func (s *service) interactiveHTTP(w http.ResponseWriter, r *http.Request, o api.
 		writeWorkbenchList(w, result.Queue)
 	case "edit":
 		writeJSON(w, http.StatusOK, result.Item)
-	case "delete", "feedback":
+	case "delete", "feedback", "briefing-review":
 		w.WriteHeader(http.StatusNoContent)
 	case "steer", "promote":
 		writeJSON(w, http.StatusAccepted, result.Steer)
@@ -310,11 +315,16 @@ func (s *service) localInteractive(ctx context.Context, q workbenchRequest) (out
 		}
 		out.Steer = &item
 	case "interactive.feedback":
-		feedback, ok := s.runs.(store.NegativeFeedbackStore)
-		if !ok {
+		if q.FeedbackReason != "" && !q.FeedbackReason.Valid() {
+			return out, api.ErrInvalid
+		}
+		if feedback, ok := s.runs.(store.ReasonedNegativeFeedbackStore); ok {
+			err = feedback.RecordNegativeFeedbackWithReason(ctx, q.Owner, q.ID, q.FeedbackReason)
+		} else if feedback, ok := s.runs.(store.NegativeFeedbackStore); ok && q.FeedbackReason == "" {
+			err = feedback.RecordNegativeFeedback(ctx, q.Owner, q.ID)
+		} else {
 			return out, errWorkbenchUnavailable
 		}
-		err = feedback.RecordNegativeFeedback(ctx, q.Owner, q.ID)
 	case "interactive.respond", "interactive.hitl":
 		decisions, ok := s.runs.(store.InteractionStore)
 		if !ok {
@@ -323,8 +333,8 @@ func (s *service) localInteractive(ctx context.Context, q workbenchRequest) (out
 		var run store.Run
 		run, err = decisions.DecideInteraction(ctx, q.Owner, q.ID, q.Decision)
 		out.Run = &run
-		if err == nil && s.kernel != nil && s.kernel.Scheduler() != nil {
-			s.kernel.Scheduler().Wake()
+		if err == nil && s.kernel != nil {
+			s.kernel.NotifyRunReady(ctx, q.Owner)
 		}
 	default:
 		return out, api.ErrInvalid

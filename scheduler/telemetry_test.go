@@ -19,11 +19,13 @@ func TestSchedulerScrapeAndPulseStatistics(t *testing.T) {
 	defer stop()
 	h := &Host{}
 	h.ticks.Store(12)
+	h.managedStreamsRetired.Store(2)
 	handler := h.Handler(http.NotFoundHandler())
 	telemetry.RecordOutbox(t.Context(), "DELIVERED")
 	for _, tc := range []struct{ accept, want string }{
 		{"text/plain", `lamp_outbox_deliveries_total{status="DELIVERED"} 1`},
 		{"application/json", `"ticks":12`},
+		{"application/json", `"managed_streams_retired":2`},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "http://localhost/metrics", nil)
 		req.RemoteAddr = "127.0.0.1:12345"

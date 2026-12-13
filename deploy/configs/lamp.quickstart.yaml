@@ -1,11 +1,10 @@
-# 60-second Docker Compose Quickstart profile (OpenAI-compatible cloud default).
+# Persistent Docker Compose profile (OpenAI).
 # Supply OPENAI_API_KEY in `.env` and run `docker compose up -d`.
 # For Anthropic, Gemini, or local Ollama, run `go run ./cmd/lampd init --provider <name>`.
 listen: "0.0.0.0:8080"
 interop_public_origin: "http://127.0.0.1:8080"
 sync_call_context: true
 session_cache_ttl: 24h
-dev_mock_hands: true
 context_policy:
   active_tool_threshold: 12
   max_inline_tool_bytes: 8192

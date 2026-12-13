@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
@@ -60,6 +61,13 @@ func (h *DynamicHarness) personalMemoryAllowed(ctx context.Context, s harness.Se
 }
 
 func (h *DynamicHarness) searchMemories(ctx context.Context, s harness.Session, p HarnessProfile, query string, history ...bool) ([]harness.Memory, error) {
+	return h.searchMemoryRange(ctx, s, p, query, len(history) > 0 && history[0], nil)
+}
+
+func (h *DynamicHarness) searchMemoryRange(ctx context.Context, s harness.Session, p HarnessProfile, query string, history bool, window *harness.MemoryRange) ([]harness.Memory, error) {
+	if !window.Valid() {
+		return nil, api.ErrInvalid
+	}
 	if !canReadMemory(p) {
 		return nil, registry.ErrUnauthorizedForAgent
 	}
@@ -67,7 +75,7 @@ func (h *DynamicHarness) searchMemories(ctx context.Context, s harness.Session, 
 	if err != nil || !allowed {
 		return nil, err
 	}
-	return h.searchPersonalMemories(ctx, s, p, query, len(history) > 0 && history[0])
+	return h.searchRankedMemories(ctx, s, p, temporal.Query{Text: query, IncludeSupersededHistory: history, Range: window}, nil)
 }
 
 func (h *DynamicHarness) searchPersonalMemories(ctx context.Context, s harness.Session, p HarnessProfile, query string, history bool) ([]harness.Memory, error) {
@@ -123,6 +131,12 @@ func (h *DynamicHarness) searchRankedMemories(ctx context.Context, s harness.Ses
 				recordRecallHit(ctx)
 			}
 		}
+	} else if ranged, ok := memory.(harness.TemporalAgentMemoryStore); ok && (q.Range != nil || q.IncludeSupersededHistory) {
+		rows, err = ranged.SearchAgentRange(ctx, s.Owner, s.DotID, id, global, q.Text, q.IncludeSupersededHistory, q.Range)
+	} else if q.Range != nil {
+		// A custom backend that cannot filter before its LIMIT must not
+		// silently return facts outside the requested interval.
+		return nil, api.ErrInvalid
 	} else {
 		rows, err = memory.SearchAgent(ctx, s.Owner, s.DotID, id, global, q.Text)
 	}
@@ -185,6 +199,14 @@ func (h *DynamicHarness) saveMemory(ctx context.Context, s harness.Session, orig
 		key = c.ID
 	}
 	fact := harness.Memory{ID: dispatchID("memory", s.Owner.TenantID, s.Owner.UserID, s.ID, origin.ID, key), Owner: s.Owner, DotID: s.DotID, AgentID: id, Scope: q.Scope, Fact: q.Fact}
+	// An explicit save can paraphrase the owner. Bind the original statement
+	// so an evidence-time query and a later deletion cover the same event.
+	// Unsynced call-side prompts have no committed event to attribute.
+	if origin.Seq != 0 && origin.SessionID == s.ID {
+		fact.SourceSessionID, fact.SourceStart, fact.SourceEnd = s.ID, origin.Seq, origin.Seq
+	}
+	now := time.Now().UTC()
+	fact.ValidFrom, fact.IngestedAt = now, &now
 	if err = memory.Put(ctx, fact); err != nil {
 		return nil, err
 	}

@@ -1,9 +1,14 @@
 /bin/
 .env
+/keys/
+/lamp.local.yaml
+/lamp.compose.yaml
 deploy/.env
 web/node_modules/
 web/.next/
 web/*.tsbuildinfo
+web/.playwright-cli/
+web/output/playwright/
 coverage.out
 /dist/
 /var/

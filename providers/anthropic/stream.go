@@ -27,6 +27,7 @@ type wireDelta struct {
 	Text        string `json:"text"`
 	PartialJSON string `json:"partial_json"`
 	Thinking    string `json:"thinking"`
+	Signature   string `json:"signature"`
 	StopReason  string `json:"stop_reason"`
 }
 
@@ -57,21 +58,26 @@ type streamState struct {
 	stopReason      string
 	usage           wireUsage
 	publicBytesLeft int
+	recorder        *turnRecorder
 }
 
-func (p *Client) Stream(ctx context.Context, q model.ChatRequest, emit func(model.ChatDelta) error) (err error) {
+func (p Client) Stream(ctx context.Context, q model.ChatRequest, emit func(model.ChatDelta) error) (err error) {
 	if emit == nil {
 		return errors.New("missing stream consumer")
 	}
 	ctx, observation := model.ObserveChat(ctx, q, "anthropic", p.endpoint.Model)
 	defer func() { observation.End(err) }()
+	p.key, err = p.endpoint.BindTurn(ctx, &q, p.key)
+	if err != nil {
+		return err
+	}
 	body, err := p.body(q, true)
 	if err != nil {
 		return err
 	}
 	return p.endpoint.FirstTokenStream(ctx, emit, func(ctx context.Context, emit func(model.ChatDelta) error) error {
 		return p.request(ctx, body, func(ctx context.Context, r io.Reader, hint time.Duration) error {
-			state := streamState{open: make(map[int]*activeBlock)}
+			state := streamState{open: make(map[int]*activeBlock), recorder: newRecorder(body.Thinking)}
 			if body.Thinking != nil && body.Thinking.Display == "summarized" {
 				state.publicBytesLeft = maxPublicBytes
 			}
@@ -85,6 +91,9 @@ func (p *Client) Stream(ctx context.Context, q model.ChatRequest, emit func(mode
 				delta, done, err := state.consume(event, p.endpoint.Pricing)
 				if err != nil {
 					return false, err
+				}
+				if done && len(delta.ToolCalls) != 0 {
+					delta.Continuation = state.recorder.capture(q, delta.ToolCalls)
 				}
 				observation.Delta(state.model, delta)
 				if delta.Text != "" || delta.PublicSummary != "" || delta.FinishReason != "" ||
@@ -154,13 +163,16 @@ func (s *streamState) content(e streamEvent, index int) (d model.ChatDelta, err 
 		}
 		s.nextIndex++
 		b := e.ContentBlock
+		s.recorder.start(*b)
 		part = &activeBlock{kind: b.Type}
 		s.open[index] = part
 		switch b.Type {
 		case "text":
 			d.Text = b.Text
 		case "thinking":
-			d.PublicSummary = s.summary(b.Thinking)
+			if b.Thinking != nil {
+				d.PublicSummary = s.summary(*b.Thinking)
+			}
 		case "tool_use":
 			if b.ID == "" || b.Name == "" || len(s.calls) >= maxToolCalls {
 				return d, invalidReply("invalid Anthropic tool block")
@@ -179,6 +191,7 @@ func (s *streamState) content(e streamEvent, index int) (d model.ChatDelta, err 
 		if part == nil {
 			return d, invalidReply("Anthropic delta for unopened block")
 		}
+		s.recorder.append(index, e.Delta)
 		switch e.Delta.Type {
 		case "text_delta":
 			if part.kind != "text" {
@@ -190,6 +203,10 @@ func (s *streamState) content(e streamEvent, index int) (d model.ChatDelta, err 
 				return d, invalidReply("Anthropic thinking delta for non-thinking block")
 			}
 			d.PublicSummary = s.summary(e.Delta.Thinking)
+		case "signature_delta":
+			if part.kind != "thinking" {
+				return d, invalidReply("Anthropic signature for non-thinking block")
+			}
 		case "input_json_delta":
 			if part.kind != "tool_use" {
 				return d, invalidReply("Anthropic input delta for non-tool block")

@@ -60,17 +60,55 @@ func (s *Postgres) SaveProposals(ctx context.Context, l wire.Lease, diagnosis st
 	if !w.current() {
 		return nil, api.ErrConflict
 	}
+	if ref := w.c.AgentSuite; ref != nil {
+		var eligible bool
+		if err := w.QueryRowContext(ctx, "SELECT lamp_canary_suite_eligible($1,$2,$3)", w.d.user, w.c.AgentID, ref.Version).Scan(&eligible); err != nil {
+			return nil, err
+		}
+		if !eligible {
+			return nil, api.ErrConflict
+		}
+	}
 	offset := len(w.c.Candidates)
 	count := w.d.policy.CandidateCount
 	if offset != len(l.Campaign.Candidates) || offset%count != 0 || offset >= count*w.d.policy.GenerationLimit() {
 		return nil, api.ErrConflict
+	}
+	// Bind even the first unscored generation: its diagnosis already used
+	// measured baseline failures. A takeover cannot retrofit a missing pin.
+	expected, err := s.requiredToolReplay(ctx, w.Tx, w.d.user, w.c)
+	if err != nil {
+		return nil, err
+	}
+	if l.Campaign.ToolReplayPolicy != expected {
+		return nil, api.ErrConflict
+	}
+	if expected != w.c.ToolReplayPolicy {
+		if offset != 0 || w.c.ToolReplayPolicy != "" {
+			return nil, api.ErrConflict
+		}
+		if err := checked(w.ExecContext(ctx, `UPDATE evolution_campaigns SET policy=jsonb_set(policy,'{_tool_replay_policy}',to_jsonb($4::text))
+ WHERE `+fence+` AND NOT (policy ? '_tool_replay_policy')`, w.c.ID, l.Worker, l.Epoch, expected)); err != nil {
+			return nil, err
+		}
+	}
+	// Freeze the holdout algorithm with the first proposal batch. An older
+	// campaign with proposals but no marker must remain on its original split.
+	if l.Campaign.TrainingPartition != w.c.TrainingPartition {
+		if offset != 0 || w.c.TrainingPartition != "" || l.Campaign.TrainingPartition != arena.ConversationPartition {
+			return nil, api.ErrConflict
+		}
+		if err := checked(w.ExecContext(ctx, `UPDATE evolution_campaigns SET policy=jsonb_set(policy,'{_training_partition}',to_jsonb($4::text))
+ WHERE `+fence+` AND NOT (policy ? '_training_partition')`, w.c.ID, l.Worker, l.Epoch, l.Campaign.TrainingPartition)); err != nil {
+			return nil, err
+		}
 	}
 	for _, candidate := range w.c.Candidates {
 		if candidate.Score == nil {
 			return nil, api.ErrConflict
 		}
 	}
-	if len(ps) != count || len(w.c.CaseIDs) == 0 || len(diagnosis) > 8192 {
+	if len(ps) != count || (len(w.c.CaseIDs) == 0 && w.c.AgentSuite == nil) || len(diagnosis) > 8192 {
 		return nil, api.ErrInvalid
 	}
 	var base []byte
@@ -194,6 +232,11 @@ func (s *Postgres) Score(ctx context.Context, l wire.Lease, version int, card wi
 	if card.Verdict == wire.Passed && (!permittedScore(w.d.policy, card) || !passingEvidence(w.c, card)) {
 		return api.ErrInvalid
 	}
+	if card.Verdict == wire.Passed || w.c.AgentSuite != nil {
+		if err = s.verifyAgentSuite(ctx, w.Tx, w.c, version, card); err != nil {
+			return err
+		}
+	}
 	if err = checked(w.ExecContext(ctx, "UPDATE evolution_candidates SET scorecard=$3 WHERE campaign_id=$1 AND candidate_version=$2 AND (scorecard IS NULL OR scorecard=$3::jsonb)", w.c.ID, version, string(raw))); err != nil {
 		return err
 	}
@@ -233,6 +276,9 @@ func (s *Postgres) Complete(ctx context.Context, l wire.Lease, winner int) (wire
 		if !permittedScore(w.d.policy, *v) || !passingEvidence(w.c, *v) {
 			return w.c, api.ErrConflict
 		}
+		if err = s.verifyAgentSuite(ctx, w.Tx, w.c, candidate.Version, *v); err != nil {
+			return w.c, err
+		}
 	}
 	if arena.PreferredCandidate(w.c.Candidates) != winner {
 		return w.c, api.ErrConflict
@@ -241,7 +287,18 @@ func (s *Postgres) Complete(ctx context.Context, l wire.Lease, winner int) (wire
 	if winner > 0 {
 		status = wire.PendingApproval
 		reason = ""
+		for _, candidate := range w.c.Candidates {
+			if candidate.Version == winner && !arena.ReadyForRollout(candidate) {
+				if w.d.policy.Mode == wire.AutoCanary {
+					return w.c, api.ErrConflict
+				}
+				reason = "Guidance review only. Isolated execution evidence is unavailable for this candidate."
+			}
+		}
 		if w.d.policy.Mode == wire.AutoCanary {
+			if err = s.requireRolloutEvidence(ctx, w.Tx, w.c, winner); err != nil {
+				return w.c, err
+			}
 			status = wire.CanaryActive
 			if err = setVersion(ctx, w.Tx, w.c.AgentID, winner, "CANDIDATE", "CANARY", false); err != nil {
 				return w.c, err
@@ -271,16 +328,20 @@ func (s *Postgres) Fail(ctx context.Context, l wire.Lease, why string) error {
 		return err
 	}
 	defer w.Rollback()
-	_, err = w.ExecContext(ctx, `UPDATE agent_versions v SET lifecycle_state='REJECTED_BY_GATE' FROM evolution_candidates c WHERE c.campaign_id=$1 AND c.agent_id=v.agent_id AND c.candidate_version=v.version AND v.lifecycle_state='CANDIDATE'`, w.c.ID)
-	if err != nil {
-		return err
-	}
-	err = checked(w.ExecContext(ctx, `UPDATE evolution_campaigns SET status='FAILED',reason=$4,worker=NULL,lease_expires_at=NULL,epoch=epoch+1,updated_at=clock_timestamp() WHERE `+fence, l.Campaign.ID, l.Worker, l.Epoch, why))
-	if err != nil {
+	if err = failLease(ctx, w.Tx, w.c.ID, l.Worker, l.Epoch, why); err != nil {
 		return err
 	}
 	return w.Commit()
 }
+
+// Caller holds the campaign row lock. A lost lease rolls back both writes.
+func failLease(ctx context.Context, tx *sql.Tx, id, worker string, epoch int64, why string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_versions v SET lifecycle_state='REJECTED_BY_GATE' FROM evolution_candidates c WHERE c.campaign_id=$1 AND c.agent_id=v.agent_id AND c.candidate_version=v.version AND v.lifecycle_state='CANDIDATE'`, id); err != nil {
+		return err
+	}
+	return checked(tx.ExecContext(ctx, `UPDATE evolution_campaigns SET status='FAILED',reason=$4,worker=NULL,lease_expires_at=NULL,epoch=epoch+1,updated_at=clock_timestamp() WHERE `+fence, id, worker, epoch, why))
+}
+
 func setVersion(ctx context.Context, tx *sql.Tx, agent string, version int, from, to string, rollback bool) error {
 	return checked(tx.ExecContext(ctx, "UPDATE agent_versions SET lifecycle_state=$4,rolled_back=$5 WHERE agent_id=$1 AND version=$2 AND lifecycle_state=$3", agent, version, from, to, rollback))
 }

@@ -82,7 +82,8 @@ func TestConnectorMutationThroughAgentAPI(t *testing.T) {
 	if err := s.initConnectorVault(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.connectorVault.storage.put(ctx, studioOwner, "github", "work", []string{"repo"}, connectorTokens{Access: "fixture-bearer"}); err != nil {
+	account, err := s.connectorVault.storage.put(ctx, studioOwner, "github", "work", connectorGrant{}, []string{"repo"}, connectorTokens{Access: "fixture-bearer"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	js, err := codemode.New(codemode.Limits{})
@@ -142,5 +143,23 @@ func TestConnectorMutationThroughAgentAPI(t *testing.T) {
 	}
 	if writes.Load() != 1 {
 		t.Fatalf("expected one approved provider write, got %d", writes.Load())
+	}
+	// A pending approval predates a sign-in to a different account under
+	// the very same label. Its dispatch must fail before any provider I/O.
+	var receipt agentRunReceipt
+	client.request("POST", "/agents/issue-review/messages", "rotated", map[string]string{"text": "new issue"}, &receipt, 202)
+	path := "/runs/" + receipt.Run
+	i := wait(path, store.RunWaitingApproval).Interaction
+	if i == nil || i.ToolName != tool {
+		t.Fatal("missing account rotation approval")
+	}
+	replacement, err := s.connectorVault.storage.put(ctx, studioOwner, "github", "work", connectorGrant{active: account.ID}, []string{"repo"}, connectorTokens{Access: "fixture-bearer"})
+	if err != nil || replacement.ID == account.ID {
+		t.Fatalf("authorization did not create a new binding: %v", err)
+	}
+	client.request("POST", path+"/hitl", "", store.InteractionDecision{InteractionID: i.InteractionID, CallID: i.CallID, Decision: store.Approve}, nil, 200)
+	wait(path, store.RunCompleted)
+	if writes.Load() != 1 {
+		t.Fatal("stale approval was dispatched using the replacement account")
 	}
 }

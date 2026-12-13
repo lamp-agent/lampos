@@ -1,0 +1,117 @@
+// Node 22.6+ · node --experimental-strip-types --test tests/creator-tools.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  eventIssue, orderedToolCalls, suiteTooLarge, toolCallIssue, toolCountsChanged, toolReceipt,
+} from "../components/agent-hub/offlineTools.ts";
+import { changeFollowup } from "../components/agent-hub/followups.ts";
+import { explainOutcome } from "../components/agent-hub/creatorSignals.ts";
+
+const tools = [{name:"invoice_lookup"}, {name:"refund_status"}];
+const call = Object.freeze({name:tools[0].name,turn:1,arguments:'{"id": 1}',result:'{"pending":true}'});
+
+test("events stay separate from conversations and silence requires an explicit blank answer", () => {
+  const legacy = {prompt:"Question",answer:"Answer",followups:["Tell me more"]};
+  const publish = {prompt:"Brief me",event_payload:'{"state":"blocked"}',answer:"Blocked",grader:"contains"};
+  const silent = {...publish,expect_suppressed:true,answer:"",grader:"exact"};
+  for (const row of [legacy,{...legacy,expect_suppressed:false},publish,silent,{...silent,grader:undefined}]) {
+    assert.equal(eventIssue(row),"");
+  }
+  for (const extra of [{followups:[]},{followups:["Next"]},{turn_checks:[]},{tool_calls:[call]},
+    {event_payload:undefined},{expect_suppressed:"true"},{expect_suppressed:null},{answer:undefined},
+    {answer:" "},{answer:"Do not publish"},{grader:"contains"},{grader:"json_equal"}]) {
+    assert.ok(eventIssue({...silent,...extra}));
+  }
+});
+
+test("event JSON checks both raw and canonical UTF-8 limits without rounding nested IDs", () => {
+  const issue = event_payload => eventIssue({event_payload,answer:"OK"});
+  const edge = '{"a":"'+"界".repeat(1362)+'xx"}';
+  assert.equal(Buffer.byteLength(edge),4096);
+  assert.equal(issue(edge),"");
+  assert.equal(issue('{"nested":[{"id":9007199254740993}]}'),"");
+  for (const invalid of [null,false,[],{},'',' ','[]','null','{"x":1,"\\u0078":2}','{"name":"\\udc00"}',
+    edge+" ", '{"x":"'+"\u2028".repeat(690)+'"}', '{"x":'+"[".repeat(32)+"0"+"]".repeat(32)+"}"]) {
+    assert.match(issue(invalid),/JSON object within 4,096 bytes/);
+  }
+});
+
+test("optional calls are limited to eight published tools on actual conversation turns", () => {
+  assert.equal(toolCallIssue(undefined,1,[]),"");
+  for (const bad of [null,[],{},[null],[{...call,name:"nested.tool"}],[{...call,name:"1foo"}]]) {
+    assert.ok(toolCallIssue(bad,1));
+  }
+  const eight = Array.from({length:8},(_,n)=>({...call,arguments:JSON.stringify({id:n})}));
+  assert.equal(toolCallIssue(eight,1,tools),"");
+  assert.ok(toolCallIssue([...eight,call],1,tools));
+  for (const turn of [0,1.5,2,5]) assert.match(toolCallIssue([{...call,turn}],1,tools),/turn/);
+  assert.equal(toolCallIssue([{...call,turn:4}],4,tools),"");
+  assert.match(toolCallIssue([call],1,[]),/published business tool/);
+  assert.equal(toolCallIssue([call],1),"","historical calls remain readable after tool removal");
+});
+
+test("JSON must contain exactly one object, valid Unicode, unique nested keys and at most 32 levels", () => {
+  const nested = count => '{"a":'+"[".repeat(count)+"null"+"]".repeat(count)+"}";
+  for (const bad of ["[]","null","false","{}{}","[] {}",'{"x":01}',nested(32),'{"a":"\ud800"}',
+    '{"a":"\\uD800"}','{"a":"\\udc00"}','{"x":[{"id":1,"\\u0069d":2}]}']) {
+    for (const key of ["arguments","result"]) {
+      assert.match(toolCallIssue([{...call,[key]:bad}],1),/valid JSON object/);
+    }
+  }
+  assert.equal(toolCallIssue([{...call,arguments:nested(31),
+    result:'{"__proto__":"\\ud83c\\udf19","ok":"\\u0000","s":"\\\"}{:  ,"}'}],1),"");
+});
+
+test("equal objects and decimals are duplicates independent of result, array order and large integers are preserved", () => {
+  const pair = (a,b) => toolCallIssue([{...call,arguments:a},{...call,arguments:b,result:"{}"}],1,tools);
+  assert.match(pair('{"id":1,"x":[-0,"a"]}',' { "x":[0.0,"\\u0061"], "id":10.0E-1 } '),/repeat/);
+  assert.match(pair('{"id":100e999999999999999999}','{"id":1e1000000000000000001}'),/repeat/);
+  assert.equal(pair('{"id":9007199254740992}','{"id":9007199254740993}'),"");
+  assert.equal(pair('{"id":[1,2]}','{"id":[2,1]}'),"");
+  assert.equal(pair('{"id":1}','{"id":"1e0"}'),"");
+  assert.equal(toolCallIssue([call,{...call,name:tools[1].name},{...call,turn:2}],2,tools),"");
+});
+
+test("calls stay attached to a follow-up when it moves and the original strings survive publication", () => {
+  const rows = Object.freeze([{...call,turn:3},call,{...call,turn:3,name:tools[1].name}]);
+  assert.ok(toolCallIssue(rows,3));
+  assert.equal(toolCallIssue(rows,3,tools),"");
+  const sorted = orderedToolCalls(rows);
+  assert.equal(toolCallIssue(sorted,3),"");
+  assert.deepEqual(sorted,[rows[1],rows[0],rows[2]]);
+  const draft = {followups:["Second","Third"],tool_calls:rows};
+  assert.deepEqual(changeFollowup(draft,0,1).next.tool_calls.map(row => row.turn),[2,1,2]);
+  assert.deepEqual(changeFollowup(draft,0,0).next.tool_calls.map(row => row.turn),[2,1,2]);
+  assert.match(changeFollowup(draft,1,0).blocked,/tool calls/);
+  assert.equal(rows[0].turn,3);
+  assert.equal(sorted[1].arguments,'{"id": 1}');
+});
+
+test("UTF-8 field limits and escaped suite byte size agree with the service", () => {
+  for (const [key,max] of [["arguments",4096],["result",8192]]) {
+    const raw = '{"x":"界'+"a".repeat(max-11)+'"}';
+    assert.equal(Buffer.byteLength(raw),max);
+    assert.equal(toolCallIssue([{...call,[key]:raw}],1),"");
+    assert.match(toolCallIssue([{...call,[key]:raw+" "}],1),/bytes/);
+  }
+  const exact = "x".repeat(900*1024 - Buffer.byteLength('[{"prompt":""}]'));
+  assert.equal(suiteTooLarge([{prompt:exact,must_pass:false,max_steps:0}]),false);
+  assert.equal(suiteTooLarge([{prompt:exact.slice(1)+"&"}]),true);
+  assert.equal(suiteTooLarge([{prompt:exact+"a"}]),true);
+});
+
+test("an omitted zero count differs from a missing receipt and extra calls affect comparisons", () => {
+  assert.equal(toolReceipt({}),null);
+  const zero = {tool_calls_expected:2};
+  const exact = {...zero,tool_calls_observed:2,tool_calls_matched:2};
+  assert.deepEqual(toolReceipt(zero),{expected:2,observed:0,matched:0});
+  assert.equal(toolReceipt({...exact,tool_calls_matched:3}),null);
+  assert.equal(toolReceipt({...exact,tool_calls_observed:1}),null);
+  assert.equal(toolCountsChanged(exact,{}),false);
+  assert.equal(toolCountsChanged(exact,zero),true);
+  assert.equal(toolCountsChanged(exact,{...exact,tool_calls_observed:3}),true);
+  assert.equal(toolCountsChanged(zero,{...zero,tool_calls_matched:0}),false);
+  assert.match(explainOutcome("tool_calls_mismatch"),/turns, names or arguments/);
+  assert.match(explainOutcome("tool_and_answer_mismatch"),/final answer/);
+  assert.match(explainOutcome("tool_configuration_invalid"),/published tools/);
+});

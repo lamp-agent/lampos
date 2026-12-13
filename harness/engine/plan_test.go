@@ -43,6 +43,9 @@ func TestPlanTailAndOneNudgeAcrossTakeover(t *testing.T) {
 			return fmt.Errorf("changing plan invalidated prefix")
 		}
 		tail := r.Messages[len(r.Messages)-1].Parts[0].Text
+		if inputs > 1 && r.Messages[len(r.Messages)-1].TrustLevel != api.TrustedSystem {
+			return fmt.Errorf("plan reminder attributed to the owner")
+		}
 		switch inputs {
 		case 1:
 			return batch(emit, call("write", "plan_write", `{"expected_revision":0,"goal":"Ship","items":[{"item_id":"one","title":"First"},{"item_id":"two","title":"Second"},{"item_id":"three","title":"Third"}]}`))

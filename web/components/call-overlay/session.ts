@@ -1,6 +1,6 @@
 import { api, errorMessage, jsonBody } from "../../lib/gateway";
 import { CallAudio, type PlaybackPosition } from "./audio";
-import type { LiveKitAccess, LiveKitCall } from "./livekit";
+import type { LiveKitAccess, LiveKitCall, LiveKitStatus } from "./livekit";
 import { SpeechOnset } from "./speech";
 import { CallVision, type VisionSource } from "./vision";
 
@@ -8,7 +8,7 @@ export type Stage = "Connecting" | "Listening" | "Thinking" | "Speaking" | "Spaw
 export type Caption = { key: string; role: "user" | "assistant"; text: string };
 export const transportLabel = { livekit: "LiveKit WebRTC", websocket: "Direct Duplex WS" } as const;
 export type CallTransport = keyof typeof transportLabel;
-export type CallView = { stage: Stage; started?: number; transport?: CallTransport; muted: boolean; stream: MediaStream | null; source?: VisionSource; working: boolean; captions: Caption[]; error: string; saved?: boolean };
+export type CallView = { stage: Stage; started?: number; transport?: CallTransport; media?: LiveKitStatus; muted: boolean; stream: MediaStream | null; source?: VisionSource; working: boolean; captions: Caption[]; error: string; saved?: boolean };
 type Access = { call_id: string; token: string; signaling_url: string; sync_call_context: boolean; transport?: CallTransport; livekit?: LiveKitAccess };
 type Wire = { type: string; turn_id?: string; role?: string; text?: string; data?: string; mime?: string; sample_rate_hz?: number; channels?: number; status?: string; offset_ms?: number };
 const quotaMessage = "This call reached its usage limit.";
@@ -48,9 +48,11 @@ export class BrowserCall {
           if (!this.closed && this.view.stream === stream) this.set({ error: captureError(error) });
         });
       } else this.control({ type: "client.set_mode", mode: this.mode() });
-    }, (source, jpeg) => this.control({ type: source === "camera" ? "video.frame" : "screen.frame", mime: "image/jpeg", data: jpeg }),
-    () => this.socket?.readyState === WebSocket.OPEN,
-    () => this.set({ working: false }));
+    }, (source, jpeg) => this.livekit ? this.livekit.sample(source, jpeg) :
+      this.control({ type: source === "camera" ? "video.frame" : "screen.frame", mime: "image/jpeg", data: jpeg }),
+    () => this.livekit?.sampling() ?? this.socket?.readyState === WebSocket.OPEN,
+    () => this.set({ working: false }),
+    () => this.livekit?.maxJPEGLength);
   }
   private set(patch: Partial<CallView>) { this.view = { ...this.view, ...patch }; this.change(this.view); }
   private mode() { return this.view.stream ? "VIDEO_CALL" : "VOICE_ONLY"; }
@@ -97,7 +99,8 @@ export class BrowserCall {
           const { LiveKitCall } = await import("./livekit");
           if (this.closed) return;
           if (!access.livekit || !audio.microphone) throw new Error("The call media credentials are incomplete.");
-          this.livekit = new LiveKitCall(access.livekit, raw => this.receive(raw), message => this.transportEnded(message));
+          this.livekit = new LiveKitCall(access.livekit, raw => this.receive(raw), message => this.transportEnded(message),
+            media => { if (!this.closed) this.set({ media }); });
           await this.livekit.connect(audio.microphone);
           if (this.closed) return;
           await this.livekit.setVision(this.view.stream, this.view.source);
@@ -105,7 +108,7 @@ export class BrowserCall {
           return;
         } catch {
           if (this.closed) return;
-          this.livekit?.close(); this.livekit = undefined;
+          this.livekit?.close(); this.livekit = undefined; this.set({ media: undefined });
           await this.deleteRoom();
           if (this.closed) return;
           access = await this.openRoom("websocket", sync);
@@ -266,6 +269,6 @@ export class BrowserCall {
   }
   private fail(message: string) {
     if (this.closed) return;
-    this.stop(); this.set({ stage: "Ended", error: message, stream: null, source: undefined, working: false });
+    this.stop(); this.set({ stage: "Ended", error: message, stream: null, source: undefined, media: undefined, working: false });
   }
 }

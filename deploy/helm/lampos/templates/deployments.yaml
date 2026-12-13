@@ -1,6 +1,30 @@
 {{- $root := . -}}
 {{- $full := include "lampos.fullname" . -}}
+{{- $tag := default .Chart.AppVersion .Values.global.imageTag -}}
+{{- $locks := .Values.database.lockPool -}}
+{{- $budget := int $locks.budget -}}
+{{- $peak := int $locks.peakReplicas -}}
+{{- if or (lt (int $locks.maxPerPod) 1) (gt (int $locks.maxPerPod) 65535) -}}
+  {{- fail "database.lockPool.maxPerPod must be between 1 and 65535" -}}
+{{- end -}}
+{{- if or $budget $peak -}}
+  {{- $required := 0 -}}
+  {{- range $role := list "runtime" "realtime" -}}
+    {{- $service := index $root.Values.services $role -}}
+    {{- if $service.enabled -}}
+      {{- $n := int (ternary $service.hpa.maxReplicas $service.replicas $service.hpa.enabled) -}}
+      {{- /* Default Deployment maxSurge is 25 percent, rounded up per role. */ -}}
+      {{- $required = add $required $n (div (add $n 3) 4) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if or (lt $peak 1) (lt $peak (int $required)) (lt $budget $peak) (gt $budget 65535) -}}
+    {{- fail (printf "database.lockPool requires budget >= peakReplicas >= %d to cover autoscaling and rolling surges" $required) -}}
+  {{- end -}}
+{{- end -}}
 {{- range $name, $svc := .Values.services }}
+{{- $go := ne $name "web" }}
+{{- $signer := and $go (ne $name "app") }}
+{{- $metrics := and $go $root.Values.monitoring.serviceMonitor.enabled }}
 {{- if $svc.enabled }}
 ---
 apiVersion: apps/v1
@@ -11,7 +35,9 @@ metadata:
     {{- include "lampos.labels" $root | nindent 4 }}
     app.kubernetes.io/component: {{ $name }}
 spec:
+  {{- if not (and $svc.hpa $svc.hpa.enabled) }}
   replicas: {{ $svc.replicas | default 1 }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ $root.Release.Name }}
@@ -22,6 +48,7 @@ spec:
         {{- include "lampos.labels" $root | nindent 8 }}
         app.kubernetes.io/component: {{ $name }}
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "lampos.serviceAccountName" $root }}
       terminationGracePeriodSeconds: {{ $root.Values.config.terminationGracePeriodSeconds | default 45 }}
       securityContext:
@@ -31,44 +58,107 @@ spec:
         fsGroup: 10001
       containers:
         - name: {{ $name }}
-          image: "{{ $root.Values.global.imageRegistry }}/{{ $svc.image }}:{{ $root.Values.global.imageTag }}"
+          image: "{{ $root.Values.global.imageRegistry }}/{{ $svc.image }}:{{ $tag }}"
           imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
-          {{- if ne $name "web" }}
+          {{- if $signer }}
           args:
             - "--config"
-            - {{ $root.Values.config.configPath | quote }}
+            - {{ ternary $root.Values.config.schedulerConfigPath $root.Values.config.configPath (eq $name "scheduler") | quote }}
           {{- end }}
           ports:
             - name: http
               containerPort: {{ $svc.port }}
               protocol: TCP
+            {{- if $metrics }}
+            - name: metrics
+              containerPort: {{ $root.Values.monitoring.metricsPort }}
+              protocol: TCP
+            {{- end }}
           env:
             - name: LAMP_RELEASE
-              value: {{ $root.Values.global.release | quote }}
+              value: {{ default $tag $root.Values.global.release | quote }}
             {{- if eq $name "web" }}
+            - name: PORT
+              value: {{ $svc.port | quote }}
             - name: LAMP_APP_URL
               value: "http://{{ $full }}-app:{{ $root.Values.services.app.port }}"
             {{- else }}
-            - name: LAMP_LISTEN
+            - name: {{ get (dict "app" "LAMP_APP_LISTEN" "evolved" "LAMP_EVOLUTION_LISTEN" "scheduler" "LAMP_SCHEDULER_LISTEN") $name | default "LAMP_LISTEN" }}
               value: "0.0.0.0:{{ $svc.port }}"
             - name: LAMP_DRAIN_WINDOW
               value: {{ $root.Values.config.drainWindow | quote }}
-            {{- if $svc.gomemlimitMiB }}
-            - name: LAMP_GOMEMLIMIT_MB
-              value: {{ $svc.gomemlimitMiB | quote }}
+            - name: LAMP_AUDIT_DIR
+              value: /app/var/audit
+            - name: LAMP_IDENTITY_JWKS_FILE
+              value: /etc/lampos-jwks/jwks.json
+            {{- if $signer }}
+            - name: LAMP_{{ $name | upper }}_SIGNING_KEY_FILE
+              value: /etc/lampos-key/{{ $name }}.json
             {{- end }}
-            - name: LAMP_RUNTIME_URL
-              value: "http://{{ $full }}-runtime:{{ $root.Values.services.runtime.port }}"
+            {{- if $metrics }}
+            {{- if not (has $root.Values.monitoring.exporter (list "prometheus" "otlp_grpc" "otlp_http" "langfuse")) }}
+            {{- fail "a ServiceMonitor requires a production telemetry exporter" }}
+            {{- end }}
+            - name: LAMP_METRICS_LISTEN
+              value: "0.0.0.0:{{ $root.Values.monitoring.metricsPort }}"
+            - name: LAMP_TELEMETRY_EXPORTER
+              value: {{ $root.Values.monitoring.exporter | quote }}
+            {{- end }}
+            {{- if $svc.gomemlimitMiB }}
+            - name: GOMEMLIMIT
+              value: "{{ $svc.gomemlimitMiB }}MiB"
+            {{- end }}
+            {{- if has $name (list "runtime" "realtime") }}
+            {{- if $budget }}
+            - name: LAMP_PG_LOCK_POOL_BUDGET
+              value: {{ $budget | quote }}
+            - name: LAMP_PG_LOCK_POOL_REPLICAS
+              value: {{ $peak | quote }}
+            {{- end }}
+            - name: LAMP_PG_LOCK_POOL_MAX_CONNS
+              value: {{ $locks.maxPerPod | quote }}
+            {{- if $locks.waitTimeout }}
+            - name: LAMP_PG_LOCK_POOL_WAIT_TIMEOUT
+              value: {{ $locks.waitTimeout | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if and $root.Values.ingress.enabled $root.Values.ingress.tls.enabled }}
+            {{- if eq $name "gateway" }}
+            - name: LAMP_INTEROP_PUBLIC_ORIGIN
+              value: {{ printf "https://%s" $root.Values.ingress.host | quote }}
+            {{- end }}
+            {{- if and $root.Values.services.web.enabled (has $name (list "gateway" "realtime")) }}
+            - name: LAMP_WORKBENCH_ORIGIN
+              value: {{ printf "https://%s" $root.Values.ingress.host | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if eq $name "app" }}
             - name: LAMP_GATEWAY_URL
               value: "http://{{ $full }}-gateway:{{ $root.Values.services.gateway.port }}"
+            - name: LAMP_APP_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ index $root.Values.secrets.byRole $name }}
+                  key: LAMP_APP_POSTGRES_DSN
+            {{- else }}
+            {{- if has $name (list "gateway" "scheduler" "realtime") }}
+            - name: LAMP_RUNTIME_URL
+              value: "http://{{ $full }}-runtime:{{ $root.Values.services.runtime.port }}"
+            {{- end }}
+            {{- if and (eq $name "gateway") $root.Values.services.realtime.enabled }}
             - name: LAMP_REALTIME_URL
               value: "http://{{ $full }}-realtime:{{ $root.Values.services.realtime.port }}"
+            {{- end }}
+            {{- if and (has $name (list "gateway" "runtime")) $root.Values.services.scheduler.enabled }}
             - name: LAMP_SCHEDULER_URL
               value: "http://{{ $full }}-scheduler:{{ $root.Values.services.scheduler.port }}"
+            {{- end }}
+            {{- if and (eq $name "gateway") $root.Values.services.evolved.enabled }}
             - name: LAMP_EVOLUTION_URL
               value: "http://{{ $full }}-evolved:{{ $root.Values.services.evolved.port }}"
-            {{- if eq $name "gateway" }}
-            - name: POD_NAME
+            {{- end }}
+            {{- if and (eq $name "gateway") $root.Values.config.edgeAdvertiseURL }}
+            - name: LAMP_EDGE_GATEWAY_ID
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
@@ -76,17 +166,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: LAMP_EDGE_GATEWAY_ID
-              value: "$(POD_NAME)"
             - name: LAMP_EDGE_ADVERTISE_URL
-              value: "https://$(POD_IP):{{ $svc.port }}"
+              value: {{ $root.Values.config.edgeAdvertiseURL | quote }}
             {{- end }}
             {{- end }}
-          {{- if and (ne $name "web") $root.Values.secrets.existingSecret }}
           envFrom:
             - secretRef:
-                name: {{ $root.Values.secrets.existingSecret }}
-          {{- end }}
+                name: {{ required (printf "missing secrets.byRole.%s" $name) (index $root.Values.secrets.byRole $name) }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: {{ if eq $name "web" }}/{{ else }}/healthz{{ end }}
@@ -99,18 +186,27 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 5
-          {{- if ne $name "web" }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $go }}
+            - name: state
+              mountPath: /app/var
+            - name: jwks
+              mountPath: /etc/lampos-jwks
+              readOnly: true
+            {{- if $signer }}
             - name: config
               mountPath: /etc/lampos
               readOnly: true
-            - name: jwks
-              mountPath: /etc/lampos/jwks
+            - name: signing-key
+              mountPath: /etc/lampos-key
               readOnly: true
-            - name: signing-keys
-              mountPath: /etc/lampos/keys
-              readOnly: true
-          {{- end }}
+            {{- end }}
+            {{- else }}
+            - name: web-cache
+              mountPath: /app/.next/cache
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -118,18 +214,31 @@ spec:
               drop: ["ALL"]
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
-      {{- if ne $name "web" }}
       volumes:
-        - name: config
-          configMap:
-            name: {{ $root.Values.config.existingConfigMap }}
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+        {{- if $go }}
+        - name: state
+          emptyDir: {sizeLimit: 1Gi}
         - name: jwks
           configMap:
             name: {{ $root.Values.secrets.jwksConfigMap }}
-        - name: signing-keys
+        {{- if $signer }}
+        - name: config
+          configMap:
+            name: {{ $root.Values.config.existingConfigMap }}
+        - name: signing-key
           secret:
             secretName: {{ $root.Values.secrets.signingKeysSecret }}
-      {{- end }}
+            defaultMode: 0440
+            items:
+              - key: {{ $name }}.json
+                path: {{ $name }}.json
+        {{- end }}
+        {{- else }}
+        - name: web-cache
+          emptyDir: {sizeLimit: 256Mi}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -138,6 +247,9 @@ metadata:
   labels:
     {{- include "lampos.labels" $root | nindent 4 }}
     app.kubernetes.io/component: {{ $name }}
+    {{- if $metrics }}
+    lampos.io/metrics: "enabled"
+    {{- end }}
 spec:
   type: ClusterIP
   selector:
@@ -148,6 +260,12 @@ spec:
       port: {{ $svc.port }}
       targetPort: http
       protocol: TCP
+    {{- if $metrics }}
+    - name: metrics
+      port: {{ $root.Values.monitoring.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
 {{- if and $svc.hpa $svc.hpa.enabled }}
 ---
 apiVersion: autoscaling/v2

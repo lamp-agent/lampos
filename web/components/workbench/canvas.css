@@ -114,7 +114,16 @@
 .canvas-diff .removed {
   color: var(--error);
 }
+.rich-card.canvas-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.canvas-card small { color: var(--fade); }
+.message .canvas-card strong { color: var(--ink); overflow-wrap: anywhere; }
 .canvas-card button {
+  margin-left: auto;
   white-space: nowrap;
 }
 .image-open {
@@ -181,7 +190,7 @@
 .waveform:focus-within {
   outline: 2px solid var(--accent);
 }
-@media (max-width: 780px) {
+@media (max-width: 1080px) {
   .canvas-drawer {
     position: fixed;
     inset: 0 0 0 auto;

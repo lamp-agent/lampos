@@ -153,7 +153,11 @@ func (d *deployment) start(parent context.Context, logger *slog.Logger, standalo
 	if backend == "" {
 		backend = "hermetic"
 	}
-	env, err := gateway.OpenEvalEnvironment(parent, path, backend)
+	open := gateway.OpenEvalEnvironment
+	if !standalone {
+		open = gateway.OpenEmbeddedEvalEnvironment
+	}
+	env, err := open(parent, path, backend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -182,12 +186,12 @@ func (d *deployment) start(parent context.Context, logger *slog.Logger, standalo
 		return nil, nil, err
 	}
 	var ready bool
-	err = db.QueryRowContext(check, `SELECT NOT EXISTS (SELECT f.broken_skill_digest, f.failed_step, f.recovery_run_id,
+	err = db.QueryRowContext(check, `SELECT NOT EXISTS (SELECT c.suite_version,c.business_feedback_count,es.digest,es.cases,es.canary_eligible,f.broken_skill_digest, f.failed_step, f.recovery_run_id,
 		a.action, a.workflow_operation_id, r.receipt, w.workflow, j.browser_trace_incomplete,v.delegation_contract,v.specialist_badge
-		FROM evolution_campaigns c, friction_signals f, browser_action_traces a, browser_workflow_receipts r, evolution_browser_workflows w, agent_runs j,agent_versions v,platform_agent_releases pr,evolution_canary_enrollments ce LIMIT 0)`).Scan(&ready)
+		FROM evolution_campaigns c,evolution_agent_suites es, friction_signals f, browser_action_traces a, browser_workflow_receipts r, evolution_browser_workflows w, agent_runs j,agent_versions v,platform_agent_releases pr,evolution_canary_enrollments ce LIMIT 0)`).Scan(&ready)
 	if err != nil || !ready {
 		stop()
-		return nil, nil, errors.New("evolution database unavailable or missing migration 0022")
+		return nil, nil, errors.New("evolution database unavailable or missing migration 0037")
 	}
 	err = env.VerifyArenaIsolation(check, db)
 	stop()
@@ -199,7 +203,16 @@ func (d *deployment) start(parent context.Context, logger *slog.Logger, standalo
 		return nil, nil, err
 	}
 	special := &specialistSuite{}
-	repository := storage.NewSpecialistPostgres(db, special)
+	var toolReplay wire.ToolReplayPolicy
+	if mode := env.ToolContinuationMode(); mode != "" {
+		toolReplay, err = wire.ToolReplayForMode(mode)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid arena tool continuation mode: %w", err)
+		}
+	} else {
+		logger.WarnContext(parent, "tool fixture evolution requires durable.tool_continuation_mode in the shared Runtime and Arena configuration")
+	}
+	repository := storage.NewSpecialistPostgres(db, special).WithToolReplayPolicy(toolReplay)
 	special.bind = env.ArenaDrivers(registry.NewPostgres(db), bundles, repository.GetPolicy)
 	anchor := arena.NewWithRubricJudge(special.bind, env.Judge)
 	special.anchors = anchor.EvaluateAnchors
@@ -209,11 +222,15 @@ func (d *deployment) start(parent context.Context, logger *slog.Logger, standalo
 		architect.VerifySkill = configuredSkillVerifier(parent)
 	}
 	worker := pipeline.Worker{
-		Paused: func() bool { return defcon.Current() >= defcon.ShedLuxury },
-		Store:  repository, ID: hex.EncodeToString(id[:]),
+		ToolReplayPolicy: toolReplay,
+		Paused:           func() bool { return defcon.Current() >= defcon.ShedLuxury },
+		Store:            repository, ID: hex.EncodeToString(id[:]),
 		Miner:   miner.Miner{Harvest: harvest},
 		Mutator: architect,
 		Arena:   anchor, Specialists: special,
+	}
+	if architect.VerifySkill != nil {
+		worker.VerifyTransform = transformVerifier(bundles)
 	}
 	// Keep the read-only evaluation CAS separate from the shared publisher.
 	// A browser campaign without a shared destination must fail closed.

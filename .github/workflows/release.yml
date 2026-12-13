@@ -12,8 +12,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  BACKEND_IMAGE: ghcr.io/lamp-agent/lampos
-  WEB_IMAGE: ghcr.io/lamp-agent/lampos-web
 
 jobs:
   binaries:
@@ -53,7 +51,19 @@ jobs:
           path: release-dist/*
 
   containers:
-    name: Build & publish GHCR images
+    name: Build & publish ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: lampos, service: lampd, target: allinone, context: .}
+          - {image: lampos-app, service: lamp-app, target: service, context: .}
+          - {image: lampos-evolved, service: lamp-evolved, target: service, context: .}
+          - {image: lampos-gateway, service: lamp-gateway, target: service, context: .}
+          - {image: lampos-realtime, service: lamp-realtime, target: service, context: .}
+          - {image: lampos-runtime, service: lamp-runtime, target: service, context: .}
+          - {image: lampos-scheduler, service: lamp-scheduler, target: service, context: .}
+          - {image: lampos-web, context: ./web}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -66,57 +76,69 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/metadata-action@v5
-        id: meta_backend
+        id: meta
         with:
-          images: ${{ env.BACKEND_IMAGE }}
+          images: ${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile
-          target: allinone
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/Dockerfile
+          target: ${{ matrix.target || 'runner' }}
+          build-args: ${{ matrix.service && format('SERVICE={0}', matrix.service) || '' }}
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ${{ steps.meta_backend.outputs.tags }}
-          labels: ${{ steps.meta_backend.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: docker/metadata-action@v5
-        id: meta_web
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+  chart:
+    name: Package matching Helm release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          images: ${{ env.WEB_IMAGE }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
-      - uses: docker/build-push-action@v6
+          python-version: '3.12'
+      - uses: azure/setup-helm@v4
         with:
-          context: ./web
-          file: web/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ${{ steps.meta_web.outputs.tags }}
-          labels: ${{ steps.meta_web.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          version: v3.18.6
+      - name: Validate packaged chart and image references
+        run: |
+          version=0.0.0-test
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          helm package deploy/helm/lampos --version "$version" --app-version "$version"
+          helm template lamp "lampos-$version.tgz" -f deploy/helm/lampos/values-production.yaml > "$RUNNER_TEMP/release.yaml"
+          python3 -m pip install 'PyYAML==6.0.3'
+          python3 deploy/tests/delivery_contracts.py "$RUNNER_TEMP/release.yaml" "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lampos-chart
+          path: lampos-*.tgz
 
   github-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [binaries, containers]
+    needs: [binaries, containers, chart]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: lampos-binaries
           path: release-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: lampos-chart
+          path: release-dist
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" release-dist/* \
+          (cd release-dist && sha256sum lampos-*.tgz >> SHA256SUMS.txt)
+          gh release create "${GITHUB_REF_NAME}" release-dist/* --repo "${GITHUB_REPOSITORY}" \
             --title "LampOS ${GITHUB_REF_NAME}" \
             --generate-notes

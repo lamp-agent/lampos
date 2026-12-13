@@ -22,9 +22,15 @@ async function fixture(page) {
     health: id === "cards.order" ? "unhealthy" : "healthy", timeout_ms: 100, failure_policy: "fail_closed" }));
   plugins.push({ ...plugins[0], version: "1.1.0" }); // Two replicas during a rolling deployment.
   const servers = [
-    { id: "github", name: "GitHub", category: "development", transport: "http", description: "Work with repositories.", required_env: ["GITHUB_TOKEN"], installed: false },
-    { id: "slack", name: "Slack", category: "communication", transport: "http", description: "Search messages.", required_env: [], installed: false },
+    { id: "github", name: "GitHub", category: "development", transport: "streamable_http", description: "Work with repositories.", required_env: ["GITHUB_TOKEN"], installed: false, can_activate: true, status: "available" },
+    { id: "slack", name: "Slack", category: "communication", transport: "stdio", description: "Search messages.", required_env: [], installed: false, can_activate: false, status: "available" },
+    { id: "notion", name: "Notion", category: "productivity", transport: "streamable_http", description: "Find pages.", required_env: [], installed: false, can_activate: true, status: "needs_oauth", oauth_provider: "mcp.notion", oauth_scopes: ["pages:read"] },
   ];
+  const delegatedID = randomUUID();
+  await page.context().route("https://mcp-oauth.invalid/consent", route => {
+    Object.assign(servers[2], { status: "available", oauth_connection_id: delegatedID });
+    return route.fulfill({ status: 200, contentType: "text/html", body: "<title>Consent</title>" });
+  });
   const state = { extensions: [], revoke: false, invalid: false, writes: 0 };
   await page.route("**/bff/v1/**", async route => {
     const req = route.request(), u = new URL(req.url()), path = u.pathname.slice("/bff/v1".length);
@@ -33,16 +39,32 @@ async function fixture(page) {
     if (path === "/me") return reply({ user: { id: "owner", tenant_id: "org" }, dot: { id: "dot" }, primary_session: session });
     if (path === "/agents") return reply([dot, owned]);
     if (path === "/connectors") return reply({ configured_providers: [], connections: [] });
+    if (path === "/connectors/mcp.notion/authorize") {
+      assert.equal(req.method(), "POST");
+      assert.deepEqual(req.postDataJSON(), { account_label: "" });
+      return reply({ authorize_url: "https://mcp-oauth.invalid/consent" });
+    }
+    if (path === "/connectors/" + delegatedID) {
+      assert.equal(req.method(), "DELETE");
+      delete servers[2].oauth_connection_id;
+      servers[2].status = "needs_oauth";
+      return route.fulfill({ status: 204 });
+    }
     if (path === "/mcp/catalog") {
       assert.equal(req.headers().authorization, "Bearer test");
       return reply({ servers });
     }
     if (path === "/mcp/catalog/github/install") {
       assert.equal(req.headers().authorization, "Bearer test");
+      if (req.method() === "DELETE") {
+        assert(servers[0].registered);
+        Object.assign(servers[0], { installed: false, registered: false, status: "available", agent_ids: [] });
+        return route.fulfill({ status: 204 });
+      }
       assert.equal(req.method(), "POST");
-      assert.deepEqual(req.postDataJSON(), {});
+      assert.deepEqual(req.postDataJSON(), { activate: true, agent_ids: [agent] });
       assert(!servers[0].installed);
-      servers[0].installed = true;
+      Object.assign(servers[0], { registered: true, installed: true, status: "policy_ready", agent_ids: [agent] });
       return reply(servers[0]);
     }
     if (path.startsWith("/agents/")) {
@@ -112,16 +134,31 @@ async function main() {
     if (!live) {
       await button("Connections").click();
       await page.getByRole("tab", { name: "Plugins & MCP" }).click();
-      await button("Install GitHub").waitFor();
+      await button("Enable GitHub for selected agents").waitFor();
       await page.getByLabel("Category", { exact: true }).selectOption("development");
-      assert.equal(await button("Install Slack").count(), 0);
+      assert.equal(await button("Save Slack").count(), 0);
       const github = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "GitHub", exact: true }) });
       await github.getByText("GITHUB_TOKEN").waitFor();
-      await button("Install GitHub").click();
-      await github.getByText("Installed", { exact: true }).waitFor();
-      assert.equal(await button("Install GitHub").count(), 0);
+      await github.getByRole("checkbox").nth(1).check();
+      await button("Enable GitHub for selected agents").click();
+      await github.getByText("Policy enabled", { exact: true }).waitFor();
+      await button("Remove GitHub registration").click();
+      await github.getByText("Available", { exact: true }).waitFor();
+      assert.equal(await github.getByRole("checkbox").nth(1).isChecked(), false);
       await page.getByLabel("Category", { exact: true }).selectOption("");
-      await button("Install Slack").waitFor();
+      await button("Save Slack").waitFor();
+      await page.getByText("pages:read", { exact: true }).waitFor();
+      assert.equal(await button("Enable Notion for selected agents").count(), 0);
+      const next = page.waitForEvent("popup");
+      await button("Connect Notion MCP").click();
+      const popup = await next;
+      await popup.waitForURL("https://mcp-oauth.invalid/consent");
+      await popup.close();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await button("Enable Notion for selected agents").waitFor();
+      await button("Revoke Notion MCP").click();
+      await button("Connect Notion MCP").waitFor();
+      assert.equal(await button("Enable Notion for selected agents").count(), 0);
     }
     await button("Agent Hub").click();
     await button("Plugins").click();

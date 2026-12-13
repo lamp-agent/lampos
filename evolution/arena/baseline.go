@@ -26,12 +26,21 @@ type baselines struct {
 	entries map[[32]byte]*baselineEntry
 }
 
+// Never use a score's label to decide how to run a trial. The deployment
+// injects the policy, and only suites with tool fixtures depend on it.
+func toolReplay(q evo.ArenaRequest) string {
+	if q.AgentSuite.HasToolFixtures() {
+		return string(q.ToolReplayPolicy)
+	}
+	return ""
+}
+
 func (b *baselines) get(ctx context.Context, q evo.ArenaRequest, run func() measurements) (measurements, error) {
 	if q.CampaignID == "" {
 		return run(), ctx.Err()
 	}
 	hash := sha256.New()
-	if err := json.NewEncoder(hash).Encode([]any{q.CampaignID, q.Owner, q.AgentID, q.BaselineVersion, q.Baseline, q.Cases}); err != nil {
+	if err := json.NewEncoder(hash).Encode([]any{q.CampaignID, q.Owner, q.AgentID, q.BaselineVersion, q.Baseline, q.Cases, q.AgentSuite, partitionName(q.TrainingPartition), toolReplay(q), q.FeedbackGate}); err != nil {
 		return measurements{}, err
 	}
 	var key [32]byte

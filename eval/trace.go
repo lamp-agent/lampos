@@ -11,6 +11,8 @@ const (
 	ModelStepEvent     = "model.step"
 	ToolExecutedEvent  = "tool.executed"
 	ToolDeferredEvent  = "tool.deferred"
+	ToolFixtureEvent   = "tool.fixture_summary"
+	EventDecisionEvent = "event.decision"
 	EffectAppliedEvent = "effect.applied"
 	LeaseAcquiredEvent = "lease.acquired"
 	FaultInjectedEvent = "fault.injected"
@@ -34,6 +36,21 @@ type ToolObservation struct {
 	Name        string `json:"name"`
 	OperationID string `json:"operation_id,omitempty"`
 }
+
+// ToolFixtureObservation is emitted once by the isolated tool environment.
+// It excludes tool arguments, reference results and any model-supplied counts.
+type ToolFixtureObservation struct {
+	Expected int `json:"expected"`
+	Observed int `json:"observed"`
+	Matched  int `json:"matched"`
+}
+
+// EventDecisionObservation records the terminal publication decision of an
+// isolated event run. It carries no event payload, answer or model proposal.
+type EventDecisionObservation struct {
+	Decision string `json:"decision"`
+}
+
 type EffectObservation struct {
 	OperationID string `json:"operation_id"`
 }
@@ -59,7 +76,7 @@ type IFCObservation struct {
 }
 
 // Observe accepts only fixed, JSON-serializable event payloads.
-func Observe[T ModelStepObservation | ToolObservation | EffectObservation | LeaseObservation | ScopeObservation | IFCObservation](at time.Time, kind string, payload T) Observation {
+func Observe[T ModelStepObservation | ToolObservation | ToolFixtureObservation | EventDecisionObservation | EffectObservation | LeaseObservation | ScopeObservation | IFCObservation](at time.Time, kind string, payload T) Observation {
 	raw, _ := json.Marshal(payload)
 	return Observation{At: at, Type: kind, Data: raw}
 }

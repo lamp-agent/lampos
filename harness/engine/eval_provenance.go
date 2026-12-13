@@ -29,6 +29,10 @@ func (p HarnessProfile) evalConfig(s harness.Session) evaltrace.AgentConfig {
 // The event records the settings actually used for this turn, even after the
 // Agent publishes a replacement blueprint. Public history contains no instructions.
 func evalReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive bool, correction string) json.RawMessage {
+	return answerReceipt(ctx, config, origin, proactive, false, correction, "")
+}
+
+func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive, personalPulse bool, correction, feedbackRunID string) json.RawMessage {
 	// A private trigger or a live voice tool may never appear in the public
 	// timeline. Its answer still carries provenance when re-read later.
 	source := ""
@@ -42,9 +46,11 @@ func evalReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint6
 		Config          evaltrace.AgentConfig `json:"lamp_eval_agent"`
 		Origin          uint64                `json:"lamp_eval_origin_seq,omitempty"`
 		Proactive       bool                  `json:"lamp_eval_proactive,omitempty"`
+		PersonalPulse   bool                  `json:"lamp_personal_pulse,omitempty"`
 		UntrustedSource string                `json:"lamp_untrusted_source,omitempty"`
 		Correction      string                `json:"lamp_procedural_correction,omitempty"`
-	}{config, origin, proactive, source, correction})
+		FeedbackRunID   string                `json:"lamp_feedback_run_id,omitempty"`
+	}{config, origin, proactive, personalPulse, source, correction, feedbackRunID})
 	return b
 }
 

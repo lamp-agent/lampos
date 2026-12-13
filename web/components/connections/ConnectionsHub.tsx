@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { agentName, type AgentDefinition } from "../../lib/agents";
+import { agentName, defaultAgent, type AgentDefinition } from "../../lib/agents";
 import { api, errorMessage, jsonBody } from "../../lib/gateway";
+import { googleRead, type ConnectorCatalog, type OAuthConnection } from "../../lib/connectorSnapshots";
 import { changeExtension, inventory, manifestLimit, pluginError, slots, type PluginScope } from "../../lib/plugins";
 import { Icon } from "../workbench/Symbol";
 import { StudioHeader } from "../workbench/StudioHeader";
@@ -31,19 +32,6 @@ const channelProviders = [
   { id: "email", label: "Email", icon: "archive" },
 ];
 
-interface OAuthConnection {
-  id: string;
-  provider: string;
-  account_label: string;
-  scopes: string[];
-  status: string;
-}
-
-interface ConnectorCatalog {
-  connections: OAuthConnection[];
-  configured_providers: string[];
-}
-
 interface ChannelBinding {
   id: string;
   provider: string;
@@ -65,7 +53,24 @@ interface MCPServer {
   description: string;
   required_env: string[];
   installed: boolean;
+  registered?: boolean;
+  can_activate?: boolean;
+  agent_ids?: string[];
+  oauth_provider?: string;
+  oauth_connection_id?: string;
+  oauth_scopes?: string[];
+  status?: keyof typeof mcpAccess;
 }
+
+const mcpAccess = {
+  available: ["Available", "Save this server for your workspace. An operator must approve its connection first."],
+  registered: ["Saved", "Your preference is saved. The server is inactive."],
+  managed: ["Managed", "Your deployment supplies the connection. Agent permissions still apply."],
+  extension_only: ["Extension only", "This package has no active outbound connection."],
+  needs_agent: ["Needs agent access", "Add this server ID to an approved agent’s MCP policy."],
+  needs_oauth: ["Sign-in required", "Authorize the approved scopes for this MCP server. Agent access is managed separately."],
+  policy_ready: ["Policy enabled", "The runtime checks the connection and tool permissions on each personal turn."],
+} as const;
 
 const loadConnectors = (signal: AbortSignal) => api<ConnectorCatalog>("/connectors", { signal });
 const loadChannels = (signal: AbortSignal) => api<ChannelCatalog>("/channels", { signal });
@@ -134,28 +139,92 @@ function oauthDestination(value: string) {
   return url.href;
 }
 
-function OAuthConnectors() {
-  const { data, loading, error, reload } = useCatalog(loadConnectors);
+type OAuthProvider = (typeof oauthProviders)[number];
+
+function AddAccount({ provider, accounts, busy, onConnect }: {
+  provider: OAuthProvider;
+  accounts: OAuthConnection[];
+  busy: string;
+  onConnect: (provider: OAuthProvider, label: string, replaceID?: string, scopes?: string[]) => Promise<void>;
+}) {
+  const [label, setLabel] = useState("");
+  const [scope, setScope] = useState("");
+  const value = label.trim();
+  const duplicate = accounts.some(account => account.account_label === value);
+  const invalid = new TextEncoder().encode(value).length > 160 || /[\p{Cc}\p{Cf}]/u.test(value);
+  const hint = invalid ? "Choose a shorter label without control characters."
+    : duplicate ? "Use a different label to add another account."
+    : value ? "Use this label when asking Lumi to select an account." : "Leave blank to use as the default account.";
+  return <form className="connection-add-account" onSubmit={event => {
+    event.preventDefault();
+    if (!busy && !duplicate && !invalid) void onConnect(provider, value, undefined, scope ? [scope] : undefined);
+  }}>
+    <label htmlFor={`account-label-${provider.id}`}>Account label</label>
+    <input id={`account-label-${provider.id}`} maxLength={160} value={label} autoComplete="off"
+      aria-describedby={`account-help-${provider.id}`} placeholder="Work or personal"
+      onChange={event => setLabel(event.currentTarget.value)} />
+    <small id={`account-help-${provider.id}`}>{hint}</small>
+    {provider.id === "google" && <>
+      <label className="studio-field">
+        <span>Google permissions</span>
+        <select value={scope} onChange={event => setScope(event.target.value)} disabled={Boolean(busy)}>
+          <option value="">Workspace defaults</option>
+          <option value={googleRead.events}>Calendar events · Read only</option>
+          <option value={googleRead.calendar}>Calendar · Read only</option>
+          <option value={googleRead.mail}>Gmail · Read only</option>
+        </select>
+      </label>
+      <small>{scope
+        ? "The workspace must allow this permission. Review Google's consent screen before connecting."
+        : "To use a scheduled snapshot, connect a separate read-only account."}</small>
+    </>}
+    <button type="submit" className="studio-button" disabled={Boolean(busy) || duplicate || invalid}
+      aria-label={`Connect ${provider.label}`}>
+      <Icon name="plug" size={16} /> {busy === provider.id ? "Opening…" : accounts.length ? "Add account" : "Connect"}
+    </button>
+  </form>;
+}
+
+type SignInProvider = Pick<OAuthProvider, "id" | "label">;
+type AccountSummary = Pick<OAuthConnection, "id" | "provider" | "account_label" | "status">;
+
+function useOAuthActions(reload: () => Promise<void>, connections?: AccountSummary[]) {
   const work = useRef<AbortController | null>(null);
-  const awaitingReturn = useRef(false);
+  const awaitingReturn = useRef<{ provider: SignInProvider; label: string; previousID?: string } | null>(null);
   const [busy, setBusy] = useState("");
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [link, setLink] = useState<{ url: string; label: string }>();
 
   useEffect(() => {
+    const pending = awaitingReturn.current;
+    if (pending && connections?.some(account => account.provider === pending.provider.id &&
+        account.account_label === pending.label && account.status === "ACTIVE" && account.id !== pending.previousID)) {
+      awaitingReturn.current = null;
+      setLink(undefined);
+      setNotice(`${pending.provider.label} account connected.`);
+    }
+  }, [connections]);
+
+  useEffect(() => {
     function onFocus() {
       if (!work.current && awaitingReturn.current) void reload();
     }
     window.addEventListener("focus", onFocus);
+    // The callback carries no identity or grant. Only a fresh authenticated
+    // catalog read can mark an account connected.
+    const updates = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("lamp-connector-updates") : null;
+    updates?.addEventListener("message", onFocus);
     return () => {
+      updates?.close();
       window.removeEventListener("focus", onFocus);
       work.current?.abort();
     };
   }, [reload]);
 
-  async function connect(provider: (typeof oauthProviders)[number]) {
+  async function connect(provider: SignInProvider, accountLabel: string, replaceID?: string, scopes?: string[]) {
     if (work.current) return;
+    awaitingReturn.current = null;
     const controller = new AbortController();
     work.current = controller;
     setBusy(provider.id);
@@ -165,15 +234,17 @@ function OAuthConnectors() {
     const popup = window.open("about:blank", "_blank");
     if (popup) popup.opener = null;
     try {
-      const result = await api<{ authorize_url: string }>(`/connectors/${provider.id}/authorize`, {
-        ...jsonBody({}), signal: controller.signal, redirect: "error",
+      const result = await api<{ authorize_url: string }>(`/connectors/${encodeURIComponent(provider.id)}/authorize`, {
+        ...jsonBody({ account_label: accountLabel, replace_connection_id: replaceID, scopes }),
+        signal: controller.signal, redirect: "error",
       });
       if (controller.signal.aborted) {
         popup?.close();
         return;
       }
       const url = oauthDestination(result.authorize_url);
-      awaitingReturn.current = true;
+      if (provider.id.startsWith("mcp.") && !url.startsWith("https://")) throw new Error("MCP sign-in requires HTTPS.");
+      awaitingReturn.current = { provider, label: accountLabel, previousID: replaceID };
       if (popup && !popup.closed) {
         popup.location.replace(url);
         setNotice(`Finish connecting ${provider.label} in the sign-in tab.`);
@@ -191,7 +262,7 @@ function OAuthConnectors() {
     }
   }
 
-  async function revoke(connection: OAuthConnection) {
+  async function revoke(connection: Pick<OAuthConnection, "id">) {
     if (work.current) return;
     const controller = new AbortController();
     work.current = controller;
@@ -216,22 +287,40 @@ function OAuthConnectors() {
     }
   }
 
+  const feedback = <>
+    {issue && <p className="connection-feedback connection-error" role="alert">{issue}</p>}
+    {notice && <p className="connection-feedback" role="status">{notice}</p>}
+    {link && <a className="studio-button" href={link.url} target="_blank" rel="noopener noreferrer">
+      Continue to {link.label} <Icon name="arrow" size={15} />
+    </a>}
+  </>;
+  return { busy, connect, revoke, feedback };
+}
+
+function OAuthConnectors() {
+  const { data, loading, error, reload } = useCatalog(loadConnectors);
+  const { busy, connect, revoke, feedback } = useOAuthActions(reload, data?.connections);
+  const delegated = data?.connections.filter(row => row.provider.startsWith("mcp.") && row.status === "ACTIVE") ?? [];
   return <>
     <div className="connection-toolbar">
       <div><h2>Connected accounts</h2><p>Choose which services your agents can use.</p></div>
       <Refresh noun="connectors" run={reload} disabled={loading || Boolean(busy)} />
     </div>
     <CatalogFeedback loading={loading && !data} error={error} noun="connectors" />
-    {issue && <p className="connection-feedback connection-error" role="alert">{issue}</p>}
-    {notice && <p className="connection-feedback" role="status">{notice}</p>}
-    {link && <a className="studio-button" href={link.url} target="_blank" rel="noopener noreferrer">
-      Continue to {link.label} <Icon name="arrow" size={15} />
-    </a>}
+    {feedback}
+    {delegated.length > 0 && <ul className="connection-account-list" aria-label="Delegated MCP accounts">
+      {delegated.map(row => <li key={row.id}>
+        <strong>{row.provider}</strong>
+        <button type="button" className="connection-text-action" disabled={Boolean(busy)}
+          aria-label={`Revoke ${row.provider}`} onClick={() => void revoke(row)}>Revoke</button>
+      </li>)}
+    </ul>}
     {data && <div className="connection-grid">
       {oauthProviders.map(provider => {
         const configured = data.configured_providers.includes(provider.id);
         const accounts = data.connections.filter(item => item.provider === provider.id && item.status.toLowerCase() !== "revoked");
-        return <article className="studio-panel connection-card" key={provider.id}>
+        return <article className="studio-panel connection-card connection-provider" key={provider.id}
+          data-connected={accounts.length > 0}>
           <header className="connection-card-head">
             <span className="connection-icon"><Icon name={provider.icon} size={21} /></span>
             <Configured ready={configured} />
@@ -241,7 +330,7 @@ function OAuthConnectors() {
             {accounts.map(account => <li key={account.id}>
               <div className="connection-record">
                 <div className="connection-record-title">
-                  <strong>{account.account_label || `${provider.label} account`}</strong>
+                  <strong><bdi>{account.account_label || "Default account"}</bdi></strong>
                   <span className="studio-badge" data-tone={account.status.toLowerCase() === "active" ? "success" : undefined}>
                     {statusLabel(account.status)}
                   </span>
@@ -250,16 +339,18 @@ function OAuthConnectors() {
                   {account.scopes.map(scope => <li key={scope}><code>{scope}</code></li>)}
                 </ul>}
               </div>
-              <button type="button" className="connection-text-action" aria-label={`Revoke ${account.account_label || provider.label}`}
-                disabled={Boolean(busy)} onClick={() => void revoke(account)}>{busy === account.id ? "Revoking…" : "Revoke"}</button>
+              <div className="connection-actions">
+                {configured && <button type="button" className="connection-text-action connection-reconnect"
+                  aria-label={`Reconnect ${provider.label} ${account.account_label || "default account"}`} disabled={Boolean(busy)}
+                  onClick={() => void connect(provider, account.account_label, account.id, provider.id === "google" ? account.scopes : undefined)}>Reconnect</button>}
+                <button type="button" className="connection-text-action" aria-label={`Revoke ${account.account_label || provider.label}`}
+                  disabled={Boolean(busy)} onClick={() => void revoke(account)}>{busy === account.id ? "Revoking…" : "Revoke"}</button>
+              </div>
             </li>)}
           </ul>}
           <footer className="connection-card-foot">
             {configured
-              ? <button type="button" className="studio-button" disabled={Boolean(busy)}
-                aria-label={`Connect ${provider.label}`} onClick={() => void connect(provider)}>
-                <Icon name="plug" size={16} /> {busy === provider.id ? "Opening…" : "Connect"}
-              </button>
+              ? <AddAccount key={accounts.length} provider={provider} accounts={accounts} busy={busy} onConnect={connect} />
               : <p>Ask your administrator to set up {provider.label}.</p>}
           </footer>
         </article>;
@@ -324,7 +415,7 @@ function MessagingChannels() {
 
 const pluginCatalogError = (err: unknown) => pluginError(err, false);
 
-function MCPHub() {
+function MCPHub({ owned }: { owned: AgentDefinition[] }) {
   const { data, loading, error, reload } = useCatalog(loadMCPServers);
   const [category, setCategory] = useState("");
   const [installing, setInstalling] = useState("");
@@ -332,17 +423,22 @@ function MCPHub() {
   const work = useRef<AbortController | null>(null);
   useEffect(() => () => work.current?.abort(), []);
   const servers = data?.servers ?? [];
+  const oauth = useOAuthActions(reload, servers.flatMap(server => server.oauth_provider && server.oauth_connection_id &&
+    server.status !== "needs_oauth" ? [{ id: server.oauth_connection_id, provider: server.oauth_provider,
+      account_label: "", status: "ACTIVE" }] : []));
+  const disabled = loading || Boolean(installing || oauth.busy);
   const categories = [...new Set(servers.map(server => server.category))].sort();
 
-  async function install(server: MCPServer) {
-    if (work.current || server.installed) return;
+  async function update(server: MCPServer, action: "save" | "activate" | "remove", ids?: string[]) {
+    if (work.current) return;
     const controller = new AbortController();
     work.current = controller;
     setInstalling(server.id);
     setIssue("");
     try {
       await api(`/mcp/catalog/${encodeURIComponent(server.id)}/install`, {
-        ...jsonBody({}), signal: controller.signal,
+        ...(action === "remove" ? { method: "DELETE" } : jsonBody(action === "activate" ? { activate: true, agent_ids: ids } : {})),
+        signal: controller.signal,
       });
       if (!controller.signal.aborted) await reload();
     } catch (err) {
@@ -366,32 +462,72 @@ function MCPHub() {
             {categories.map(value => <option key={value} value={value}>{statusLabel(value)}</option>)}
           </select>
         </div>
-        <Refresh noun="MCP servers" run={reload} disabled={loading || Boolean(installing)} />
+        <Refresh noun="MCP servers" run={reload} disabled={disabled} />
       </div>
     </div>
     <CatalogFeedback loading={loading && !data} error={error} noun="MCP servers" />
+    {oauth.feedback}
     {issue && <p className="connection-feedback connection-error" role="alert">{issue}</p>}
     {data && <div className="connection-grid" aria-label="MCP servers">
       {servers.filter(server => !category || server.category === category).map(server =>
         <article key={server.id} className="studio-panel connection-card">
           <header className="connection-card-head">
             <span className="connection-icon"><Icon name="plug" size={21} /></span>
-            {server.installed && <span className="studio-badge" data-tone="success"><Icon name="check" size={13} /> Installed</span>}
+            {server.status ? <span className="studio-badge" data-tone={server.status === "policy_ready" ? "success" : undefined}>
+              {mcpAccess[server.status]?.[0] ?? "Unknown"}
+            </span> : server.installed && <span className="studio-badge">Installed</span>}
           </header>
           <div className="connection-card-title"><h3>{server.name}</h3><p>{server.description}</p></div>
           <dl className="connection-details">
             <div><dt>Category</dt><dd>{statusLabel(server.category)}</dd></div>
             <div><dt>Transport</dt><dd>{server.transport}</dd></div>
+            {!!server.oauth_scopes?.length && <div><dt>OAuth scopes</dt><dd>
+              <ul className="connection-scopes">{server.oauth_scopes.map(scope => <li key={scope}><code>{scope}</code></li>)}</ul>
+            </dd></div>}
             {!!server.required_env?.length && <div><dt>Required env</dt><dd>
               <ul className="connection-scopes">{server.required_env.map(name => <li key={name}><code>{name}</code></li>)}</ul>
             </dd></div>}
           </dl>
-          {!server.installed && <footer className="connection-card-foot">
-            <button type="button" className="studio-button" disabled={loading || Boolean(installing)}
-              aria-label={`Install ${server.name}`} onClick={() => void install(server)}>
-              <Icon name="plus" size={16} /> {installing === server.id ? "Installing…" : "Install"}
-            </button>
-          </footer>}
+          <footer className="connection-card-foot">
+            {server.status && <p>{server.can_activate && server.status === "available"
+              ? "Choose who can use this server during your personal turns." : mcpAccess[server.status]?.[1]}</p>}
+            {server.oauth_provider === `mcp.${server.id}` && <div className="connection-actions">
+              <button type="button" className="studio-button" disabled={disabled} onClick={() =>
+                void oauth.connect({ id: `mcp.${server.id}`, label: `${server.name} MCP` }, "", server.oauth_connection_id)}>
+                <Icon name="key" size={16} /> {server.oauth_connection_id ? "Reconnect" : "Connect"} {server.name} MCP
+              </button>
+              {server.oauth_connection_id && <button type="button" className="connection-text-action" disabled={disabled}
+                aria-label={`Revoke ${server.name} MCP`} onClick={() => server.oauth_connection_id &&
+                  void oauth.revoke({ id: server.oauth_connection_id })}>Revoke</button>}
+            </div>}
+            {server.can_activate && server.status !== "needs_oauth" && <form className="connection-mcp-access" key={JSON.stringify(server.agent_ids ?? [])}
+              onSubmit={event => {
+                event.preventDefault();
+                const ids = new FormData(event.currentTarget).getAll("agent").map(String);
+                if (!ids.length || ids.length > 32) return setIssue("Choose between 1 and 32 agents.");
+                void update(server, "activate", ids);
+              }}>
+              <fieldset disabled={disabled}>
+                <legend>Agents allowed to use <code>{server.id}</code></legend>
+                {[defaultAgent, ...owned.map(a => a.agent_id)].map(id =>
+                  <label key={id}><input type="checkbox" name="agent" value={id}
+                    defaultChecked={server.agent_ids?.includes(id) ?? false} /> {agentName(id)}</label>)}
+              </fieldset>
+              <button type="submit" className="studio-button" disabled={disabled}
+                aria-label={`Enable ${server.name} for selected agents`}>
+                <Icon name="check" size={16} /> Enable for selected agents
+              </button>
+            </form>}
+            {!server.can_activate && !server.installed &&
+            <button type="button" className="studio-button" disabled={disabled}
+              aria-label={`${server.status ? "Save" : "Install"} ${server.name}`} onClick={() => void update(server, "save")}>
+              <Icon name="plus" size={16} /> {installing === server.id ? "Saving…" : server.status ? "Save" : "Install"}
+            </button>}
+            {server.registered && <button type="button" className="studio-button" data-variant="danger"
+              disabled={disabled} aria-label={`Remove ${server.name} registration`} onClick={() => void update(server, "remove")}>
+              <Icon name="trash" size={16} /> Remove registration
+            </button>}
+          </footer>
         </article>)}
     </div>}
   </>;
@@ -529,7 +665,7 @@ function Plugins({ definitions, userId }: { definitions: AgentDefinition[]; user
   const owned = definitions.filter(agent => agent.owner_user_id === userId && agent.visibility !== "SYSTEM");
   const agent = selected === "" ? "" : owned.find(entry => entry.agent_id === selected)?.agent_id ?? owned[0]?.agent_id ?? "";
   return <>
-    <MCPHub />
+    <MCPHub owned={owned} />
     {owned.length > 0 && <label className="studio-field connection-agent-select">
       <span>Plugin scope</span>
       <select value={agent} onChange={event => setSelected(event.target.value)}>

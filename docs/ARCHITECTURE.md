@@ -1,6 +1,14 @@
 # LampOS Architecture
 
-LampOS is a multi-tenant Personal Agent Operating System that runs personal companions (default: **Lumi**) and specialist agents for individuals and teams. Each conversation belongs to an agent whose canonical history and published blueprint govern every turn under active tenant authority. Tool outputs, generated artifacts, and UI projections carry their own identities and access checks.
+LampOS is a multi-tenant Agent platform. A creator publishes a blueprint and test suites. A business server calls the Agent API on behalf of an authenticated user. The runtime owns the canonical execution history, scoped model context, checkpoints and tool receipts. The business application owns its IM records, delivery state and rendering. A UI cursor and a run journal sequence are never interchangeable.
+
+**Lumi** is a consumer of this platform. Its BFF can select an ordinary registered companion, maintains a separate [IM ledger](LUMI_IM.md), and calls the Gateway over HTTP. Existing `dot-default` conversations retain their identity. Application credentials grant runtime access to the associated Agent. Creator controls for suites, evaluation jobs and rollout require a separate creator identity.
+
+The [creator example](../examples/business-sdk/creator_loop.py) exercises this separation. [Platform acceptance](../deploy/tests/creator_platform.py) tests the five-process path, including retries, holdout isolation, negative feedback, rollback, later promotion and a separate Lumi registration. The test model is deterministic.
+
+The [business server example](../examples/business-server/README.md) runs outside the platform with an application key and its own message store. It can serve a custom specialist or the registered Lumi companion. Only the application maps its login to an external user and room.
+
+For a creator's tool evaluation, the [trial driver](../gateway/eval_fixture_tools.go) copies the allowed catalog of the pinned release into an isolated session. The copy contains schemas and descriptions only. Each synthetic response requires a matching invocation in its specified turn. The [grader](../eval/graders/trajectory.go) compares per-step proposals with dispatch observations. [Arena](../evolution/arena/fixture_checks.go) checks the resulting evidence for training and held-out cases before rollout. Live HTTP and gRPC endpoints are outside that trial environment.
 
 ## Service map
 
@@ -45,7 +53,9 @@ At stream admission the gateway bounds the connection by the remaining verified 
 | Evolution campaigns | PostgreSQL stores idempotent triggers, leased stages, immutable candidate blueprints, evidence receipts and cohort outcomes. Skills use create-only CAS writes. The watchdog fences revoked revisions and switches routing in one transaction. |
 | Interactive surfaces | Plan changes, swarm results and canvas revisions use the same run and session fences. Human canvas saves use revision preconditions. Private previews and generated media use scoped, limited-lived access. Persisted UI projections hold durable references. |
 
-PostgreSQL migrations run in numerical order from 0001 through [0030](../deploy/postgres/migrations/0030_owner_mcp_servers.up.sql). Compose mounts the up files for a fresh volume. Apply ordered migrations explicitly to a database you manage. Replicated run execution, scheduler admissions and transactional business events use PostgreSQL. [PostgreSQL migrations](../deploy/postgres/migrations) · [Deployment configuration](../deploy/configs)
+PostgreSQL migrations run in numerical order from 0001 through [0040](../deploy/postgres/migrations/0040_business_briefing_reviews.up.sql). On a fresh volume the [Compose initializer](../deploy/compose/init-postgres.sh) verifies the sequence and applies only the up migrations. For an existing database, stop writers and follow the [0040 upgrade guide](UPGRADE_0040.md). Replicated run execution, scheduler admissions and transactional business events use PostgreSQL. [PostgreSQL migrations](../deploy/postgres/migrations) · [Deployment configuration](../deploy/configs)
+
+See [dispatch and lock budgets](DISPATCH.md), [checkpoint compatibility](RUN_CHECKPOINTS.md), [provider continuations](../providers/CONTINUATIONS.md), [outbound MCP](../harness/mcp/README.md) and [connector events](CONNECTOR_EVENTS.md) for operational constraints.
 
 ## Production boundaries
 

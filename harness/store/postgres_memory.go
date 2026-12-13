@@ -23,14 +23,32 @@ func (p *Postgres) Put(ctx context.Context, f harness.Memory) error {
 	if err := tx.QueryRowContext(ctx, pgOwnedDot+" AND d.id=$3 FOR NO KEY UPDATE OF u", tenantDigest(f.Owner.TenantID), f.Owner.UserID, f.DotID).Scan(&dot); err != nil {
 		return pgError(err)
 	}
+	if f.SourceSessionID != "" {
+		source, err := pgSession(ctx, tx, f.Owner, f.SourceSessionID, " FOR SHARE")
+		if err != nil {
+			return err
+		}
+		page, err := pgEventPage(ctx, tx, source, f.SourceStart-1, false, 1)
+		if err != nil {
+			return err
+		}
+		if err := checkFactOrigin(f, source, page); err != nil {
+			return err
+		}
+	}
 	// Conditional conflict updates prevent reassigning a fact to another Dot.
 	// Editing a fact invalidates any vector derived from its previous contents.
 	var id string
-	err = tx.QueryRowContext(ctx, `INSERT INTO memories(id,dot_id,content,scope,agent_id) VALUES($1,$2,$3,$4,NULLIF($5,''))
+	err = tx.QueryRowContext(ctx, `INSERT INTO memories(id,dot_id,content,scope,agent_id,source_session_id,source_start_seq,source_end_seq)
+		VALUES($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7::bigint,0),NULLIF($7::bigint,0))
 		ON CONFLICT(id) DO UPDATE SET content=EXCLUDED.content,
 		embedding=CASE WHEN memories.content=EXCLUDED.content THEN memories.embedding END
 		WHERE memories.superseded_at IS NULL AND memories.dot_id=EXCLUDED.dot_id AND memories.scope=EXCLUDED.scope
- AND memories.agent_id IS NOT DISTINCT FROM EXCLUDED.agent_id RETURNING id`, f.ID, dot, f.Fact, f.Scope, f.AgentID).Scan(&id)
+		AND memories.agent_id IS NOT DISTINCT FROM EXCLUDED.agent_id
+		AND memories.source_session_id IS NOT DISTINCT FROM EXCLUDED.source_session_id
+		AND memories.source_start_seq IS NOT DISTINCT FROM EXCLUDED.source_start_seq
+		AND memories.source_end_seq IS NOT DISTINCT FROM EXCLUDED.source_end_seq
+		RETURNING id`, f.ID, dot, f.Fact, f.Scope, f.AgentID, nilID(f.SourceSessionID), f.SourceStart).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ErrConflict
 	}

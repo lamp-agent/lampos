@@ -21,24 +21,37 @@
 
 ---
 
-**LampOS** gives each user a persistent personal agent, **Lumi**, and a team of specialists. Talk to Lumi, connect the accounts it can use, and review its proposed actions from the web workbench or a messaging channel.
+**LampOS is a platform for creating, running and improving agents.** Publish an agent, test it against multi-turn conversations and compare revisions before a limited rollout. Your application server calls the Agent API and owns its customer-facing messages and presentation.
 
-Run the Go services together as `lampd` on a laptop or deploy them separately on Kubernetes. PostgreSQL holds conversation history and execution leases so another worker can resume an interrupted run.
+**Lumi** is the personal companion app included in this repository. It uses the public Agent API and maintains its own message ledger. You can select a creator-published companion as its home conversation. Run the Go services together with `lampd` or deploy them independently on Kubernetes.
+
+## Build and improve an agent
+
+1. [Start the persistent workbench](#start-a-persistent-workbench). The Windows Personal demo enables the evaluation service. With plain Compose, set `LAMP_EMBED_EVOLUTION=1`. Use a configured inference provider to measure real behavior. The demo model only exercises the workflow.
+2. Create an agent in **Agent Hub** using the support triage example. In **Quality Studio**, publish the sample cases and inspect each answer, failure reason, step count and usage.
+3. Grant your server access under **Business apps**. Run the [standalone business server](examples/business-server/README.md) or use the [SDK examples](examples/business-sdk/README.md). The server owns its customer identities, IM history and rendering. For an agent with published business tools, test which calls it makes with simulated results before connecting live operations.
+4. Enable suggestion mode in **Evolution Lab**. Check training and holdout results before approving a trial. A suite with one distinct conversation supports baseline diagnosis only.
+
+[SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0040.md)
 
 ---
 
-## Live UI Showcase
+## A first session with Lumi
 
-Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Canvas 2D audio-reactive visualization**, and bundled editorial typography (**Instrument Serif** + **Plus Jakarta Sans** + **JetBrains Mono**) with instant **Dark / Light** theme switching and a **`⌘K` Command Palette**.
+The workbench loads a Three.js scene when you sign in, start a conversation or join a voice call. You can pause it. Reading and editing surfaces stay still. The screenshots below show a local Chrome session with the scripted planner and built-in call previews.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="LampOS Lumi Workbench" /><br/><sub><strong>Lumi Personal Workbench</strong> · Editorial chat, starter workflows, ⌘K palette &amp; live task dock</sub></td>
-    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="LampOS Voice & Video Studio" /><br/><sub><strong>Voice &amp; Video Studio</strong> · Dedicated LiveKit WebRTC multimodal hub with instant UI preview</sub></td>
+    <td width="50%"><img src="docs/assets/ui-login.png" alt="Open a workspace" /><br/><sub>Open a workspace</sub></td>
+    <td width="50%"><img src="docs/assets/ui-workbench.png" alt="Prepare the offline demo" /><br/><sub>Prepare the offline demo</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="LampOS Spatial Voice Call" /><br/><sub><strong>Spatial Full-Duplex Voice Call</strong> · 48-bar acoustic orb, live captions &amp; barge-in interrupt</sub></td>
-    <td width="50%"><img src="docs/assets/ui-video-call.png" alt="LampOS Screen Co-Pilot & Video Call" /><br/><sub><strong>Video Call &amp; Screen Co-Pilot</strong> · 16:9 shared screen, Lumi PiP orb &amp; floating control dock</sub></td>
+    <td width="50%"><img src="docs/assets/ui-choice.png" alt="Choose an audience" /><br/><sub>Choose an audience</sub></td>
+    <td width="50%"><img src="docs/assets/ui-canvas.png" alt="Edit the resulting canvas" /><br/><sub>Edit the resulting canvas</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/ui-voice-studio.png" alt="Choose how to share" /><br/><sub>Choose how to share</sub></td>
+    <td width="50%"><img src="docs/assets/ui-voice-call.png" alt="Preview a conversation" /><br/><sub>Preview a conversation</sub></td>
   </tr>
 </table>
 
@@ -60,42 +73,41 @@ Crafted with **Next.js 16**, **React 19**, **Tailwind CSS v4**, **Lucide**, **Ca
 
 ---
 
-## 60-Second Quickstart
+## Start a persistent workbench
 
-### Option 1 · One-Command Docker Compose (Recommended)
+**Existing database?** Follow [the upgrade guide for 0040](docs/UPGRADE_0040.md) before restarting. This upgrade requires a maintenance window.
 
-This starts PostgreSQL 17 with `pgvector`, Valkey 8, MinIO CAS, `lampd`, and the Next.js workbench.
+With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Windows or run `pwsh -File ./LampOS.ps1 -Interactive` to launch a persistent demo. See [Personal setup](docs/PERSONAL.md) for first sign-in and local Ollama.
+
+After signing in to the demo, click **Prepare demo** and send `/demo launch`. Choose **Team pilot**, submit your answer and open the canvas. Edit and save the draft. The scripted planner exercises the actual run and revision APIs. Other messages echo back.
+
+The local Compose stack runs PostgreSQL 17 with pgvector, Valkey 8, MinIO, `lampd` and the web client. The first build compiles MinIO from the pinned source in this repository. Only the API and web ports are published on loopback.
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
 cd lampos
 cp .env.example .env
-# Edit .env with your OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY
-docker compose up -d
+# Set OPENAI_API_KEY in .env, or set LAMP_DEMO_MODE=1 for deterministic replies.
+docker compose up -d --build --wait
+docker compose exec lampd sed -n 's/^LAMP_PERSONAL_BOOTSTRAP_TOKEN=//p' /app/var/identity/.env
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)** and sign in with handle `personal`!
+Open [the workbench](http://127.0.0.1:3000), use handle `personal`, and paste the private one-time ticket under **Add bootstrap token**. If you supplied your own `LAMP_PERSONAL_BOOTSTRAP_TOKEN`, use that value instead. To authorize another login, set a fresh random token of at least 32 bytes in `.env` and run `docker compose up -d --wait` again. Keep the app identity volume across upgrades.
 
-> **Optional profiles:** Add `--profile voice` for local LiveKit WebRTC SFU, `--profile tracing` for Jaeger OTLP traces, or use `deploy/configs/lamp.ollama.yaml` for 100% offline GPU inference with Ollama.
+- For local Ollama, set `LAMP_CONFIG_FILE=./deploy/configs/lamp.ollama.yaml` with demo mode off. Make the configured model reachable from the container.
+- For another provider, start from a clean checkout with Go 1.24+ and run `go run ./cmd/lampd init --provider anthropic` **instead of copying** `.env.example`. This creates independent signing and encryption keys, `.env`, a persistent `lamp.compose.yaml` and a local memory-only `lamp.local.yaml`. Configure the selected API key in `.env` and run Compose. Use the ticket from that file. Other presets include `gemini`, `openai`, `ollama` and `loopback`.
+- Compose applies ordered up migrations on an empty volume only. Back up existing databases and apply pending [migrations](deploy/postgres/migrations/) before upgrading. See [checkpoint upgrades](docs/RUN_CHECKPOINTS.md).
+- The optional `voice`, `tracing` and `search` profiles start infrastructure only. Configure the corresponding service addresses and credentials in your own profile before using them. Demo responses, scripted calls and fixture media do not measure real inference quality.
 
-### Option 2 · Interactive Zero-Boilerplate CLI (`lampd init`)
-
-Generate cryptographic Ed25519 signing keys, envelope KEKs, `.env`, and a validated `lamp.local.yaml` in one command:
-
-```bash
-go run ./cmd/lampd init --provider anthropic   # supports: openai | anthropic | gemini | ollama | loopback
-go run ./cmd/lampd --config lamp.local.yaml --roles=all
-```
-
-### Option 3 · Zero-API-Key Offline Workbench (30 Seconds)
-
-Try the full UI, Canvas co-editing, Plan/Swarm tracker, and Evolution Lab with zero external keys:
+### Local UI fixture without Docker
 
 ```bash
 go run ./cmd/lampd --config deploy/configs/lamp.loopback.yaml --roles=all
-# In a second terminal (Node 24+ recommended):
+# In a second terminal with Node 24
 cd web && npm ci && npm run dev
 ```
+
+This loopback-only profile accepts a local handle and keeps Agent history in memory. Use Compose for restart recovery.
 
 ---
 
@@ -105,50 +117,26 @@ cd web && npm ci && npm run dev
   <img src="docs/assets/lampos-architecture.svg" alt="LampOS Distributed Architecture" width="100%" />
 </p>
 
-Every service boundary is enforced in CI by [`internal/archtest`](internal/archtest/architecture_test.go) and documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and 28 Architecture Decision Records ([`docs/adr/`](docs/adr/)).
+CI checks package boundaries in [`internal/archtest`](internal/archtest/architecture_test.go). See the [architecture overview](docs/ARCHITECTURE.md) and [decision records](docs/adr/) for the service contracts.
 
 ---
 
-## Six SOTA Engineering Pillars
+## What runs where
 
-### 1. Stateless Horizontal Scale-Out & Hard Sandboxing
-- **PostgreSQL 17 + `pgvector` HNSW**: Single authoritative store with `halfvec(1536)` cosine HNSW index (`1.917 ms` on 6k vectors), stream archival watermarks, and zero-downtime migration linting (`0001`–`0030`).
-- **Fully Externalized Runtime State**: MCP Streamable HTTP sessions, Drill contexts, Edge peer routing, and Valkey Cluster (`ForEachMaster`) GDPR cache erasure run cleanly across replicated pods.
-- **Hardware-Isolated Sandboxes**: Default-deny networking with `egress_mode: filtered` across **Firecracker 1.18+ microVMs (`vsock` + `SO_PEERCRED` host guard)**, **gVisor `runsc`**, and Docker.
-- **Controlled Local Workstation Pairing (`lamp-edge`)**: Outbound Ed25519 Yamux tunnel with opt-in `--allow-write` (pre-mutation shadow checkpoints), `--allow-exec` (no-shell argv-digest Passport + HITL approval), and `--allow-preview-ports`.
-
-### 2. Multi-Provider Native Protocols & 4-Layer Bi-Temporal Memory
-- **Native Flagship Adapters**: First-class **Anthropic Messages** (4-breakpoint prompt caching + extended thinking), **Google Gemini** (chat + 1536-dim embeddings), **OpenAI Responses + Chat + Realtime**, and hardened **Ollama / vLLM / DeepSeek / Qwen** endpoints behind a deterministic role/cost **Smart Model Router**.
-- **4-Layer Cognitive Memory**:
-  1. **4 KiB Always-In-Prompt Core Block** (user persona & active preferences)
-  2. **Episodic Memory** (salience-weighted + `pgvector` HNSW cosine search)
-  3. **Procedural Memory** (reusable workflows woven from successful runs)
-  4. **Bi-Temporal Knowledge Graph** (`valid_from` / `valid_to` entities & edges queried via **2-hop Personalized PageRank + RRF fusion** and refined by **Sleep-Time Consolidation**).
-
-### 3. Hybrid Computer-Use & Full-Duplex LiveKit WebRTC
-- **Hybrid Browser & OS GUI Grounding**: Compact Accessibility Tree (`@eN` refs) fused with **Set-of-Mark (SoM)** visual overlays, real CDP mouse/keyboard events piercing closed Shadow DOM & OOPIF iframes, plus full **X11 / AT-SPI OS desktop control** and an upgraded **OSWorld** adapter.
-- **Full-Duplex LiveKit WebRTC Calls**: Sub-second bidirectional **Opus audio + VP8 video frames** over LiveKit SFU with adaptive noise-floor + ZCR multi-feature VAD, **EN/ZH semantic end-of-utterance (EOU) turn-taking**, barge-in cancellation, and per-call soft cost quotas.
-
-### 4. Bounded Recursive Self-Improvement (RSI 2.0)
-- **Sandbox-Verified Executable Skill Synthesis**: Automatically distills recurring failure modes into immutable CAS Python skills validated by a fail-closed AST linter and a **Linux namespace + `libseccomp` network-disabled verifier**.
-- **Counterfactual Rubric Mining**: Turns human `USER_REWIND`, mid-run `USER_STEER_CORRECTION`, and `HITL_ARGS_MODIFIED` actions into graded regression suites.
-- **Anti-Overfitting Pareto Arena & SPRT Canary**: Evaluates candidates across a **25% hidden holdout split** and 4-objective Pareto frontier (accuracy, safety, cost, latency), gating rollouts via **Newcombe-Wilson 95% CI** and **always-valid SPRT martingale** auto-rollback.
-- **Online Fast-Loop Reflexion**: Immediate intra-session self-critique recovery without polluting canonical history.
-
-### 5. Enterprise IAM, OAuth Token Vault & 24/7 IM Channels
-- **Native OIDC PKCE/JWKS SSO** and **Organization / Workspace RBAC** (`owner` / `admin` / `member` / `viewer`).
-- **Envelope-Encrypted Personal OAuth Token Vault**: Stores user tokens wrapped via KMS/local KEKs and mints short-lived, scope-narrowed tool leases on demand — raw refresh tokens never enter model context.
-- **Messaging connectors** accept authenticated events from Telegram, Slack, Discord, Feishu (Lark), WhatsApp and inbound email. A durable outbox delivers replies.
-- **Zero-Trust Security**: Information Flow Control (IFC) taint tracking, isolated Intent Verifier, `DEFCON` graceful degradation controller, and a fenced cross-plane **GDPR Erasure Saga** emitting signed compliance receipts.
-
-### 6. Cloud-Native Production Delivery
-- Multi-stage distroless **Dockerfiles** (`Dockerfile`, `web/Dockerfile`), production **Helm v3 chart** (`deploy/helm/lampos/` with HPA, PodDisruptionBudgets, ServiceMonitors, and Grafana dashboard JSON), and **OpenTelemetry / Prometheus / Langfuse** end-to-end trace waterfalls.
+| Area | Implementation and boundaries |
+| --- | --- |
+| Execution | PostgreSQL holds run leases, session heads and checkpoints. [Per-replica worker limits and tenant budgets](docs/DISPATCH.md) govern concurrency. Valkey Streams wake workers. The SQL sweep recovers missed hints. |
+| Model continuity | [Anthropic, OpenAI Responses and Gemini](providers/CONTINUATIONS.md) can resume a tool loop using provider-issued state. Persistent replay needs a dedicated key ring. |
+| Memory | [Temporal retrieval](harness/memory/README.md) combines facts and graph evidence. Deleting a fact retires its tracked derivatives. Original conversations and independently maintained profile blocks have separate retention. |
+| Tools and subscriptions | [MCP](harness/mcp/README.md) pools approved transports by owner. [Personal reports](docs/CONNECTOR_EVENTS.md) support signed GitHub issues and two fixed read-only Google snapshots. The background model cannot select accounts or write to these services. |
+| Media and workspaces | [One-to-one calls](docs/adr/0005-unified-realtime-voice-video-and-barge-in.md) use WebSocket or LiveKit. The browser can send sampled JPEG frames when VP8 is unavailable. [Cloud and paired workspaces](computer/README.md) require separate setup. |
+| Evolution | [Offline campaigns](docs/adr/0019-bounded-rsi-skill-crystallization-and-canary-arena.md) compare fixed and targeted cases. Creators can run a paired trial without reducing the promotion gates. Unverified scripts and browser programs cannot be promoted by this path. |
 
 ---
 
-## Verified Benchmarks & `Chaos-AgentBench`
+## Recorded benchmarks and `Chaos-AgentBench`
 
-Full methodology, exact telemetry, and reproduction commands live in **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)**.
+The [benchmark record](docs/BENCHMARKS.md) includes historical measurements on specific hosts. Treat the models, hardware and sample counts as part of each result. Adapter checks use local fixtures. They do not measure full public benchmark accuracy.
 
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
@@ -156,14 +144,14 @@ Full methodology, exact telemetry, and reproduction commands live in **[`docs/BE
 | **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`2.265 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Isolated chaos & resilience suite |
 | **pgvector HNSW ANN Search** | **`1.917 ms`** (`Index Scan using memories_embedding_hnsw_idx`) | PostgreSQL 17.12 + pgvector 0.8.7 (`halfvec(1536)`, 6k vectors) |
 | **Firecracker MicroVM Filtered Egress** | **PASS (`6.99 s`)** cold boot + allowlist pass + non-allowlist drop | Linux KVM + Firecracker 1.18.0 + Jailer + `vsock` |
-| **Eval Adapters (`make eval-smoke`)** | **100% Gate PASS** across `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | CI regression suite |
+| **Eval Adapters (`make eval-smoke`)** | Local regression fixtures for `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | CI regression suite |
 | **Built-In Gold Specialists (`baseline-check`)** | **`23 / 23 PASS`** across 5 specialists (`sys.deep-researcher`, `sys.cross-verifier`, `sys.code-reviewer`, `sys.travel-planner`, `sys.data-analyst`) | 5 official specialist suites |
 
 ---
 
 ## Official SDKs & Examples
 
-Zero-dependency typed clients verified directly against the live `lampd` Gateway SSE wire protocol:
+These examples use the local UI fixture. For Compose, use `personal` and supply a fresh bootstrap ticket. See the [TypeScript](sdk/typescript/README.md) and [Python](sdk/python/README.md) SDK guides.
 
 <details open>
 <summary><strong>TypeScript SDK (<code>@lampos/sdk</code>)</strong></summary>
@@ -181,7 +169,7 @@ const receipt = await client.sendMessage(
   { idempotencyKey: "audit-001" },
 );
 
-for await (const ev of client.streamSession(receipt.session_id, { afterSeq: 0 })) {
+for await (const ev of client.streamRun(receipt, { signal: AbortSignal.timeout(30_000) })) {
   if (ev.event === "agent.message.delta") process.stdout.write(String(ev.data.text ?? ""));
   if (ev.event === "agent.run.completed" || ev.event === "agent.run.failed") break;
 }
@@ -199,7 +187,7 @@ client.login_passwordless(handle="alice")
 session_id = client.me()["primary_session"]["id"]
 
 receipt = client.send_message(session_id, "Draft a zero-downtime migration checklist.", idempotency_key="mig-001")
-for ev in client.stream_session(session_id, after_seq=0):
+for ev in client.stream_run(receipt):
     if ev.event == "agent.message.delta":
         print(ev.data.get("text", ""), end="", flush=True)
     elif ev.event in ("agent.run.completed", "agent.run.failed"):
@@ -219,12 +207,13 @@ Explore all **6 runnable examples** in [`examples/`](examples/):
 
 ## Kubernetes & Production Deployment
 
-Deploy all 7 stateless services with HPA, PDBs, Prometheus `ServiceMonitor`, and a pre-built Grafana overview dashboard:
+Provision the database, per-role credentials, TLS, ServiceMonitor CRD and two configuration files in the [Helm deployment guide](deploy/helm/lampos/README.md). Use a packaged chart from the matching GitHub Release or select an image tag you have published.
 
 ```bash
 helm upgrade --install lampos ./deploy/helm/lampos \
   --namespace lampos --create-namespace \
-  -f ./deploy/helm/lampos/values-production.yaml
+  -f ./deploy/helm/lampos/values-production.yaml \
+  --set-string global.imageTag="${LAMP_IMAGE_TAG:?set a published image version}"
 ```
 
 See the [Production Readiness Checklist](docs/PRODUCTION_READINESS_CHECKLIST.md), [Computer Cluster Guide](computer/README.md), and [Incident & Degradation Runbook](docs/RUNBOOK_INCIDENT_AND_DEGRADATION.md).

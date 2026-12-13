@@ -132,9 +132,19 @@ func TestTenantAppGatewayAndRuntimeAuthority(t *testing.T) {
 	}
 	req("GET", session, "", agentToken, 200)
 	req("POST", run+"/cancel", "", agentToken, 403)
+	const vote = `{"rating":"negative","reason":"wrong_tool"}`
+	for _, denied := range []http.Header{bob, agentToken} {
+		req("POST", run+"/feedback", vote, denied, 403)
+	}
+	req("POST", run+"/feedback", vote, alice, 204)
+	req("POST", run+"/feedback", vote, raw(env["SHOP"], "account", "alice"), 204)
+	req("POST", run+"/feedback", `{"rating":"negative"}`, alice, 204)
+	req("POST", run+"/feedback", `{"rating":"negative","reason":"incorrect_answer"}`, alice, 409)
+	req("POST", run+"/feedback", vote, bob, 403)
 	for _, h := range []http.Header{raw(env["OTHER"], "account", "alice"), raw(env["SHOP"], "another-account", "alice")} {
 		req("GET", session, "", h, 404)
 		req("GET", run, "", h, 404)
+		req("POST", run+"/feedback", vote, h, 404)
 	}
 	req("GET", session, "", raw(env["OFF"], "account", "alice"), 401)
 	req("GET", session, "", raw(newUUID(), "account", "alice"), 401)

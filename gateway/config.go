@@ -33,18 +33,23 @@ type ContextPolicy struct {
 }
 
 type DispatchConfig struct {
-	MaxWorkers    int `yaml:"max_workers"`
-	QueueCapacity int `yaml:"queue_capacity"`
+	MaxWorkers        int `yaml:"max_workers"`
+	TenantMaxWorkers  int `yaml:"tenant_max_workers"`
+	ClusterMaxWorkers int `yaml:"cluster_max_workers"`
+	QueueCapacity     int `yaml:"queue_capacity"`
 }
 
 type DurableConfig struct {
-	MaxSwarmFanout    int           `yaml:"max_swarm_fanout"`
-	MaxCrashTakeovers *int          `yaml:"max_crash_takeovers"`
-	MaxSpawnDepth     *int          `yaml:"max_spawn_depth"`
-	LeaseTTL          time.Duration `yaml:"lease_ttl"`
-	Heartbeat         time.Duration `yaml:"heartbeat_interval"`
-	PollInterval      time.Duration `yaml:"poll_interval"`
-	DrainStepTimeout  time.Duration `yaml:"drain_step_timeout"`
+	// ToolContinuationMode declares the non-secret tool-loop policy shared
+	// by Runtime and the offline Arena. Runtime checks the actual writer.
+	ToolContinuationMode string        `yaml:"tool_continuation_mode"`
+	MaxSwarmFanout       int           `yaml:"max_swarm_fanout"`
+	MaxCrashTakeovers    *int          `yaml:"max_crash_takeovers"`
+	MaxSpawnDepth        *int          `yaml:"max_spawn_depth"`
+	LeaseTTL             time.Duration `yaml:"lease_ttl"`
+	Heartbeat            time.Duration `yaml:"heartbeat_interval"`
+	PollInterval         time.Duration `yaml:"poll_interval"`
+	DrainStepTimeout     time.Duration `yaml:"drain_step_timeout"`
 }
 type Config struct {
 	Resilience   ResilienceConfig `yaml:"resilience"`
@@ -104,6 +109,8 @@ type Config struct {
 	RealtimeSoftQuota        bool             `yaml:"realtime_soft_quota"`
 	CacheTTL                 time.Duration    `yaml:"session_cache_ttl"`
 	Providers                providers.Config `yaml:"providers"`
+	// An issue feed can be enabled independently of outbound OAuth tools.
+	GitHubIssueHooks []GitHubIssueHookConfig `yaml:"github_issue_hooks"`
 }
 
 func Load(r io.Reader, getenv func(string) string) (Config, error) {
@@ -247,6 +254,11 @@ func Load(r io.Reader, getenv func(string) string) (Config, error) {
 	}
 	if err := lifecycle.TCPListen(c.Listen, false); err != nil {
 		return c, err
+	}
+	switch c.Durable.ToolContinuationMode {
+	case "", continuationDisabled, continuationCheckpoint:
+	default:
+		return c, errors.New("durable.tool_continuation_mode must be checkpoint or disabled")
 	}
 	if c.Durable.MaxSpawnDepth != nil && (*c.Durable.MaxSpawnDepth < 0 || *c.Durable.MaxSpawnDepth > 32) {
 		return c, errors.New("max_spawn_depth must be 0 to 32")

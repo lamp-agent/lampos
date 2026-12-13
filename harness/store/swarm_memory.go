@@ -50,8 +50,8 @@ func (m *Memory) StartSwarm(ctx context.Context, parent Run, q SwarmRequest) err
 		if err != nil {
 			return err
 		}
-		_, _, waiting := m.dispatchUsageLocked(ctx)
-		if limits.workers > 0 && waiting+len(q.Children) > limits.waiting {
+		tenants, _ := m.dispatchUsageLocked(ctx)
+		if limits.workers > 0 && tenants[parent.Owner.TenantID].waiting+len(q.Children) > limits.waiting {
 			return fmt.Errorf("%w: dispatch capacity", api.ErrConflict)
 		}
 		g := &memorySwarm{ID: q.GroupID, ToolCallID: q.ToolCallID, parent: r.ID, step: r.CheckpointStep, Policy: q.Policy, Quorum: q.Quorum, Status: "RUNNING", Timeout: q.TimeoutAt}

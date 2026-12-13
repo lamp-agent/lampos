@@ -35,13 +35,14 @@ func (e capacityError) Unwrap() error             { return e.cause }
 func (e capacityError) RetryDelay() time.Duration { return e.after }
 
 type Request struct {
-	Caller    pulse.Caller `json:"caller"`
-	ID        string       `json:"id,omitempty"`
-	Revision  int64        `json:"revision,omitempty"`
-	Spec      pulse.Spec   `json:"spec,omitzero"`
-	Filter    pulse.Filter `json:"filter,omitzero"`
-	Body      []byte       `json:"body,omitempty"`
-	Signature string       `json:"signature,omitempty"`
+	Caller    pulse.Caller           `json:"caller"`
+	ID        string                 `json:"id,omitempty"`
+	Revision  int64                  `json:"revision,omitempty"`
+	Spec      pulse.Spec             `json:"spec,omitzero"`
+	Filter    pulse.Filter           `json:"filter,omitzero"`
+	Body      []byte                 `json:"body,omitempty"`
+	Signature string                 `json:"signature,omitempty"`
+	Lookup    pulse.EventStatusQuery `json:"lookup,omitzero"`
 }
 
 type Client struct {
@@ -103,6 +104,12 @@ func (c *Client) call(ctx context.Context, method string, in Request, out any) e
 	case 404:
 		return pulse.ErrNotFound
 	case 409:
+		var envelope struct {
+			Code string `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope) == nil && envelope.Code == "trigger_pending_events" {
+			return pulse.ErrPendingEvents
+		}
 		return api.ErrConflict
 	case 412:
 		return pulse.ErrRevisionConflict
@@ -145,5 +152,13 @@ func (c *Client) Ingest(ctx context.Context, p pulse.Caller, id string, body []b
 	err = c.call(ctx, "Ingest", Request{Caller: p, ID: id, Body: body, Signature: signature}, &r)
 	return
 }
+func (c *Client) EventStatus(ctx context.Context, p pulse.Caller, id string, q pulse.EventStatusQuery) (r pulse.EventStatus, err error) {
+	err = c.call(ctx, "EventStatus", Request{Caller: p, ID: id, Lookup: q}, &r)
+	if err == nil && !r.ValidFor(q) {
+		return pulse.EventStatus{}, ErrUnavailable
+	}
+	return
+}
 
 var _ pulse.Control = (*Client)(nil)
+var _ pulse.EventStatusReader = (*Client)(nil)

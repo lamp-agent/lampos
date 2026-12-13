@@ -7,16 +7,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lamp-agent/lampos/gateway"
 )
 
 func mockSecretEnv(k string) string {
 	switch k {
+	case "LAMP_POSTGRES_DSN":
+		return "postgres://lamp@postgres:5432/lamp?sslmode=disable"
+	case "LAMP_VALKEY_URL":
+		return "redis://valkey:6379"
 	case "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-		"LAMP_USER_TOKEN", "LAMP_PERSONAL_BOOTSTRAP_TOKEN",
+		"LAMP_USER_TOKEN", "LAMP_PERSONAL_BOOTSTRAP_TOKEN", "LAMP_CALL_SIGNING_KEY",
 		"LAMP_S3_ACCESS_KEY", "LAMP_S3_SECRET_KEY":
-		return "test-secret-value-for-quickstart-validation-32bytes"
+		return "test-secret-value-for-quickstart-validation-" + k
 	default:
 		return ""
 	}
@@ -32,6 +37,27 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 			}
 			cfgPath := filepath.Join(dir, "lamp.local.yaml")
 			envPath := filepath.Join(dir, ".env")
+			durable := filepath.Join(dir, "lamp.compose.yaml")
+			env, err := os.ReadFile(envPath)
+			if err != nil || !strings.Contains(string(env), "LAMP_CONFIG_FILE="+filepath.ToSlash(durable)+"\n") {
+				t.Fatal("generated env does not select the persistent profile")
+			}
+			readRing := func(name string) string {
+				_, rest, ok := strings.Cut(string(env), name+"='")
+				raw, _, end := strings.Cut(rest, "'\n")
+				var ring struct {
+					Active string
+					Keys   map[string][]byte
+				}
+				if !ok || !end || json.Unmarshal([]byte(raw), &ring) != nil || len(ring.Keys[ring.Active]) != 32 {
+					t.Fatalf("missing or invalid %s", name)
+				}
+				return string(ring.Keys[ring.Active])
+			}
+			if readRing("LAMP_ENVELOPE_KEYS") == readRing("LAMP_REASONING_KEYS") {
+				t.Fatal("credential and private continuation keys must be independent")
+			}
+			checkComposeProfile(t, durable)
 			jwksPath := filepath.Join(dir, "keys", "jwks.json")
 
 			for _, p := range []string{cfgPath, envPath, jwksPath, filepath.Join(dir, "keys", "gateway.json")} {
@@ -59,8 +85,12 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read generated config: %v", err)
 			}
-			if _, err := gateway.Load(bytes.NewReader(rawCfg), mockSecretEnv); err != nil {
+			loaded, err := gateway.Load(bytes.NewReader(rawCfg), mockSecretEnv)
+			if err != nil {
 				t.Fatalf("generated config failed gateway.Load: %v", err)
+			}
+			if provider == "ollama" && loaded.Providers.Endpoints["chat"].FirstTokenTimeout != 45*time.Second {
+				t.Fatal("local inference needs a bounded cold start budget")
 			}
 
 			// Loopback preset must pass full doctor check cleanly with zero external deps.
@@ -73,18 +103,40 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 	}
 }
 
-func TestQuickstartAndOllamaConfigsParseCleanly(t *testing.T) {
+func checkComposeProfile(t *testing.T, path string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := gateway.Load(bytes.NewReader(raw), mockSecretEnv)
+	if err != nil {
+		t.Fatalf("load %s: %v", path, err)
+	}
+	if cfg.Storage.Driver != "postgres" || cfg.DevHands || cfg.PasswordlessLocalFixture ||
+		cfg.DevEphemeralIdentity || len(cfg.PasswordlessBootstrap) != 1 || cfg.Listen != "0.0.0.0:8080" {
+		t.Fatalf("%s cannot start a persistent all-in-one container", path)
+	}
+	roles, err := gateway.ParseRoles("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateStart(roles, mockSecretEnv); err != nil {
+		t.Fatalf("validate %s: %v", path, err)
+	}
+	for _, endpoint := range cfg.Providers.Endpoints {
+		if endpoint.Protocol == "openai-chat" && endpoint.APIKeyEnv == "" && endpoint.FirstTokenTimeout != 45*time.Second {
+			t.Fatalf("unexpected Ollama cold start budget in %s", path)
+		}
+	}
+}
+
+func TestQuickstartAndOllamaComposeProfiles(t *testing.T) {
 	for _, rel := range []string{
 		filepath.Join("..", "..", "deploy", "configs", "lamp.quickstart.yaml"),
 		filepath.Join("..", "..", "deploy", "configs", "lamp.ollama.yaml"),
 	} {
-		raw, err := os.ReadFile(rel)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		if _, err := gateway.Load(bytes.NewReader(raw), mockSecretEnv); err != nil {
-			t.Fatalf("%s failed gateway.Load: %v", rel, err)
-		}
+		checkComposeProfile(t, rel)
 	}
 }
 
@@ -95,5 +147,17 @@ func TestInitRejectsUnknownProvider(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "unsupported --provider") {
 		t.Fatalf("unexpected error output: %s", stderr.String())
+	}
+}
+
+func TestInitDefaultComposeBindPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := runInit([]string{"--provider", "loopback"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init failed (%d): %s", code, stderr.String())
+	}
+	raw, err := os.ReadFile(".env")
+	if err != nil || !strings.Contains(string(raw), "\nLAMP_CONFIG_FILE=./lamp.compose.yaml\n") {
+		t.Fatal("default init must reference the persistent file with a relative bind path")
 	}
 }

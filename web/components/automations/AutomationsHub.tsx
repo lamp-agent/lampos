@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentName, type AgentBinding } from "../../lib/agents";
+import { snapshots } from "../../lib/connectorSnapshots";
 import { api, type Me } from "../../lib/gateway";
 import { StudioHeader } from "../workbench/StudioHeader";
 import { Icon } from "../workbench/Symbol";
 import { PulseDialog, TestEventDialog, TriggerEditor } from "./TriggerDialogs";
 import {
   displayDate, ifMatch, listTriggers, pulseError, triggerChanged, triggerKinds, triggerPath,
-  type Trigger, type TriggerKind,
+  configurationNotice, personalNotice, type PulseMode, type Trigger, type TriggerKind,
 } from "./triggers";
 import "./automations.css";
 
@@ -19,7 +20,7 @@ type Dialog =
 const kinds = Object.keys(triggerKinds) as TriggerKind[];
 const statuses = { ACTIVE: "Active", COMPLETED: "Completed", CANCELED: "Canceled" };
 
-function TriggerDetails({ trigger }: { trigger: Trigger }) {
+function TriggerDetails({ trigger, mode }: { trigger: Trigger; mode: PulseMode }) {
   const zone = trigger.timezone || undefined;
   return (
     <dl className="pulse-meta">
@@ -27,6 +28,9 @@ function TriggerDetails({ trigger }: { trigger: Trigger }) {
         <>
           <div><dt>Cron</dt><dd className="pulse-mono">{trigger.cron}</dd></div>
           <div><dt>Timezone</dt><dd className="pulse-mono">{zone || "UTC"}</dd></div>
+          {trigger.snapshot && <div><dt>Read-only snapshot</dt><dd>
+            {snapshots[trigger.snapshot.kind]?.title ?? "Unsupported snapshot"} · {trigger.snapshot.connection_id.slice(-8)}
+          </dd></div>}
         </>
       )}
       {trigger.fire_at && (
@@ -35,20 +39,20 @@ function TriggerDetails({ trigger }: { trigger: Trigger }) {
       {trigger.kind === "EVENT_STREAM" && (
         <div><dt>Coalesce window</dt><dd className="pulse-mono">{(trigger.coalesce_window_ms ?? 30000) / 1000} s</dd></div>
       )}
-      <div>
+      {mode === "scheduled" && <div>
         <dt>Next run</dt>
         <dd>
           {trigger.next_fire_at
             ? <time dateTime={trigger.next_fire_at}>{displayDate(trigger.next_fire_at, zone)}</time>
             : trigger.kind === "EVENT_STREAM" && trigger.status === "ACTIVE" ? "Waiting for events" : "—"}
         </dd>
-      </div>
+      </div>}
       <div><dt>Revision</dt><dd className="pulse-mono">{trigger.revision}</dd></div>
     </dl>
   );
 }
 
-function TriggerRow({ trigger, show }: { trigger: Trigger; show: (dialog: Dialog) => void }) {
+function TriggerRow({ trigger, mode, show }: { trigger: Trigger; mode: PulseMode; show: (dialog: Dialog) => void }) {
   const active = trigger.status === "ACTIVE";
   return (
     <li className="studio-panel pulse-row">
@@ -57,22 +61,24 @@ function TriggerRow({ trigger, show }: { trigger: Trigger; show: (dialog: Dialog
         <div className="pulse-row-heading">
           <h2>{triggerKinds[trigger.kind]} <span>· {agentName(trigger.agent_id)}</span></h2>
           <div className="pulse-badges">
-            <span className="studio-badge" data-tone={active ? "success" : undefined}>{statuses[trigger.status]}</span>
+            <span className="studio-badge" data-tone={active && mode === "scheduled" ? "success" : undefined}>
+              {mode === "configuration" ? "Configuration only" : mode === "unverified" ? "Execution unverified" : statuses[trigger.status]}
+            </span>
             {trigger.signed_events && <span className="studio-badge"><Icon name="shield" size={13} /> Signed webhook</span>}
           </div>
         </div>
       </div>
       <p className="pulse-instruction">{trigger.instruction}</p>
       <div className="pulse-row-footer">
-        <TriggerDetails trigger={trigger} />
+        <TriggerDetails trigger={trigger} mode={mode} />
         {active && (
           <div className="pulse-row-actions">
-            {trigger.kind === "EVENT_STREAM" && (
+            {trigger.kind === "EVENT_STREAM" && mode === "scheduled" && (
               <button type="button" className="studio-button" onClick={() => show({ kind: "test", trigger })}>
                 <Icon name="send" size={15} /> Send test event
               </button>
             )}
-            <button type="button" className="studio-button" onClick={() => show({ kind: "edit", trigger })}>Edit</button>
+            <button type="button" className="studio-button" disabled={mode === "unverified"} onClick={() => show({ kind: "edit", trigger })}>Edit</button>
             <button type="button" className="studio-button" data-variant="danger" onClick={() => show({ kind: "cancel", trigger })}>Cancel trigger</button>
           </div>
         )}
@@ -131,6 +137,10 @@ export function AutomationsHub({ me, bindings, onDock }: {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [available, setAvailable] = useState<string[]>([]);
+  const mode: PulseMode = available.includes("pulse_config_only") ? "configuration"
+    : available.includes("pulse_triggers") ? "scheduled" : "unverified";
+  const personal = !me.primary_session.app_id && !me.user.tenant_id.startsWith("app.");
   const request = useRef<AbortController | null>(null);
 
   const refresh = useCallback(() => {
@@ -139,6 +149,12 @@ export function AutomationsHub({ me, bindings, onDock }: {
     request.current = controller;
     setLoading(true);
     setError("");
+    void api<{ available: string[] }>("/system/Capabilities", { signal: controller.signal, cache: "no-store" })
+      .then(result => {
+        if (!controller.signal.aborted) setAvailable(result.available ?? []);
+      }).catch(() => {
+        if (!controller.signal.aborted) setAvailable([]);
+      });
     void listTriggers(controller.signal).then((triggers) => {
       if (!controller.signal.aborted) setRows(triggers);
     }).catch((cause) => {
@@ -176,14 +192,18 @@ export function AutomationsHub({ me, bindings, onDock }: {
 
   return (
     <main className="studio-page pulse-page">
-      <StudioHeader title="Automations & Pulse" description="Schedule agent work or let incoming events start it." icon="clock" onDock={onDock}>
+      <StudioHeader title="Automations & Pulse" description={mode === "scheduled"
+        ? "Schedule a briefing or respond to incoming events." : "Review schedules, timers and event streams."} icon="clock" onDock={onDock}>
         <div className="pulse-header-actions">
-          <button type="button" className="studio-button" data-variant="primary" onClick={() => show({ kind: "create" })}>
+          <button type="button" className="studio-button" data-variant="primary" disabled={mode === "unverified"} onClick={() => show({ kind: "create" })}>
             <Icon name="plus" /> Create trigger
           </button>
         </div>
       </StudioHeader>
       <div className="studio-content">
+        {mode === "configuration" && <p className="pulse-notice" role="status">{configurationNotice}</p>}
+        {mode === "unverified" && !loading && <p className="pulse-notice" role="status">This workspace has not confirmed trigger execution. Refresh to check availability.</p>}
+        {mode === "scheduled" && personal && <p className="pulse-notice">{personalNotice}</p>}
         <div className="pulse-toolbar">
           <div className="studio-tabs pulse-filters" role="group" aria-label="Filter triggers">
             {(["All", ...kinds] as const).map((kind) => (
@@ -200,13 +220,14 @@ export function AutomationsHub({ me, bindings, onDock }: {
         {error && <p className="pulse-error" role="alert">{error}</p>}
         {visible.length > 0
           ? <ul className="pulse-rows" aria-label="Triggers" aria-busy={loading}>
-              {visible.map((trigger) => <TriggerRow key={trigger.id} trigger={trigger} show={show} />)}
+              {visible.map((trigger) => <TriggerRow key={trigger.id} trigger={trigger} show={show} mode={mode} />)}
             </ul>
           : !error && (
             <div className="studio-panel pulse-empty">
               <Icon name="clock" size={24} />
               <h2>{loading ? "Loading triggers…" : filter === "All" ? "No triggers yet" : "No triggers of this type"}</h2>
-              {!loading && filter === "All" && <p>Create a trigger to schedule work or respond to an event.</p>}
+              {!loading && filter === "All" && mode !== "unverified" && <p>{mode === "configuration"
+                ? "Try the editor with a temporary configuration." : "Create a trigger to schedule work or respond to an event."}</p>}
             </div>
           )}
       </div>
@@ -215,13 +236,16 @@ export function AutomationsHub({ me, bindings, onDock }: {
           key={dialog.kind === "edit" ? dialog.trigger.id + ":" + dialog.trigger.revision : "create"}
           trigger={dialog.kind === "edit" ? dialog.trigger : undefined}
           primary={me.primary_session.id}
+          personal={personal}
+          mode={mode}
+          allowSnapshot={personal && mode === "scheduled" && available.includes("pulse_personal_snapshots")}
           bindings={bindings}
           onClose={close}
           onSave={(row) => {
             upsert(row);
             setFilter("All");
             close();
-            setNotice(dialog.kind === "create" ? "Trigger created." : "Trigger updated.");
+            setNotice(mode === "configuration" ? "Temporary configuration saved." : dialog.kind === "create" ? "Trigger created." : "Trigger updated.");
             refresh();
           }}
           onReload={(row) => {
@@ -234,7 +258,7 @@ export function AutomationsHub({ me, bindings, onDock }: {
           }}
         />
       )}
-      {dialog?.kind === "test" && (
+      {dialog?.kind === "test" && mode === "scheduled" && (
         <TestEventDialog trigger={dialog.trigger} onClose={close} onSend={(duplicate) => {
           close();
           setNotice(duplicate ? "Test event already received." : "Test event received.");

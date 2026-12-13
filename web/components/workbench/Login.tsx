@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { device, errorMessage, oidcProviders, signIn, type OIDCProvider } from "../../lib/gateway";
-import { Brand, Icon, Orb } from "./Symbol";
+import { LumiField } from "../lumi/LumiField";
+import { Brand, Icon } from "./Symbol";
 import { ThemeToggle } from "./ThemeToggle";
-
-const quickHandles = ["personal", "architect", "demo"];
 
 export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
   const [handle, setHandle] = useState("");
@@ -22,11 +21,11 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
     return () => abort.abort();
   }, []);
 
-  async function enter(local: boolean, overrideHandle?: string) {
+  async function enter(local: boolean) {
     setError("");
     setBusy(true);
     try {
-      const target = (overrideHandle ?? handle).trim();
+      const target = handle.trim();
       const credentials = local ? { device_fingerprint: device() } : { handle: target };
       await signIn({ ...credentials, ...(bootstrap && { bootstrap_token: bootstrap }) });
       await onLogin();
@@ -45,15 +44,10 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
       </header>
       <div className="login-center">
         <div className="login-art">
-          <div className="orbit-field" />
-          <Orb />
-          <span className="login-eyebrow">
-            <Icon name="sparkles" size={12} />
-            Your personal agent
-          </span>
-          <h1>Meet Lumi.</h1>
+          <LumiField />
+          <h1>Meet <em>Lumi.</em></h1>
           <p className="login-lead">
-            Talk through ideas, pick up where you left off, and hand work to specialist agents.
+            Your personal agent for conversations, research<br className="wide-break" /> and work that picks up where you left off.
           </p>
         </div>
         <form
@@ -63,8 +57,9 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
             void enter(false);
           }}
         >
+          <div className="access-mark" aria-hidden="true"><Icon name="key" size={19} /></div>
           <h2>Open your workspace</h2>
-          <p>Sign in to pick up your conversations, voice &amp; video calls, cloud desktop, and active agent fleet.</p>
+          <p>Sign in with your handle or use this device.</p>
           <label htmlFor="handle">Workspace handle</label>
           <input
             id="handle"
@@ -73,24 +68,11 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
             maxLength={128}
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
-            placeholder="e.g. personal or alice"
+            placeholder="Your handle"
             required
           />
-          <div className="login-quick-handles">
-            <span>Quick fill:</span>
-            {quickHandles.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                className="login-chip"
-                onClick={() => setHandle(preset)}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
           <details>
-            <summary>Bootstrap token (optional)</summary>
+            <summary><Icon name="plus" size={14} /> Add bootstrap token</summary>
             <label className="sr-only" htmlFor="bootstrap">
               Bootstrap token
             </label>
@@ -108,7 +90,7 @@ export function Login({ onLogin }: { onLogin: () => Promise<void> }) {
               {error}
             </p>
           )}
-          <button disabled={busy || !handle.trim()} className="primary">
+          <button type="submit" disabled={busy || (!!handle && !handle.trim())} className="primary">
             {busy ? "Opening workspace…" : "Enter workspace"}
             <Icon name="arrow" size={16} />
           </button>

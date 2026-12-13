@@ -35,6 +35,43 @@ func seed(t *testing.T) evo.SynthesisRequest {
 	return evo.SynthesisRequest{AgentID: "note-author", BaselineVersion: 1, Baseline: raw, Policy: evo.Policy{Enabled: true, Mode: evo.SuggestOnly, AllowedTargets: []string{evo.Prompt, evo.HarnessTuning, evo.SkillCrystallization}}, Inputs: []json.RawMessage{json.RawMessage(`{"prompt":"Summarize note for hello@example.com","expected":"oracle value","history":[{"role":"user","text":"Use unique labels only"}]}`)}, Rejections: []string{"Repeated suggestion failed"}}
 }
 
+func TestArchitectFinalAnswerCountsStayWithVisibleObservations(t *testing.T) {
+	q := seed(t)
+	q.Generation, q.Policy.MaxGenerations = 2, 2
+	q.Inputs = append(q.Inputs, json.RawMessage(`{"prompt":"Review a delivery","synthetic_event":"{}"}`))
+	m := &evo.TrainingMeasurement{K: 3, Cases: 2, Samples: []evo.TrainingSample{
+		{Index: 1, Before: 3, After: 2, FinalAnswerFailures: &[2]int{2, 0}, ToolCallFailures: &[2]int{1, 2}},
+	}}
+	q.Iteration = []evo.TrainingFeedback{{Ordinal: 1, Measurement: m}}
+	a := &actor{reply: `{"diagnosis":"Check format.","proposals":[{"prompt_append":"Check required fields."},{"prompt_append":"Verify note length."}]}`}
+	resolved := 0
+	s := Service{Resolve: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+		resolved++
+		return a, nil
+	}}
+	if _, err := s.Synthesize(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	raw := a.request.Messages[1].Parts[0].Text
+	if !strings.Contains(raw, `"final_answer_failures":[2,0]`) || !strings.Contains(raw, `"tool_call_failures":[1,2]`) ||
+		strings.Contains(raw, "oracle value") || strings.Contains(raw, "final_answers") {
+		t.Fatal("lost measured counts or disclosed grading data")
+	}
+	for _, row := range []evo.TrainingSample{
+		{Index: 2, Before: 3, FinalAnswerFailures: &[2]int{2, 0}},
+		{Index: 3, Before: 3, FinalAnswerFailures: &[2]int{2, 0}},
+		{Index: 1, Before: 1, FinalAnswerFailures: &[2]int{2, 0}},
+		{Index: 1, Before: 1, FinalAnswerFailures: &[2]int{0, -1}},
+		{Index: 1, Before: 4, FinalAnswerFailures: &[2]int{4, 0}},
+		{Index: 1, FinalAnswerFailures: &[2]int{0, 0}},
+	} {
+		m.Samples[0] = row
+		if _, err := s.Synthesize(t.Context(), q); err == nil || resolved != 1 {
+			t.Fatal("invalid counts or an unexposed sample reached the model")
+		}
+	}
+}
+
 func TestArchitectPublishesScopedSkillAndPromptCandidates(t *testing.T) {
 	q := seed(t)
 	snapshot := bytes.Clone(q.Baseline)

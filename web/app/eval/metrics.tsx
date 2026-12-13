@@ -66,7 +66,7 @@ export function executionLabel(run: Summary) {
 export function ModelEvidence({ report }: { report: Detail }) {
   const [open, setOpen] = useState(false);
   return <details className="ev-environment" onToggle={e => setOpen(e.currentTarget.open)}><summary>Model and execution mode</summary>
-    {open && <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Variant</th><th>Requested model</th><th>Observed models</th><th>Observed mode</th></tr></thead>
+    {open && <div className="ev-table-scroll" tabIndex={0}><table className="ev-table" aria-label="Model and execution mode"><thead><tr><th>Variant</th><th>Requested model</th><th>Observed models</th><th>Observed mode</th></tr></thead>
       <tbody>{report.variants.map(v => {
         const models = new Set<string>(), modes = new Set<string>();
         for (const trial of v.trials) {
@@ -190,7 +190,7 @@ export function Differences({ current, reference }: { current: Detail; reference
     return { v, ref, comparable };
   });
   return <div className="ev-diff"><h3>Change from reference</h3>
-    <div className="ev-table-scroll"><table className="ev-table" aria-label="Metric changes"><thead><tr><th>Variant</th><th>Pass@1 <small>pp</small></th><th>Pass^k <small>pp</small></th><th>Avg tokens</th><th>TTFT p95 <small>ms</small></th><th>TTFA p95 <small>ms</small></th></tr></thead>
+    <div className="ev-table-scroll" tabIndex={0}><table className="ev-table" aria-label="Metric changes"><thead><tr><th>Variant</th><th>Pass@1 <small>pp</small></th><th>Pass^k <small>pp</small></th><th>Avg tokens</th><th>TTFT p95 <small>ms</small></th><th>TTFA p95 <small>ms</small></th></tr></thead>
       <tbody>{rows.map(({ v, ref, comparable }) => <tr key={v.variant.name}><th scope="row">{v.variant.name}</th>
         {!ref || !comparable ? <td colSpan={5}>{ref ? "Graded cases differ" : "No matching reference variant"}</td> :
           (["pass_at_1", "pass_hat_k", "avg_tokens", "ttft_p95_ms", "ttfa_p95_ms"] as const).map(key => {

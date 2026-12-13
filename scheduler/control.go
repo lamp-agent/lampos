@@ -50,6 +50,9 @@ func schedule(spec pulse.Spec) (cron.Schedule, error) {
 }
 
 func (s *Store) normalize(ctx context.Context, spec *pulse.Spec) error {
+	if err := normalizeSnapshot(spec); err != nil {
+		return err
+	}
 	if !uuidPattern.MatchString(spec.SessionID) || !api.ValidAgentID(spec.AgentID) || len(spec.Instruction) > 8192 || strings.TrimSpace(spec.Instruction) == "" || spec.OperationID != "" && !api.ValidExternalID(spec.OperationID) {
 		return api.ErrInvalid
 	}
@@ -125,6 +128,9 @@ func principal(c pulse.Caller) (pulse.Caller, error) {
 	if c.Owner.Validate() != nil {
 		return c, api.ErrForbidden
 	}
+	if c.AnalysisOnly && (c.Fence != nil || !strings.HasPrefix(c.Owner.TenantID, "app.")) {
+		return c, api.ErrForbidden
+	}
 	if !strings.HasPrefix(c.Owner.TenantID, "app.") {
 		if (c.ActorID != "" && c.ActorID != c.Owner.UserID) || (c.ActorType != "" && c.ActorType != "HUMAN") {
 			return c, api.ErrForbidden
@@ -140,65 +146,141 @@ func principal(c pulse.Caller) (pulse.Caller, error) {
 
 // A caller's current binding, live application policy and room ownership must
 // authorize both the scheduled admission and subsequent management requests.
+// For managed apps the creator delegated exactly one Agent. The shared app
+// user is not proof of participation. Match pgSessionParticipant against the
+// visible local history of the DIRECT room, including retained segments.
+// Ordinary subscriptions require no consent to enroll in evolution trials.
 const sessionAuth = ` FROM sessions s JOIN dots d ON d.id=s.dot_id JOIN users u ON u.id=d.user_id
  JOIN agent_definitions a ON a.id=s.agent_id JOIN user_agent_bindings b ON b.agent_id=a.id AND b.user_id=u.id
  LEFT JOIN users creator ON creator.id=a.owner_user_id
+ LEFT JOIN tenant_apps ta ON ta.id=s.app_id
  WHERE s.id=$1 AND s.agent_id=$2 AND u.tenant_id=sha256(convert_to($3,'UTF8')) AND u.subject=$4
  AND NOT u.erasing AND s.status='ACTIVE' AND a.status='ACTIVE' AND b.enabled
- AND (a.visibility='SYSTEM' OR a.owner_user_id=u.id OR a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id)
- AND ((s.app_id IS NULL AND left($3,4)<>'app.') OR ($3='app.'||s.app_id AND EXISTS(SELECT FROM tenant_apps ta WHERE ta.id=s.app_id AND ta.status='ACTIVE' AND ta.allowed_agent_ids ? s.agent_id)))`
+ AND ((s.app_id IS NULL AND left($3,4)<>'app.') OR ($3='app.'||s.app_id AND ta.status='ACTIVE' AND ta.allowed_agent_ids ? s.agent_id))
+ AND CASE WHEN ta.developer_managed THEN
+   $6='HUMAN' AND s.topology='DIRECT' AND s.kind='TASK_SUBSESSION' AND s.external_session_key IS NOT NULL
+   AND s.traffic_class='LIVE' AND u.traffic_class='LIVE' AND s.parent_session_id IS NULL
+   AND s.forked_from_session_id IS NULL AND s.delegation_ceiling IS NULL
+   AND lamp_business_agent_authorized(s.app_id,s.agent_id,a.owner_user_id)
+   AND EXISTS (SELECT FROM session_events e WHERE e.session_id=s.id AND e.role='user'
+      AND e.external_message_id IS NOT NULL AND e.participant->>'actor_id'=$5 AND e.participant->>'actor_type'=$6
+      AND e.seq_no<=COALESCE(s.active_head_seq_no,s.last_seq_no)
+      AND (e.seq_no>=s.tail_start_seq_no OR EXISTS (SELECT FROM session_event_segments v
+         WHERE v.view_session_id=s.id AND v.source_session_id=s.id AND e.seq_no BETWEEN v.first_seq AND v.last_seq)))
+ ELSE (a.visibility='SYSTEM' OR a.owner_user_id=u.id OR a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id) END`
 
-func authorize(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent string) ([]byte, error) {
+type triggerGrant struct {
+	managed   bool
+	overrides []byte
+}
+
+func (g triggerGrant) validate(spec pulse.Spec) error {
+	if !g.managed {
+		return nil
+	}
+	if spec.Kind != pulse.EventStream || spec.HMACSecretRef != "" || spec.Snapshot != nil {
+		return api.ErrForbidden
+	}
+	if spec.OperationID == "" {
+		return api.ErrInvalid
+	}
+	return nil
+}
+
+func authorize(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent string) (triggerGrant, error) {
+	g, err := sessionGrant(ctx, tx, c, sid, agent)
+	// Require a Gateway that understands managed triggers. The field is a
+	// protocol fence, never a substitute for checking the persisted audience.
+	if err == nil && c.AnalysisOnly != g.managed {
+		return triggerGrant{}, api.ErrForbidden
+	}
+	return g, err
+}
+
+func sessionGrant(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent string) (triggerGrant, error) {
+	var g triggerGrant
 	var version int
-	err := tx.QueryRowContext(ctx, "SELECT a.latest_version"+sessionAuth+" FOR SHARE OF s,b,a", sid, agent, c.Owner.TenantID, c.Owner.UserID).Scan(&version)
+	err := tx.QueryRowContext(ctx, "SELECT a.latest_version,coalesce(ta.developer_managed,false)"+sessionAuth+" FOR SHARE OF s,b,a",
+		sid, agent, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType).Scan(&version, &g.managed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, pulse.ErrNotFound
+		return g, pulse.ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return g, err
+	}
+	if g.managed {
+		if c.Fence != nil {
+			return g, api.ErrForbidden
+		}
+		// The nullable sides of the outer joins above cannot be locked.
+		// Serialize admission with application disable and creator erasure.
+		var live bool
+		err = tx.QueryRowContext(ctx, `SELECT true FROM tenant_apps t JOIN users creator ON creator.id=t.developer_user_id
+			WHERE t.id=$1 AND t.developer_managed AND t.status='ACTIVE' AND NOT creator.erasing
+			AND t.developer_agent_id=$2 FOR SHARE OF t,creator`, strings.TrimPrefix(c.Owner.TenantID, "app."), agent).Scan(&live)
+		if errors.Is(err, sql.ErrNoRows) {
+			return g, pulse.ErrNotFound
+		}
+		if err != nil {
+			return g, err
+		}
 	}
 	if c.Fence == nil {
-		return []byte("{}"), nil
+		g.overrides = []byte("{}")
+		return g, nil
 	}
 	f := c.Fence
 	if f.SessionID != sid || f.AgentID != agent || f.AgentVersion != version || !uuidPattern.MatchString(f.RunID) {
-		return nil, api.ErrForbidden
+		return g, api.ErrForbidden
 	}
-	var ov []byte
 	err = tx.QueryRowContext(ctx, `SELECT run_overrides FROM agent_runs WHERE id=$1 AND session_id=$2 AND lease_epoch=$3 AND status='RUNNING' AND lease_expires_at>clock_timestamp()
  AND COALESCE(input->'participant'->>'actor_id',$4)=$5 AND COALESCE(input->'participant'->>'actor_type','HUMAN')=$6
- AND checkpoint->>'agent_version'=$7 FOR SHARE`, f.RunID, sid, f.Epoch, c.Owner.UserID, c.ActorID, c.ActorType, fmt.Sprint(version)).Scan(&ov)
+ AND checkpoint->>'agent_version'=$7 FOR SHARE`, f.RunID, sid, f.Epoch, c.Owner.UserID, c.ActorID, c.ActorType, fmt.Sprint(version)).Scan(&g.overrides)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, api.ErrForbidden
+		return g, api.ErrForbidden
 	}
-	return ov, err
+	return g, err
 }
 
-const columns = `id,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,coalesce(operation_id,''),status,revision,next_fire_at,created_at,updated_at`
+const columns = `id,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,coalesce(operation_id,''),status,revision,next_fire_at,created_at,updated_at,snapshot`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(r scanner) (t pulse.Trigger, err error) {
-	err = r.Scan(&t.ID, &t.SessionID, &t.AgentID, &t.Kind, &t.Instruction, &t.Cron, &t.Timezone, &t.MisfirePolicy, &t.MaxCatchupSeconds, &t.FireAt, &t.CoalesceWindowMS, &t.MaxBatchSize, &t.HMACSecretRef, &t.OperationID, &t.Status, &t.Revision, &t.NextFireAt, &t.CreatedAt, &t.UpdatedAt)
+	var snapshot []byte
+	err = r.Scan(&t.ID, &t.SessionID, &t.AgentID, &t.Kind, &t.Instruction, &t.Cron, &t.Timezone, &t.MisfirePolicy, &t.MaxCatchupSeconds, &t.FireAt, &t.CoalesceWindowMS, &t.MaxBatchSize, &t.HMACSecretRef, &t.OperationID, &t.Status, &t.Revision, &t.NextFireAt, &t.CreatedAt, &t.UpdatedAt, &snapshot)
+	if err == nil && snapshot != nil {
+		err = json.Unmarshal(snapshot, &t.Snapshot)
+	}
 	t.SignedEvents = t.HMACSecretRef != ""
 	if errors.Is(err, sql.ErrNoRows) {
 		err = pulse.ErrNotFound
 	}
 	return
 }
-func (s *Store) read(ctx context.Context, tx *sql.Tx, c pulse.Caller, id string, lock bool) (pulse.Trigger, error) {
+func (s *Store) read(ctx context.Context, tx *sql.Tx, c pulse.Caller, id string, lock bool) (pulse.Trigger, triggerGrant, error) {
+	var grant triggerGrant
 	if !uuidPattern.MatchString(id) {
-		return pulse.Trigger{}, api.ErrInvalid
+		return pulse.Trigger{}, grant, api.ErrInvalid
 	}
 	suffix := ""
 	if lock {
 		suffix = " FOR UPDATE"
 	}
 	t, err := scan(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM triggers WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND actor_id=$4 AND actor_type=$5"+suffix, id, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType))
-	if err == nil {
-		_, err = authorize(ctx, tx, c, t.SessionID, t.AgentID)
+	if c.Fence != nil && t.Snapshot != nil {
+		return pulse.Trigger{}, grant, api.ErrForbidden
 	}
-	return t, err
+	if err == nil {
+		grant, err = authorize(ctx, tx, c, t.SessionID, t.AgentID)
+	}
+	if err == nil {
+		err = grant.validate(t.Spec)
+	}
+	if err != nil {
+		return pulse.Trigger{}, grant, err
+	}
+	return t, grant, nil
 }
 func (s *Store) getKey(ctx context.Context, c pulse.Caller, agent, ref string) ([]byte, error) {
 	if ref == "" {
@@ -219,15 +301,22 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 	if c.Fence != nil && (spec.Kind != pulse.OneShot || spec.OperationID == "") {
 		return t, api.ErrForbidden
 	}
-	if _, err = s.getKey(ctx, c, spec.AgentID, spec.HMACSecretRef); err != nil {
-		return
-	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback()
-	ov, err := authorize(ctx, tx, c, spec.SessionID, spec.AgentID)
+	grant, err := authorize(ctx, tx, c, spec.SessionID, spec.AgentID)
+	if err != nil {
+		return
+	}
+	if err = grant.validate(spec); err != nil {
+		return
+	}
+	if _, err = s.getKey(ctx, c, spec.AgentID, spec.HMACSecretRef); err != nil {
+		return
+	}
+	snapshot, err := bindSnapshot(ctx, tx, c, spec)
 	if err != nil {
 		return
 	}
@@ -252,7 +341,8 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 			if !bytes.Equal(hash, h[:]) {
 				return t, api.ErrConflict
 			}
-			return s.read(ctx, tx, c, prior, false)
+			t, _, err = s.read(ctx, tx, c, prior, false)
+			return
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return
@@ -263,8 +353,8 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 		return
 	}
 	parent, state := telemetry.Serialize(ctx)
-	t, err = scan(tx.QueryRowContext(ctx, `INSERT INTO triggers(tenant_id,user_id,actor_id,actor_type,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,next_fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,operation_id,creation_hash,run_overrides,trace_parent,trace_state)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULLIF($18,''),$19,$20,$21,$22) ON CONFLICT DO NOTHING RETURNING `+columns, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, spec.SessionID, spec.AgentID, spec.Kind, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, spec.OperationID, h[:], string(ov), parent, state))
+	t, err = scan(tx.QueryRowContext(ctx, `INSERT INTO triggers(tenant_id,user_id,actor_id,actor_type,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,next_fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,operation_id,creation_hash,run_overrides,trace_parent,trace_state,snapshot)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULLIF($18,''),$19,$20,$21,$22,$23) ON CONFLICT DO NOTHING RETURNING `+columns, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, spec.SessionID, spec.AgentID, spec.Kind, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, spec.OperationID, h[:], string(grant.overrides), parent, state, snapshot))
 	if errors.Is(err, pulse.ErrNotFound) && spec.OperationID != "" {
 		if err = readReceipt(); err != nil {
 			return
@@ -272,7 +362,7 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 		if !bytes.Equal(hash, h[:]) {
 			return t, api.ErrConflict
 		}
-		t, err = s.read(ctx, tx, c, prior, false)
+		t, _, err = s.read(ctx, tx, c, prior, false)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -288,11 +378,15 @@ func (s *Store) Get(ctx context.Context, c pulse.Caller, id string) (t pulse.Tri
 		return
 	}
 	defer tx.Rollback()
-	return s.read(ctx, tx, c, id, false)
+	t, _, err = s.read(ctx, tx, c, id, false)
+	return
 }
 func (s *Store) List(ctx context.Context, c pulse.Caller, f pulse.Filter) (out []pulse.Trigger, err error) {
 	if c, err = principal(c); err != nil {
 		return
+	}
+	if c.AnalysisOnly && (f.SessionID == "" || f.AgentID == "" || f.Kind != pulse.EventStream) {
+		return nil, api.ErrInvalid
 	}
 	if f.After != "" && !uuidPattern.MatchString(f.After) || f.SessionID != "" && !uuidPattern.MatchString(f.SessionID) || f.AgentID != "" && !api.ValidAgentID(f.AgentID) || f.Limit < 0 || f.Limit > 200 {
 		return nil, api.ErrInvalid
@@ -313,8 +407,11 @@ func (s *Store) List(ctx context.Context, c pulse.Caller, f pulse.Filter) (out [
 			return
 		}
 	}
-	exists := strings.NewReplacer("$1", "t.session_id", "$2", "t.agent_id", "$3", "t.tenant_id", "$4", "t.user_id").Replace(sessionAuth)
-	rows, err := tx.QueryContext(ctx, "SELECT "+columns+` FROM triggers t WHERE tenant_id=$1 AND user_id=$2 AND actor_id=$3 AND actor_type=$4 AND ($5='' OR session_id=NULLIF($5,'')::uuid) AND ($6='' OR agent_id=$6) AND ($7='' OR kind=$7) AND ($8='' OR id>NULLIF($8,'')::uuid) AND EXISTS(SELECT 1`+exists+") ORDER BY id LIMIT $9", c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, f.SessionID, f.AgentID, f.Kind, f.After, f.Limit)
+	exists := strings.NewReplacer("$1", "t.session_id", "$2", "t.agent_id", "$3", "t.tenant_id", "$4", "t.user_id",
+		"$5", "t.actor_id", "$6", "t.actor_type").Replace(sessionAuth) + `
+		AND coalesce(ta.developer_managed,false)=$10
+		AND (NOT $10 OR (t.operation_id IS NOT NULL AND t.hmac_secret_ref='' AND t.snapshot IS NULL))`
+	rows, err := tx.QueryContext(ctx, "SELECT "+columns+` FROM triggers t WHERE tenant_id=$1 AND user_id=$2 AND actor_id=$3 AND actor_type=$4 AND ($5='' OR session_id=NULLIF($5,'')::uuid) AND ($6='' OR agent_id=$6) AND ($7='' OR kind=$7) AND ($8='' OR id>NULLIF($8,'')::uuid) AND EXISTS(SELECT 1`+exists+") ORDER BY id LIMIT $9", c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, f.SessionID, f.AgentID, f.Kind, f.After, f.Limit, c.AnalysisOnly)
 	if err != nil {
 		return
 	}
@@ -343,15 +440,34 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 		return
 	}
 	defer tx.Rollback()
-	t, err = s.read(ctx, tx, c, id, true)
+	t, grant, err := s.read(ctx, tx, c, id, true)
 	if err != nil {
 		return
+	}
+	if grant.managed {
+		return t, api.ErrForbidden
 	}
 	if t.Revision != rev {
 		return t, pulse.ErrRevisionConflict
 	}
 	if t.Status != "ACTIVE" || spec.Kind != t.Kind || spec.AgentID != t.AgentID || spec.SessionID != t.SessionID || spec.OperationID != "" && spec.OperationID != t.OperationID {
 		return t, api.ErrConflict
+	}
+	snapshot, err := bindSnapshot(ctx, tx, c, spec)
+	if err != nil {
+		return t, err
+	}
+	if t.Kind == pulse.EventStream && (spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef) {
+		// Ingest and fire hold the same trigger lock. Buffered messages
+		// must never cross an instruction or producer trust boundary.
+		var pending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM trigger_event_buffer
+			WHERE trigger_id=$1 AND consumed_at IS NULL)`, id).Scan(&pending); err != nil {
+			return t, err
+		}
+		if pending {
+			return t, pulse.ErrPendingEvents
+		}
 	}
 	if _, err = s.getKey(ctx, c, t.AgentID, spec.HMACSecretRef); err != nil {
 		return
@@ -365,7 +481,7 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 		return
 	}
 	parent, state := telemetry.Serialize(ctx)
-	t, err = scan(tx.QueryRowContext(ctx, `UPDATE triggers SET revision=revision+1,updated_at=clock_timestamp(),instruction=$2,cron=$3,timezone=$4,misfire_policy=$5,max_catchup_seconds=$6,fire_at=$7,next_fire_at=$8,coalesce_window_ms=$9,max_batch_size=$10,hmac_secret_ref=$11,trace_parent=$12,trace_state=$13 WHERE id=$1 RETURNING `+columns, id, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, parent, state))
+	t, err = scan(tx.QueryRowContext(ctx, `UPDATE triggers SET revision=revision+1,updated_at=clock_timestamp(),instruction=$2,cron=$3,timezone=$4,misfire_policy=$5,max_catchup_seconds=$6,fire_at=$7,next_fire_at=$8,coalesce_window_ms=$9,max_batch_size=$10,hmac_secret_ref=$11,trace_parent=$12,trace_state=$13,snapshot=$14 WHERE id=$1 RETURNING `+columns, id, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, parent, state, snapshot))
 	if err == nil && spec.Kind == pulse.EventStream {
 		err = refreshBatch(ctx, tx, t)
 	}
@@ -383,7 +499,7 @@ func (s *Store) Cancel(ctx context.Context, c pulse.Caller, id string, rev int64
 		return
 	}
 	defer tx.Rollback()
-	t, err := s.read(ctx, tx, c, id, true)
+	t, _, err := s.read(ctx, tx, c, id, true)
 	if err != nil {
 		return
 	}
@@ -399,16 +515,52 @@ func (s *Store) Cancel(ctx context.Context, c pulse.Caller, id string, rev int64
 	if t.Status != "ACTIVE" {
 		return api.ErrConflict
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE triggers SET status='CANCELED',revision=revision+1,next_fire_at=NULL,updated_at=clock_timestamp() WHERE id=$1`, id)
-	if err != nil {
-		return
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE trigger_event_buffer SET payload=NULL,consumed_at=clock_timestamp() WHERE trigger_id=$1 AND consumed_at IS NULL`, id)
-	if err != nil {
-		return
+	if err := cancelTrigger(ctx, tx, id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
+
+func cancelTrigger(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE triggers SET status='CANCELED',revision=revision+1,next_fire_at=NULL,updated_at=clock_timestamp() WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE trigger_event_buffer SET payload=NULL,consumed_at=clock_timestamp() WHERE trigger_id=$1 AND consumed_at IS NULL`, id)
+	return err
+}
+
+// The managed endpoint has exactly three wire fields. A normal struct decode
+// accepts aliases, duplicate fields and even an explicitly null adapter.
+func validateManagedEvent(body []byte, sig string, ev pulse.Event) error {
+	if sig != "" || ev.Adapter != "" {
+		return api.ErrForbidden
+	}
+	if ev.TriggerRevision <= 0 || len(ev.Payload) == 0 || ev.Payload[0] != '{' {
+		return api.ErrInvalid
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return api.ErrInvalid
+	}
+	fields := map[string]bool{"external_event_id": true, "trigger_revision": true, "payload": true}
+	for d.More() {
+		key, err := d.Token()
+		if key == "adapter" {
+			return api.ErrForbidden
+		}
+		name, ok := key.(string)
+		if err != nil || !ok || !fields[name] || d.Decode(new(json.RawMessage)) != nil {
+			return api.ErrInvalid
+		}
+		delete(fields, name)
+	}
+	if len(fields) != 0 {
+		return api.ErrInvalid
+	}
+	return nil
+}
+
 func (s *Store) Ingest(ctx context.Context, c pulse.Caller, id string, body []byte, sig string) (rc pulse.Receipt, err error) {
 	if c, err = principal(c); err != nil {
 		return
@@ -427,12 +579,25 @@ func (s *Store) Ingest(ctx context.Context, c pulse.Caller, id string, body []by
 		return
 	}
 	defer tx.Rollback()
-	t, err := s.read(ctx, tx, c, id, true)
+	t, grant, err := s.read(ctx, tx, c, id, true)
 	if err != nil {
 		return
 	}
 	if t.Kind != pulse.EventStream {
 		return rc, api.ErrInvalid
+	}
+	if grant.managed {
+		if err := validateManagedEvent(body, sig, ev); err != nil {
+			return rc, err
+		}
+	}
+	// Check under the same trigger lock as the event receipt. A signed
+	// webhook admitted against old instructions must not cross an edit.
+	if ev.TriggerRevision < 0 {
+		return rc, api.ErrInvalid
+	}
+	if ev.TriggerRevision != 0 && ev.TriggerRevision != t.Revision {
+		return rc, pulse.ErrRevisionConflict
 	}
 	if t.SignedEvents {
 		key, e := s.getKey(ctx, c, t.AgentID, t.HMACSecretRef)
@@ -477,9 +642,13 @@ func (s *Store) Ingest(ctx context.Context, c pulse.Caller, id string, body []by
 	if n >= 2048 {
 		return rc, pulse.ErrBufferFull
 	}
-	ev.Payload, err = s.projectEvent(ctx, tx, c, t.AgentID, ev)
-	if err != nil {
-		return rc, err
+	// Only the authenticated business server supplies managed events. Keep
+	// this path independent of the deployment's plugin registry.
+	if !grant.managed {
+		ev.Payload, err = s.projectEvent(ctx, tx, c, t.AgentID, ev)
+		if err != nil {
+			return rc, err
+		}
 	}
 	parent, state := telemetry.Serialize(ctx)
 	_, err = tx.ExecContext(ctx, "INSERT INTO trigger_event_buffer(trigger_id,external_event_id,payload,payload_hash,trace_parent,trace_state) VALUES($1,$2,$3,$4,$5,$6)", id, ev.ExternalEventID, string(ev.Payload), hash[:], parent, state)

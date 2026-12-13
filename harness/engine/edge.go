@@ -251,7 +251,7 @@ func edgeExecutionApproval(run store.Run, q edge.Request) (string, error) {
 		return "", api.ErrForbidden
 	}
 	var cp runCheckpoint
-	if json.Unmarshal(run.Checkpoint, &cp) != nil || cp.Phase != phaseDispatching || cp.validatePhase(run.ID) != nil ||
+	if cp.decode(run.Checkpoint, run.ID) != nil || cp.Phase != phaseDispatching ||
 		cp.IntentEpoch != q.LeaseEpoch || cp.AgentVersion != q.AgentVersion || cp.InteropRestricted || cp.UntrustedReply ||
 		!edge.ValidBindingID(cp.ToolIntent.EdgeApprovalID) || cp.ToolIntent.Route != directRoute || cp.ToolIntent.Class != api.ExternalMutation {
 		return "", api.ErrForbidden

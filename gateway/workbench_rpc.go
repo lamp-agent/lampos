@@ -36,6 +36,8 @@ type workbenchRequest struct {
 	WaitingInput            bool                      `json:",omitempty"`
 	ForceQueue              bool                      `json:",omitempty"`
 	ClearQueue              bool                      `json:",omitempty"`
+	FeedbackReason          api.FeedbackReason        `json:",omitempty"`
+	BriefingReview          api.BriefingReview        `json:",omitzero"`
 	ItemID                  string                    `json:",omitempty"`
 	Patch                   store.QueuePatch          `json:",omitzero"`
 	Decision                store.InteractionDecision `json:",omitzero"`
@@ -106,7 +108,19 @@ func (s *service) workbench(ctx context.Context, q workbenchRequest) (workbenchR
 	}
 	defer body.Close()
 	err = json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out)
+	// A rolling deployment may still be reading from an older Runtime.
+	hideFeedback(out.Events)
 	return out, err
+}
+
+// Neither the legacy stream nor the neutral Agent API can expose a room
+// participant's vote, its reason, or which run it concerned. Preserve cursors.
+func hideFeedback(events []store.RunEvent) {
+	for i, event := range events {
+		if event.Type == "agent.feedback.negative" {
+			events[i] = store.RunEvent{Seq: event.Seq, Type: "agent.stream.cursor"}
+		}
+	}
 }
 
 func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workbenchReply, error) {
@@ -134,7 +148,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	if strings.HasPrefix(q.Owner.TenantID, "app.") {
 		var runID string
 		switch q.Action {
-		case "interactive.hitl", "interactive.respond", "interactive.feedback", "cancel":
+		case "interactive.hitl", "interactive.respond", "interactive.feedback", "interactive.briefing-review", "cancel":
 			runID = q.ID
 		case "interactive.edit", "interactive.delete", "interactive.promote":
 			runID = q.ItemID
@@ -149,6 +163,24 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 			}
 			ctx = api.WithInitiatingParticipant(ctx, participant)
 			if runID != "" {
+				if q.Action == "interactive.briefing-review" {
+					// The writer checks current room membership and the original
+					// subscriber in the same transaction as the immutable review.
+					db, ok := s.runs.(*store.Postgres)
+					if !ok {
+						return out, api.ErrForbidden
+					}
+					return out, db.ReviewBriefing(ctx, q.Owner, runID, q.BriefingReview)
+				}
+				// GetRun deliberately omits quarantined inputs. The feedback
+				// store can verify the speaker under lock without reading the
+				// input into a response. Other actions and adapters still
+				// require the original preflight check.
+				if q.Action == "interactive.feedback" {
+					if feedback, ok := store.ParticipantFeedbackWriter(s.runs); ok {
+						return out, feedback.RecordNegativeFeedbackWithReason(ctx, q.Owner, runID, q.FeedbackReason)
+					}
+				}
 				run, err := s.runs.GetRun(ctx, q.Owner, runID)
 				if err != nil {
 					return out, err
@@ -222,6 +254,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	case "stream":
 		out.Events, err = s.runs.ListRunEvents(ctx, q.Owner, q.ID, q.After, q.Limit)
 		if err == nil {
+			hideFeedback(out.Events)
 			err = s.filterCanvasEvents(ctx, q, out.Events)
 		}
 		return out, err

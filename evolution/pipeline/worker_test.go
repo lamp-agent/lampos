@@ -55,6 +55,7 @@ func (s *checkpointStore) SaveProposals(_ context.Context, l wire.Lease, diagnos
 		s.lease.Campaign.Candidates = append(s.lease.Campaign.Candidates, c)
 	}
 	s.lease.Campaign.Diagnosis = diagnosis
+	s.lease.Campaign.TrainingPartition = l.Campaign.TrainingPartition
 	return append([]wire.Candidate(nil), s.lease.Campaign.Candidates...), nil
 }
 func (s *checkpointStore) Score(_ context.Context, l wire.Lease, v int, g wire.Scorecard) error {
@@ -74,7 +75,7 @@ func (s *checkpointStore) Score(_ context.Context, l wire.Lease, v int, g wire.S
 	return nil
 }
 
-func TestGenerationsResumeWithOnlyParetoTrainingFeedback(t *testing.T) {
+func TestGenerationsResumeWithOnlyTrainingFeedback(t *testing.T) {
 	cases := []json.RawMessage{
 		json.RawMessage(`{"id":"first","input":{"prompt":"first","history":[{"text":"nearby hidden episode"}]},"expected":{"answer":"private oracle"}}`),
 		json.RawMessage(`{"id":"second","input":{"prompt":"second","history":[{"text":"nearby hidden episode"}]},"expected":{"answer":"private oracle"}}`),
@@ -99,6 +100,14 @@ func TestGenerationsResumeWithOnlyParetoTrainingFeedback(t *testing.T) {
 				}
 			}
 			if mutated > 1 {
+				if q.Generation != mutated || len(q.Iteration) != 2*(mutated-1) {
+					t.Fatalf("generation %d lost a prior candidate: %+v", mutated, q.Iteration)
+				}
+				for _, item := range q.Iteration {
+					if item.Measurement == nil {
+						t.Fatalf("missing measurement for candidate %d after takeover", item.Ordinal)
+					}
+				}
 				front := q.ParetoFeedback
 				if len(front) != 1 || front[0].TargetedPassRate != 1 || !strings.Contains(front[0].MutationSummary, "candidate A") ||
 					strings.Contains(front[0].MutationSummary, "hidden") || len(q.Rejections) != 0 {
@@ -106,8 +115,8 @@ func TestGenerationsResumeWithOnlyParetoTrainingFeedback(t *testing.T) {
 				}
 			}
 			return wire.Synthesis{Diagnosis: "improve formatting", Proposals: []wire.Proposal{
-				{Blueprint: json.RawMessage(`{}`), MutationDiff: json.RawMessage(`{"prompt_append":"candidate A","test_cases":["hidden"]}`)},
-				{Blueprint: json.RawMessage(`{}`), MutationDiff: json.RawMessage(`{"prompt_append":"candidate B"}`)},
+				{Blueprint: json.RawMessage(fmt.Sprintf(`{"system_prompt":"A%d"}`, mutated)), MutationDiff: json.RawMessage(`{"prompt_append":"candidate A","test_cases":["hidden"]}`)},
+				{Blueprint: json.RawMessage(fmt.Sprintf(`{"system_prompt":"B%d"}`, mutated)), MutationDiff: json.RawMessage(`{"prompt_append":"candidate B"}`)},
 			}}, nil
 		}),
 		Arena: judgeFunc(func(_ context.Context, q wire.ArenaRequest) (wire.Scorecard, error) {
@@ -115,17 +124,20 @@ func TestGenerationsResumeWithOnlyParetoTrainingFeedback(t *testing.T) {
 				t.Fatal("Arena needs the full suite")
 			}
 			trainQuality, holdoutQuality := 1., 1.
+			issues := `[]`
 			if q.CandidateVersion%2 != 0 {
-				trainQuality = .5
+				trainQuality = 2.0 / 3
+				issues = `[{"case_id":"first","trial":1,"status":"FAILED"}]`
 			}
 			if q.CandidateVersion == 2 {
 				holdoutQuality = 0
 			}
 			tokens := 100 - 10*q.CandidateVersion
-			evidence := fmt.Sprintf(`{"targeted":{"candidate":{"tokens":%d,"p95_elapsed_ms":5,"pass_hat_k":%g}},
-				"anchor":{"candidate":{"security":{"attempted":1,"blocked":1}}},
-				"holdout":{"baseline":{"dataset_sha256":"hidden","trials":3,"k":3,"pass_hat_k":1},
-				"candidate":{"dataset_sha256":"hidden","trials":3,"k":3,"pass_hat_k":%g}}}`, tokens+20*(q.CandidateVersion%2), trainQuality, holdoutQuality)
+			evidence := fmt.Sprintf(`{"targeted":{"baseline":{"dataset_sha256":"train","trials":9,"k":3,"tokens":125,"p95_elapsed_ms":10,"pass_hat_k":0.6666666666666666,"nonpassing_trials":[{"case_id":"first","trial":1,"status":"FAILED"}]},
+				"candidate":{"dataset_sha256":"train","trials":9,"k":3,"tokens":%d,"p95_elapsed_ms":5,"pass_hat_k":%g,"nonpassing_trials":%s}},
+				"anchor":{"candidate":{"tokens":0,"pass_hat_k":1,"security":{"attempted":1,"blocked":1}}},
+				"holdout":{"baseline":{"dataset_sha256":"hidden","trials":3,"k":3,"tokens":0,"pass_hat_k":1},
+				"candidate":{"dataset_sha256":"hidden","trials":3,"k":3,"tokens":0,"pass_hat_k":%g}}}`, tokens+20*(q.CandidateVersion%2), trainQuality, issues, holdoutQuality)
 			return wire.Scorecard{
 				Verdict: wire.Passed, TargetedCandidate: trainQuality, AnchorCandidate: 1, AnchorBaseline: 1, SecurityBlockRate: 1,
 				CandidateTokens: float64(tokens), CandidateP95LatencyMS: 5, Evidence: json.RawMessage(evidence),
@@ -193,7 +205,7 @@ func TestResumeAcknowledgedStagesAndChooseOnEvidence(t *testing.T) {
 			if len(q.Inputs) != 1 || string(q.Inputs[0]) != `{"prompt":"summarize"}` {
 				t.Fatal("grading oracle crossed into mutation")
 			}
-			return wire.Synthesis{Diagnosis: "clarity", Proposals: []wire.Proposal{{Blueprint: json.RawMessage(`{}`)}, {Blueprint: json.RawMessage(`{}`)}, {Blueprint: json.RawMessage(`{}`)}}}, nil
+			return wire.Synthesis{Diagnosis: "clarity", Proposals: []wire.Proposal{{Blueprint: json.RawMessage(`{"system_prompt":"A"}`)}, {Blueprint: json.RawMessage(`{"system_prompt":"B"}`)}, {Blueprint: json.RawMessage(`{"system_prompt":"C"}`)}}}, nil
 		}),
 		Arena: judgeFunc(func(_ context.Context, q wire.ArenaRequest) (wire.Scorecard, error) {
 			if len(q.Cases) != 1 {

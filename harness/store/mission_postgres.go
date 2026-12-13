@@ -63,8 +63,9 @@ SELECT p.id,p.session_id,p.agent_id,p.title,p.topology,p.status,p.checkpoint_ste
  FROM picked p JOIN agent_versions v ON v.agent_id=p.agent_id AND v.lifecycle_state='ACTIVE'
  LEFT JOIN agent_versions specialist ON specialist.agent_id=p.agent_id AND specialist.version=p.specialist_version AND NOT specialist.rolled_back
  LEFT JOIN agent_versions pin ON pin.agent_id=p.agent_id AND pin.version=p.evolution_version AND NOT pin.rolled_back AND pin.lifecycle_state IN ('CANARY','ACTIVE','ARCHIVED')
- AND EXISTS(SELECT 1 FROM agent_definitions definition JOIN users creator ON creator.id=definition.owner_user_id
-  JOIN users participant ON participant.id=p.user_id AND participant.tenant_id=creator.tenant_id WHERE definition.id=p.agent_id)
+ AND CASE WHEN $3<>'' THEN lamp_business_session_authorized(p.session_id)
+ ELSE EXISTS(SELECT 1 FROM agent_definitions definition JOIN users creator ON creator.id=definition.owner_user_id
+  JOIN users participant ON participant.id=p.user_id AND participant.tenant_id=creator.tenant_id WHERE definition.id=p.agent_id) END
  LEFT JOIN LATERAL (SELECT revision FROM session_plans WHERE session_id=p.session_id AND run_id=p.id ORDER BY revision DESC LIMIT 1) pl ON true
  CROSS JOIN LATERAL (SELECT count(*) FILTER(WHERE status='completed') AS completed,count(*) AS total FROM session_plan_items
    WHERE session_id=p.session_id AND run_id=p.id AND revision=pl.revision) pi

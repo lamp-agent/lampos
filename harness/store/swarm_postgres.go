@@ -52,8 +52,11 @@ func (p *Postgres) StartSwarm(ctx context.Context, parent Run, q SwarmRequest) e
 			return err
 		}
 	}
-	lane := workerCompartment(ctx)
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock("+pgDispatchLockArgs+")", lane.DrillID, lane.TenantID+"."+lane.UserID); err != nil {
+	limits, err := childLimits(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err = pgLockDispatch(ctx, tx, parent.Owner.TenantID, limits, false); err != nil {
 		return err
 	}
 	room, err := pgSession(ctx, tx, parent.Owner, parent.SessionID, " FOR SHARE")

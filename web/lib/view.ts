@@ -95,8 +95,9 @@ export function applyView(previous: Transcript, e: StreamEvent): Transcript {
     case "ui.tool.completed": {
       if (!data.call_id) return previous;
       const existing = blocks.findIndex(b => b.type === "tool" && b.id === data.call_id);
+      const prior = blocks[existing];
       const outcomes: Record<string, string> = { REJECTED: "Rejected", ANSWERED: "Answered", ERROR: "Failed", DEFERRED_FOR_SKILL_GUIDANCE: "Deferred" };
-      const tool: Block = { type: "tool", id: data.call_id, name: data.tool_name || "Tool",
+      const tool: Block = { type: "tool", id: data.call_id, name: data.tool_name || (prior?.type === "tool" ? prior.name : "Tool"),
         status: e.type === "ui.tool.completed" ? outcomes[data.result?.status || ""] || "Finished" : e.type === "ui.tool.started" ? "Running" : "Requested" };
       if (existing === -1) blocks.push(tool); else blocks[existing] = tool;
       break;

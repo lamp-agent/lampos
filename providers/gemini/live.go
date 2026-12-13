@@ -122,7 +122,7 @@ func (p *liveProvider) Open(ctx context.Context, o model.RealtimeOptions) (model
 	if rate, err := pcmRate(o.AudioOut, 24000); err != nil || rate != 24000 {
 		return nil, errors.New("Gemini Live outputs 24 kHz mono PCM")
 	}
-	history, err := historyRequest(p.endpoint.Model, o.Context)
+	history, err := historyRequest(p.endpoint.Model, model.ChatRequest{Messages: o.Context})
 	if err != nil {
 		return nil, err
 	}

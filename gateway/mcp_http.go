@@ -19,16 +19,25 @@ import (
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
 
-// mcpHTTP belongs to one short-lived MCP protocol session. No cookies,
+// mcpHTTP belongs to one exclusive MCP checkout. No cookies,
 // session IDs, or response content are exchanged across owners.
 type mcpHTTP struct {
-	url       string
-	token     string
-	client    *http.Client
-	sessionID string
+	url          string
+	token        string
+	withToken    func(context.Context, func(context.Context, []byte) error) error
+	client       *http.Client
+	sessionID    string
+	version      string
+	mirrorParams bool
+	headers      map[string][]mcpHeader
+	revision     uint64
 }
 
-func (h *mcpHTTP) request(ctx context.Context, method string, body io.Reader, lastEventID string) (*http.Response, error) {
+func (h *mcpHTTP) CatalogRevision() uint64 { return h.revision }
+
+func (h *mcpHTTP) SetProtocol(version string) { h.version = version }
+
+func (h *mcpHTTP) request(ctx context.Context, method string, body io.Reader, lastEventID string, msg mcp.Message, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, h.url, body)
 	if err != nil {
 		return nil, errors.New("invalid MCP endpoint")
@@ -38,15 +47,21 @@ func (h *mcpHTTP) request(ctx context.Context, method string, body io.Reader, la
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
-	req.Header.Set("MCP-Protocol-Version", mcp.Version)
+	if h.version == mcp.StatelessVersion {
+		if err := h.setHeaders(req.Header, msg); err != nil {
+			return nil, err
+		}
+	} else {
+		req.Header.Set("MCP-Protocol-Version", mcp.Version)
+	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if h.sessionID != "" {
 		req.Header.Set("MCP-Session-Id", h.sessionID)
 	}
-	if h.token != "" {
-		req.Header.Set("Authorization", "Bearer "+h.token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	telemetry.InjectTrace(ctx, req.Header)
 	resp, err := h.client.Do(req)
@@ -57,18 +72,43 @@ func (h *mcpHTTP) request(ctx context.Context, method string, body io.Reader, la
 		return nil, errors.New("MCP endpoint unavailable")
 	}
 	if resp.StatusCode/100 != 2 {
-		resp.Body.Close()
+		defer resp.Body.Close()
+		if msg.Method == "server/discover" && resp.StatusCode == http.StatusBadRequest {
+			// A recognized modern error must not be downgraded to a legacy session.
+			data, err := io.ReadAll(io.LimitReader(resp.Body, mcp.MaxMessage+1))
+			if err != nil || len(data) > mcp.MaxMessage {
+				return nil, errors.New("invalid MCP discovery response")
+			}
+			var reply mcp.Message
+			if json.Unmarshal(data, &reply) == nil && reply.Error != nil && mcp.ModernError(reply.Error.Code) {
+				return nil, &mcp.RPCError{Code: reply.Error.Code}
+			}
+			return nil, mcp.ErrLegacy
+		}
 		return nil, fmt.Errorf("MCP HTTP status %d", resp.StatusCode)
 	}
 	return resp, nil
 }
 
 func (h *mcpHTTP) Exchange(ctx context.Context, msg mcp.Message) (json.RawMessage, error) {
+	if h.withToken == nil {
+		return h.exchange(ctx, msg, h.token)
+	}
+	var response json.RawMessage
+	err := h.withToken(ctx, func(ctx context.Context, token []byte) error {
+		var err error
+		response, err = h.exchange(ctx, msg, string(token))
+		return err
+	})
+	return response, err
+}
+
+func (h *mcpHTTP) exchange(ctx context.Context, msg mcp.Message, token string) (json.RawMessage, error) {
 	body, err := json.Marshal(msg)
 	if err != nil || len(body) > mcp.MaxMessage {
 		return nil, errors.New("invalid outbound MCP message")
 	}
-	resp, err := h.request(ctx, http.MethodPost, bytes.NewReader(body), "")
+	resp, err := h.request(ctx, http.MethodPost, bytes.NewReader(body), "", msg, token)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +144,7 @@ func (h *mcpHTTP) Exchange(ctx context.Context, msg mcp.Message) (json.RawMessag
 		}
 		return reply.Reply(msg.ID)
 	case "text/event-stream":
-		return h.events(ctx, resp.Body, msg.ID)
+		return h.events(ctx, resp.Body, msg.ID, token)
 	default:
 		return nil, errors.New("unsupported MCP response media type")
 	}
@@ -115,10 +155,10 @@ type eventCursor struct {
 	retry  time.Duration
 }
 
-func (h *mcpHTTP) events(ctx context.Context, r io.Reader, id json.RawMessage) (json.RawMessage, error) {
+func (h *mcpHTTP) events(ctx context.Context, r io.Reader, id json.RawMessage, token string) (json.RawMessage, error) {
 	cursor := eventCursor{retry: time.Second}
 	result, err := h.readEvents(ctx, r, id, &cursor)
-	for errors.Is(err, io.ErrUnexpectedEOF) && cursor.lastID != "" {
+	for h.version != mcp.StatelessVersion && errors.Is(err, io.ErrUnexpectedEOF) && cursor.lastID != "" {
 		timer := time.NewTimer(cursor.retry)
 		select {
 		case <-ctx.Done():
@@ -127,7 +167,7 @@ func (h *mcpHTTP) events(ctx context.Context, r io.Reader, id json.RawMessage) (
 		case <-timer.C:
 		}
 		// Resume the original response. Reposting tools/call could execute it twice.
-		resp, resumeErr := h.request(ctx, http.MethodGet, nil, cursor.lastID)
+		resp, resumeErr := h.request(ctx, http.MethodGet, nil, cursor.lastID, mcp.Message{}, token)
 		if resumeErr != nil {
 			return nil, resumeErr
 		}
@@ -168,7 +208,13 @@ func (h *mcpHTTP) readEvents(ctx context.Context, r io.Reader, id json.RawMessag
 			if m.Method == "" {
 				return m.Reply(id)
 			}
+			if len(m.ID) == 0 && m.Method == "notifications/tools/list_changed" {
+				h.revision++
+			}
 			if len(m.ID) > 0 {
+				if h.version == mcp.StatelessVersion {
+					return nil, errors.New("unexpected server request on stateless MCP stream")
+				}
 				if _, err := h.Exchange(ctx, m.ServerReply()); err != nil {
 					return nil, err
 				}
@@ -209,12 +255,15 @@ func (h *mcpHTTP) readEvents(ctx context.Context, r io.Reader, id json.RawMessag
 }
 
 func (h *mcpHTTP) Close() error {
-	if h.sessionID == "" {
+	// An idle eviction has no authorized actor. Never retain a personal token
+	// or mint another lease just to shut down a legacy transport.
+	if h.sessionID == "" || h.withToken != nil {
+		h.sessionID = ""
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	resp, err := h.request(ctx, http.MethodDelete, nil, "")
+	resp, err := h.request(ctx, http.MethodDelete, nil, "", mcp.Message{}, h.token)
 	h.sessionID = ""
 	if resp != nil {
 		resp.Body.Close()

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +65,14 @@ type BusinessTools interface {
 }
 
 type Config struct {
+	// LegacyCheckpointWrites permits a reader-first rollout to pre-version
+	// replicas. Once a run is versioned it is never silently downgraded.
+	LegacyCheckpointWrites bool
+	// Continuations is nil when private provider state must not be stored.
+	Continuations ContinuationCipher
+	// DisableUserQuestions removes ask_user when no respondent exists.
+	// It does not waive approvals or change authorization for any other tool.
+	DisableUserQuestions bool
 	// WorkerCompartment binds background work to an authenticated drill owner.
 	WorkerCompartment traffic.Compartment
 	// DrillChaos belongs to an isolated shadow runtime. Live hosts leave it nil.
@@ -85,6 +92,7 @@ type Config struct {
 	EdgeCapabilities   func(context.Context, api.Scope, edge.Target) (edge.Capabilities, error)
 	EdgeDispatch       func(context.Context, api.Scope, edge.Request) (edge.Response, error)
 	Wakeups            pulse.Control
+	NotifyReady        func(context.Context, api.Scope)
 	TemporalMemory     memory.Reader
 	MemoryEmbedding    providers.EmbeddingProvider
 	Quota              quota.Ledger
@@ -93,6 +101,12 @@ type Config struct {
 	BusinessTools      BusinessTools
 	ToolPacks          *tools.Packs
 	ExtensionTools     func(context.Context, api.Scope, string) ([]tools.RuntimeTool, error)
+	// CaptureConnectorBindings pins non-secret account-set fingerprints at
+	// the start of a personal turn. The runtime validates them again on use.
+	CaptureConnectorBindings func(context.Context, api.Scope, []string) (map[string]string, error)
+	// PulseSnapshot resolves one fixed owner-selected read from the committed
+	// firing. The resulting external evidence is never exposed as a tool.
+	PulseSnapshot func(context.Context, int64, []string) (json.RawMessage, error)
 	// AuthorizeAppAgent reloads an application's current status and allowlist.
 	AuthorizeAppAgent func(context.Context, api.Scope, string) error
 	ApprovalTools     []string
@@ -132,6 +146,7 @@ type Config struct {
 	Primary, Worker                                                           HarnessProfile
 	MaxSwarmFanout                                                            int
 	MaxWorkers, QueueCapacity                                                 int
+	TenantMaxWorkers, ClusterMaxWorkers                                       int
 	Logger                                                                    *slog.Logger
 }
 
@@ -230,7 +245,17 @@ func newHarness(cfg Config, interactive bool) (*DynamicHarness, error) {
 	if cfg.QueueCapacity == 0 {
 		cfg.QueueCapacity = 16
 	}
-	if cfg.MaxWorkers < 1 || cfg.QueueCapacity < 1 {
+	// MaxWorkers sizes the local executor. Durable delegation budgets span
+	// replicas, so the tenant default leaves room for a multi-node deployment.
+	if cfg.TenantMaxWorkers == 0 {
+		cfg.TenantMaxWorkers = max(32, cfg.MaxWorkers)
+		if cfg.WorkerCompartment.Class == traffic.DrillShadow {
+			// A drill runs in a dedicated executor with its own owner.
+			cfg.TenantMaxWorkers = cfg.MaxWorkers
+		}
+	}
+	if cfg.MaxWorkers < 1 || cfg.QueueCapacity < 1 || cfg.TenantMaxWorkers < 1 ||
+		cfg.TenantMaxWorkers > 1<<31-1 || cfg.ClusterMaxWorkers < 0 || cfg.ClusterMaxWorkers > 1<<31-1 {
 		return nil, fmt.Errorf("%w: dispatcher limits", api.ErrInvalid)
 	}
 	if cfg.Logger == nil {
@@ -261,7 +286,15 @@ func newHarness(cfg Config, interactive bool) (*DynamicHarness, error) {
 		if cfg.RuntimeID == "" {
 			cfg.RuntimeID = uuid()
 		}
-		h.scheduler, err = durable.NewScheduler(durable.Config{Store: cfg.Durable, Liveness: cfg.Liveness, Execute: h.ExecuteRunStep, BindClaim: cfg.BindClaim, WorkerID: cfg.RuntimeID, MaxWorkers: cfg.MaxWorkers, MaxCrashTakeovers: cfg.MaxCrashTakeovers, LeaseTTL: cfg.LeaseTTL, HeartbeatInterval: cfg.LeaseHeartbeat, PollInterval: cfg.RunPollInterval, DrainStepTimeout: cfg.DrainStepTimeout, Logger: cfg.Logger})
+		// Each executing step needs its own direct connection. Do not hold
+		// extra leases on this node that another replica could dispatch.
+		workers := cfg.MaxWorkers
+		if pool, ok := cfg.Admission.(interface{ WriterCapacity() int }); ok {
+			if n := pool.WriterCapacity(); n > 0 {
+				workers = min(workers, n)
+			}
+		}
+		h.scheduler, err = durable.NewScheduler(durable.Config{Store: cfg.Durable, Liveness: cfg.Liveness, Execute: h.ExecuteRunStep, BindClaim: cfg.BindClaim, WorkerID: cfg.RuntimeID, MaxWorkers: workers, MaxCrashTakeovers: cfg.MaxCrashTakeovers, LeaseTTL: cfg.LeaseTTL, HeartbeatInterval: cfg.LeaseHeartbeat, PollInterval: cfg.RunPollInterval, DrainStepTimeout: cfg.DrainStepTimeout, Logger: cfg.Logger})
 		if err != nil {
 			cancel()
 			h.closePlugins()
@@ -276,12 +309,28 @@ func newHarness(cfg Config, interactive bool) (*DynamicHarness, error) {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
-			if err := h.scheduler.Run(ctx); err != nil && ctx.Err() == nil {
+			if err := h.scheduler.Run(cfg.dispatchContext(ctx)); err != nil && ctx.Err() == nil {
 				h.cfg.Logger.Error("run scheduler stopped", "error_kind", fmt.Sprintf("%T", err))
 			}
 		}()
 	}
 	return h, nil
+}
+
+func (cfg *Config) dispatchContext(ctx context.Context) context.Context {
+	return store.WithDispatchCapacity(ctx, cfg.TenantMaxWorkers, cfg.QueueCapacity, cfg.ClusterMaxWorkers)
+}
+
+// NotifyRunReady is for successful admission or reactivation only. Receiving
+// a peer hint calls Scheduler.Wake directly and never republishes the hint.
+func (h *DynamicHarness) NotifyRunReady(ctx context.Context, owner api.Scope) {
+	if h.scheduler == nil {
+		return
+	}
+	h.scheduler.Wake()
+	if h.cfg.NotifyReady != nil && h.cfg.WorkerCompartment.Class != traffic.DrillShadow {
+		h.cfg.NotifyReady(ctx, owner)
+	}
 }
 
 func (h *DynamicHarness) Close() {
@@ -312,7 +361,8 @@ type TurnRequest struct {
 }
 
 type RuntimeEvent struct {
-	Fault *fault.Envelope `json:"fault,omitempty"`
+	PersonalPulse bool            `json:"personal_pulse,omitempty"`
+	Fault         *fault.Envelope `json:"fault,omitempty"`
 	*PreviewEvent
 	Code    string `json:"code,omitempty"`
 	Type    string `json:"type"`
@@ -339,11 +389,7 @@ func (h *DynamicHarness) RunTurn(ctx context.Context, owner api.Scope, id string
 
 // dispatchID derives stable IDs for retried operations from their ordered components.
 func dispatchID(parts ...string) string {
-	data, _ := json.Marshal(parts)
-	digest := sha256.Sum256(data)
-	digest[6] = digest[6]&15 | 0x80
-	digest[8] = digest[8]&63 | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", digest[:4], digest[4:6], digest[6:8], digest[8:10], digest[10:16])
+	return harness.OperationID(parts...)
 }
 
 func uuid() string {

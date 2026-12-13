@@ -247,6 +247,9 @@ func sameTrialVersion(a, b registry.Version) bool {
 }
 
 func (e *nativeEpisode) replayCapabilities() (tools, mounts []string) {
+	if e.fixtures != nil {
+		return slices.Clone(e.fixtures.catalog.names), []string{}
+	}
 	tools = slices.Clone(replayTools)
 	mounts = []string{}
 	if e.opts.arena && e.opts.agent != nil {

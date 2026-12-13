@@ -1,134 +1,116 @@
-export interface LamposClientOptions {
-  baseUrl: string;
-  accessToken?: string;
-  refreshToken?: string;
-  apiPrefix?: string;
-  fetchImpl?: typeof fetch;
+import { CreatorAPI, suiteReference, type EvalSuiteRef } from "./creator.js";
+import { LamposError } from "./errors.js";
+import { businessFeedbackReasons, feedbackReasons, type BusinessFeedbackReason } from "./types.js";
+import type {
+  LamposClientOptions,
+  TokenPair,
+  AccessTokens,
+  MeResponse,
+  RunReceipt,
+  MessageOptions,
+  RunRecord,
+  SessionEvent,
+  SteerItem,
+  StreamEvent,
+  StreamOptions,
+  HitlDecision,
+  TimelinePreconditions,
+  ForkOptions,
+  RewindOptions,
+  TimelinePreview,
+  TimelineOperation,
+  CallOptions,
+  CallAccess,
+  MemoryPage,
+  MemorySearchOptions,
+  ConnectorMetadata,
+  ConnectorCatalog,
+  EvolutionAction,
+  EvolutionCampaign,
+  FeedbackReason,
+} from "./types.js";
+
+const terminalStatuses = new Set(["COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"]);
+
+function preconditions(opts: TimelinePreconditions) {
+  return {
+    expected_head_seq_no: opts.expectedHeadSeqNo,
+    expected_revision: opts.expectedRevision,
+    checkpoint_id: opts.checkpointId,
+  };
 }
 
-export interface TokenPair {
-  access_token: string;
-  refresh_token: string;
-}
+export { LamposError };
 
-export interface SessionSummary {
-  id: string;
-  agent_id: string;
-  agent_version: number;
-  dot_id: string;
-  kind: string;
-  status: string;
-  title?: string;
-  active_head_seq_no?: number;
-  last_seq_no?: number;
-}
-
-export interface MeResponse {
-  user: { id: string; tenant_id: string };
-  dot: { id: string; user_id: string };
-  primary_session: SessionSummary;
-}
-
-export interface RunReceipt {
-  run_id: string;
-  session_id: string;
-  stream_url: string;
-}
-
-export interface RunRecord {
-  id: string;
-  session_id: string;
-  status: string;
-  checkpoint_step: number;
-  lease_epoch: number;
-  crash_takeover_count?: number;
-  last_error?: string;
-}
-
-export interface StreamEvent {
-  id?: string;
-  event: string;
-  seq_no?: number;
-  session_id?: string;
-  run_id?: string;
-  data: Record<string, unknown>;
-}
-
-export interface StreamOptions {
-  afterSeq?: number;
-  lastEventId?: string;
-  signal?: AbortSignal;
-}
-
-export type HitlDecision = "APPROVE" | "MODIFY_AND_APPROVE" | "REJECT";
-
-export interface ForkOptions {
-  operationId: string;
-  seqNo: number;
-  checkpointId?: string;
-  forkWorkspace?: boolean;
-}
-
-export interface RewindOptions {
-  operationId: string;
-  mode: "CONVERSATION_ONLY" | "WORKSPACE_ONLY" | "BOTH";
-  targetSeqNo: number;
-  checkpointId?: string;
-}
-
-export interface CallOptions {
-  sessionId?: string;
-  mode?: "audio" | "video";
-  transport?: "livekit" | "websocket";
-  syncCallContext?: boolean;
-}
-
-export interface ConnectorMetadata {
-  connection_id: string;
-  provider: string;
-  scopes: string[];
-  status: string;
-  expires_at?: string;
-}
-
-export interface EvolutionCampaign {
-  id: string;
-  agent_id: string;
-  status: string;
-  generation?: number;
-  created_at?: string;
-}
-
-export class LamposError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  readonly details?: unknown;
-
-  constructor(status: number, message: string, code?: string, details?: unknown) {
-    super(message);
-    this.name = "LamposError";
-    this.status = status;
-    this.code = code;
-    this.details = details;
+export async function readJSON<T>(response: Response, required: (keyof T)[] = []): Promise<T> {
+  const value: unknown = await response.json().catch(() => undefined);
+  if (value === null || typeof value !== "object" || required.some(key => !Object.hasOwn(value, key))) {
+    throw new LamposError(502, "Invalid Gateway response", "invalid_response");
   }
+  return value as T;
+}
+
+function credentials(response: Response) {
+  return readJSON<AccessTokens>(response, ["access_token", "refresh_token", "token_type", "expires_in"]);
+}
+
+function checkFeedbackCounts(campaign: EvolutionCampaign): EvolutionCampaign {
+  const total = campaign?.business_feedback_count;
+  const reasons = campaign?.business_feedback_reasons;
+  const invalid = () => new LamposError(502, "Invalid campaign feedback counts", "invalid_response");
+  if (!Number.isInteger(total) || total < 0 || total > 64) throw invalid();
+  const details = campaign.trial?.briefings;
+  if (details !== undefined) {
+    if (!details || typeof details.requires_publish !== "boolean" || typeof details.requires_suppress !== "boolean" ||
+        !(details.requires_publish || details.requires_suppress)) {
+      throw new LamposError(502, "Invalid briefing requirements", "invalid_response");
+    }
+    const keys = ["pending", "failed", "true_positives", "false_positives", "true_negatives", "false_negatives"] as const;
+    for (const counts of [details.baseline, details.candidate]) {
+      if (!counts || keys.some(k => !Number.isSafeInteger(counts[k]) || counts[k] < 0)) {
+        throw new LamposError(502, "Invalid briefing counts", "invalid_response");
+      }
+    }
+  }
+  if (reasons === undefined) return campaign;
+  if (!reasons || Array.isArray(reasons) || typeof reasons !== "object") throw invalid();
+  let classified = 0;
+  for (const [key, count] of Object.entries(reasons)) {
+    if (!businessFeedbackReasons.includes(key as BusinessFeedbackReason) || !Number.isInteger(count) || count < 1) throw invalid();
+    classified += count;
+  }
+  if (classified > total) throw invalid();
+  return campaign;
 }
 
 export class LamposClient {
+  readonly creator: CreatorAPI;
   private readonly baseUrl: string;
   private readonly apiPrefix: string;
   private readonly fetchImpl: typeof fetch;
   private accessToken?: string;
   private refreshToken?: string;
+  private refreshing?: Promise<AccessTokens>;
+  private accountRevision = 0;
 
   constructor(options: LamposClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiPrefix = (options.apiPrefix ?? "/v1/agent-api").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.creator = new CreatorAPI(
+      async (path, init, keys) => readJSON(await this.rawFetch(this.apiPrefix + path, init), keys),
+      async (path, headers) => {
+        const res = await this.rawFetch(this.apiPrefix + path, { method: "DELETE", headers });
+        if (res.status !== 204) throw new LamposError(502, "Expected a deletion receipt", "invalid_response");
+      },
+    );
     this.accessToken = options.accessToken;
     this.refreshToken = options.refreshToken;
   }
 
   setTokens(tokens: TokenPair): void {
+    this.accountRevision++;
+    this.refreshing = undefined;
     this.accessToken = tokens.access_token;
     this.refreshToken = tokens.refresh_token;
   }
@@ -141,7 +123,10 @@ export class LamposClient {
     handle?: string;
     deviceFingerprint?: string;
     bootstrapToken?: string;
-  }): Promise<TokenPair> {
+  }): Promise<AccessTokens> {
+    if (Boolean(params.handle?.trim()) === Boolean(params.deviceFingerprint?.trim())) {
+      throw new TypeError("Supply exactly one handle or deviceFingerprint");
+    }
     const body: Record<string, string> = {};
     if (params.handle) body.handle = params.handle;
     if (params.deviceFingerprint) body.device_fingerprint = params.deviceFingerprint;
@@ -151,22 +136,32 @@ export class LamposClient {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }, false);
-    const tokens = (await res.json()) as TokenPair;
+    const tokens = await credentials(res);
     this.setTokens(tokens);
     return tokens;
   }
 
-  async refreshSession(): Promise<TokenPair> {
-    if (!this.refreshToken) {
-      throw new LamposError(401, "No refresh token available");
+  async refreshSession(): Promise<AccessTokens> {
+    if (!this.refreshToken) throw new LamposError(401, "No refresh token available");
+    const revision = this.accountRevision;
+    this.refreshing ??= this.rotateTokens(revision);
+    try {
+      return await this.refreshing;
+    } finally {
+      if (revision === this.accountRevision) this.refreshing = undefined;
     }
+  }
+
+  private async rotateTokens(revision: number): Promise<AccessTokens> {
     const res = await this.rawFetch("/v1/auth/refresh", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: this.refreshToken }),
     }, false);
-    const tokens = (await res.json()) as TokenPair;
-    this.setTokens(tokens);
+    const tokens = await credentials(res);
+    if (revision !== this.accountRevision) throw new LamposError(401, "Account changed during refresh");
+    this.accessToken = tokens.access_token;
+    this.refreshToken = tokens.refresh_token;
     return tokens;
   }
 
@@ -174,171 +169,211 @@ export class LamposClient {
     return this.json<MeResponse>("/v1/me");
   }
 
-  async sendMessage(
-    sessionId: string,
-    text: string,
-    options?: { idempotencyKey?: string; metadata?: Record<string, unknown> },
-  ): Promise<RunReceipt> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (options?.idempotencyKey) {
-      headers["Idempotency-Key"] = options.idempotencyKey;
-    }
-    return this.json<RunReceipt>(
-      `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/messages`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ text, ...(options?.metadata ? { metadata: options.metadata } : {}) }),
-      },
-    );
+  async sendMessage(sessionId: string, text: string, options: MessageOptions = {}): Promise<RunReceipt> {
+    return this.submit(`sessions/${encodeURIComponent(sessionId)}`, text, options);
   }
 
   async sendAgentMessage(
     agentId: string,
     text: string,
-    options?: { sessionId?: string; idempotencyKey?: string },
+    options: MessageOptions & { sessionId?: string } = {},
   ): Promise<RunReceipt> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (options?.idempotencyKey) {
-      headers["Idempotency-Key"] = options.idempotencyKey;
-    }
-    const payload: Record<string, unknown> = { text };
-    if (options?.sessionId) payload.session_id = options.sessionId;
-    return this.json<RunReceipt>(
-      `${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/messages`,
-      { method: "POST", headers, body: JSON.stringify(payload) },
-    );
+    return this.submit(`agents/${encodeURIComponent(agentId)}`, text, options, options.sessionId);
+  }
+
+  private submit(path: string, text: string, opts: MessageOptions, sessionId?: string): Promise<RunReceipt> {
+    if ("metadata" in opts) throw new TypeError("The Agent API does not accept message metadata");
+    return this.post(`${this.apiPrefix}/${path}/messages`, {
+      session_id: sessionId,
+      text,
+      attachment_ids: opts.attachmentIds,
+      mode: opts.mode,
+      response_directives: opts.responseDirectives,
+      overrides: opts.overrides,
+      canvas_selection: opts.canvasSelection,
+    }, opts.idempotencyKey);
   }
 
   async getRun(runId: string): Promise<RunRecord> {
-    return this.json<RunRecord>(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}`);
+    return this.json(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}`);
   }
 
-  async cancelRun(runId: string): Promise<void> {
-    await this.rawFetch(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: "POST",
+  /** Read one canonical history page. This sequence is independent of the SSE cursor. */
+  async getSessionEvents(sessionId: string, { afterSeq = 0, limit = 50 }: {
+    afterSeq?: number; limit?: number;
+  } = {}): Promise<SessionEvent[]> {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new TypeError("Invalid history cursor or limit");
+    }
+    const path = `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/events?after_seq=${afterSeq}&limit=${limit}`;
+    const events = await this.json<SessionEvent[]>(path);
+    if (!Array.isArray(events) || events.some(e => !e?.id || !Number.isSafeInteger(e.seq_no) || e.session_id !== sessionId)) {
+      throw new LamposError(502, "Invalid session history", "invalid_response");
+    }
+    return events;
+  }
+
+  async negativeFeedback(runId: string, reason?: FeedbackReason): Promise<void> {
+    if (reason !== undefined && !feedbackReasons.includes(reason)) throw new TypeError("Invalid feedback reason");
+    const res = await this.rawFetch(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}/feedback`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rating: "negative", reason }),
     });
+    if (res.status !== 204) throw new LamposError(502, "Expected a feedback receipt", "invalid_response");
+  }
+
+  async cancelRun(runId: string, options: { clearQueue?: boolean } = {}): Promise<RunRecord> {
+    const query = options.clearQueue ? "?clear_queue=true" : "";
+    return this.json(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}/cancel${query}`, { method: "POST" });
   }
 
   async approveHitl(
     runId: string,
     interactionId: string,
     decision: HitlDecision,
-    modifiedArgs?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>(
-      `${this.apiPrefix}/runs/${encodeURIComponent(runId)}/hitl`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          interaction_id: interactionId,
-          decision,
-          ...(modifiedArgs ? { modified_args: modifiedArgs } : {}),
-        }),
-      },
-    );
+    options: { callId: string; modifiedArgs?: Record<string, unknown>; feedback?: string },
+  ): Promise<RunRecord> {
+    if (!options?.callId) throw new TypeError("callId is required for a tool decision");
+    if (options.feedback && decision !== "REJECT") throw new TypeError("Feedback requires REJECT");
+    if ((decision === "MODIFY_AND_APPROVE") !== (options.modifiedArgs != null)) {
+      throw new TypeError("Supply modifiedArgs only for MODIFY_AND_APPROVE");
+    }
+    return this.post(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}/hitl`, {
+      interaction_id: interactionId,
+      call_id: options.callId,
+      decision,
+      modified_args: options.modifiedArgs,
+      feedback: options.feedback,
+    });
   }
 
   async respondToQuestion(
     runId: string,
     interactionId: string,
-    answer: { selectedOptionIds?: string[]; freeformText?: string },
-  ): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>(
-      `${this.apiPrefix}/runs/${encodeURIComponent(runId)}/respond`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          interaction_id: interactionId,
-          ...(answer.selectedOptionIds ? { selected_option_ids: answer.selectedOptionIds } : {}),
-          ...(answer.freeformText ? { freeform_text: answer.freeformText } : {}),
-        }),
-      },
-    );
-  }
-
-  async steerSession(sessionId: string, text: string): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>(
-      `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/steer`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      },
-    );
-  }
-
-  async forkSession(sessionId: string, opts: ForkOptions): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>(
-      `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/fork`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          operation_id: opts.operationId,
-          seq_no: opts.seqNo,
-          ...(opts.checkpointId ? { checkpoint_id: opts.checkpointId } : {}),
-          ...(opts.forkWorkspace !== undefined ? { fork_workspace: opts.forkWorkspace } : {}),
-        }),
-      },
-    );
-  }
-
-  async rewindSession(sessionId: string, opts: RewindOptions): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>(
-      `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/rewind`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          operation_id: opts.operationId,
-          mode: opts.mode,
-          target_seq_no: opts.targetSeqNo,
-          ...(opts.checkpointId ? { checkpoint_id: opts.checkpointId } : {}),
-        }),
-      },
-    );
-  }
-
-  async startCall(opts: CallOptions = {}): Promise<Record<string, unknown>> {
-    return this.json<Record<string, unknown>>("/v1/realtime/calls", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
-        ...(opts.mode ? { mode: opts.mode } : {}),
-        ...(opts.transport ? { transport: opts.transport } : {}),
-        ...(opts.syncCallContext !== undefined ? { sync_call_context: opts.syncCallContext } : {}),
-      }),
+    answer: { callId: string; selectedOptionIds?: string[]; freeformText?: string },
+  ): Promise<RunRecord> {
+    if (!answer?.callId) throw new TypeError("callId is required for a question");
+    return this.post(`${this.apiPrefix}/runs/${encodeURIComponent(runId)}/respond`, {
+      interaction_id: interactionId,
+      call_id: answer.callId,
+      option_ids: answer.selectedOptionIds,
+      freeform: answer.freeformText,
     });
   }
 
-  async listConnectors(): Promise<ConnectorMetadata[]> {
-    const data = await this.json<{ connections: ConnectorMetadata[] }>("/v1/connectors");
-    return data.connections ?? [];
+  async steerSession(sessionId: string, text: string, options: { idempotencyKey?: string } = {}): Promise<SteerItem> {
+    return this.post(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/steer`, { text },
+      options.idempotencyKey ?? crypto.randomUUID());
   }
 
-  async triggerEvolution(agentId: string, payload: Record<string, unknown> = {}): Promise<EvolutionCampaign> {
-    return this.json<EvolutionCampaign>(
-      `${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/trigger`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      },
-    );
+  async forkSession(sessionId: string, opts: ForkOptions): Promise<TimelineOperation> {
+    return this.post(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      ...preconditions(opts),
+      operation_id: opts.operationId,
+      seq_no: opts.seqNo,
+      fork_workspace: opts.forkWorkspace,
+    });
+  }
+
+  async previewRewind(sessionId: string, opts: Omit<RewindOptions, "operationId">): Promise<TimelinePreview> {
+    return this.post(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/rewind/preview`, {
+      ...preconditions(opts),
+      mode: opts.mode,
+      target_seq_no: opts.targetSeqNo,
+    });
+  }
+
+  async rewindSession(sessionId: string, opts: RewindOptions): Promise<TimelineOperation> {
+    return this.post(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+      ...preconditions(opts),
+      operation_id: opts.operationId,
+      mode: opts.mode,
+      target_seq_no: opts.targetSeqNo,
+    });
+  }
+
+  async getTimelineOperation(sessionId: string, operationId: string): Promise<TimelineOperation> {
+    return this.json(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/timeline-operations/${encodeURIComponent(operationId)}`);
+  }
+
+  async startCall(opts: CallOptions = {}): Promise<CallAccess> {
+    if ("sessionId" in opts) throw new TypeError("Calls always use the owner's primary session");
+    const mode = opts.mode ?? "VOICE_ONLY";
+    return this.post("/v1/realtime/calls", {
+      mode: mode === "audio" ? "VOICE_ONLY" : mode === "video" ? "VIDEO_CALL" : mode,
+      transport: opts.transport,
+      binary_audio: opts.binaryAudio,
+      sync_call_context: opts.syncCallContext,
+    });
+  }
+
+  /** Search the owner's Memory Bank. History never returns deleted entries. */
+  async listMemories(options: MemorySearchOptions = {}): Promise<MemoryPage> {
+    const params = new URLSearchParams();
+    if (options.query) params.set("q", options.query);
+    if (options.kind) params.set("kind", options.kind);
+    if (options.history) params.set("history", "true");
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.window) {
+      const { axis, from, until } = options.window;
+      if (!axis || !from || !until) throw new TypeError("Memory window requires axis, from and until");
+      params.set("axis", axis);
+      params.set("from", from);
+      params.set("until", until);
+    }
+    const path = this.apiPrefix + "/memory/items" + (params.size ? "?" + params : "");
+    return readJSON(await this.rawFetch(path), ["items", "evidence_time_available"]);
+  }
+
+  async connectorCatalog(): Promise<ConnectorCatalog> {
+    return readJSON(await this.rawFetch("/v1/connectors"), ["connections", "providers", "configured_providers"]);
+  }
+
+  async listConnectors(): Promise<ConnectorMetadata[]> {
+    return (await this.connectorCatalog()).connections;
+  }
+
+  async triggerEvolution(agentId: string, options: { idempotencyKey?: string; suite?: EvalSuiteRef } = {}): Promise<EvolutionCampaign> {
+    if (Object.keys(options).some(k => k !== "idempotencyKey" && k !== "suite")) {
+      throw new TypeError("Evolution triggers accept only an idempotencyKey and an optional suite");
+    }
+    const key = options.idempotencyKey ?? crypto.randomUUID();
+    if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(key)) {
+      throw new TypeError("An evolution idempotencyKey must be a lowercase UUID");
+    }
+    return checkFeedbackCounts(await this.post(`${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/trigger`,
+      options.suite === undefined ? {} : suiteReference(options.suite), key));
   }
 
   async listEvolutionCampaigns(agentId: string): Promise<EvolutionCampaign[]> {
-    const res = await this.json<{ campaigns?: EvolutionCampaign[] } | EvolutionCampaign[]>(
-      `${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/campaigns`,
-    );
-    return Array.isArray(res) ? res : (res.campaigns ?? []);
+    const campaigns = await this.json<EvolutionCampaign[]>(`${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/campaigns`);
+    if (!Array.isArray(campaigns)) throw new LamposError(502, "Invalid campaign list", "invalid_response");
+    return campaigns.map(checkFeedbackCounts);
+  }
+
+  async decideEvolution(agentId: string, campaignId: string, action: EvolutionAction): Promise<EvolutionCampaign> {
+    if (!["approve", "reject", "rollback", "start-trial"].includes(action)) {
+      throw new TypeError("Invalid evolution action");
+    }
+    const result = await this.json<EvolutionCampaign>(
+      `${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/${encodeURIComponent(campaignId)}/${action}`,
+      { method: "POST" });
+    return checkFeedbackCounts(result);
+  }
+
+  /** Follow only one run. Resume a paused interaction using its journal id. */
+  async *streamRun(receipt: RunReceipt, options: StreamOptions = {}): AsyncGenerator<StreamEvent> {
+    for await (const ev of this.streamSession(receipt.session_id, options)) {
+      if (ev.run_id !== receipt.run_id) continue;
+      yield ev;
+      if (["agent.run.completed", "agent.run.failed", "agent.run.quarantined"].includes(ev.event)
+          || (ev.event === "agent.run.status" && terminalStatuses.has(String(ev.data.status)))) return;
+    }
   }
 
   async *streamSession(sessionId: string, options: StreamOptions = {}): AsyncGenerator<StreamEvent> {
+    if (options.afterSeq !== undefined && (!Number.isSafeInteger(options.afterSeq) || options.afterSeq < 0)) {
+      throw new TypeError("afterSeq must be a non-negative safe integer. Use lastEventId for a larger cursor");
+    }
     const query = options.afterSeq !== undefined ? `?after_seq=${encodeURIComponent(String(options.afterSeq))}` : "";
     const headers: Record<string, string> = { Accept: "text/event-stream" };
     if (options.lastEventId) {
@@ -348,8 +383,9 @@ export class LamposClient {
       `${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/stream${query}`,
       { method: "GET", headers, signal: options.signal },
     );
-    if (!res.body) {
-      throw new LamposError(500, "Gateway returned an empty SSE body");
+    if (!res.body || res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/event-stream") {
+      await res.body?.cancel();
+      throw new LamposError(502, "Expected a Gateway event stream", "invalid_stream");
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -369,13 +405,14 @@ export class LamposClient {
       let parsed: Record<string, unknown>;
       try {
         parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
       } catch {
-        parsed = { text: raw };
+        throw new LamposError(502, "Invalid Gateway event envelope", "invalid_stream");
       }
       const inner =
         parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)
           ? (parsed.data as Record<string, unknown>)
-          : parsed;
+          : {};
       const item: StreamEvent = {
         id: eventId,
         event: typeof parsed.type === "string" ? parsed.type : eventName,
@@ -412,20 +449,30 @@ export class LamposClient {
           else if (field === "data") dataLines.push(val);
         }
       }
-      const trailing = flush();
-      if (trailing) yield trailing;
+      // An interrupted SSE frame has no committed blank-line delimiter.
+      // Its id must not become the caller's next resume cursor.
     } finally {
+      await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
   }
 
-  private async json<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await this.rawFetch(path, init);
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+  private post<T>(path: string, payload: unknown, idempotencyKey?: string): Promise<T> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (idempotencyKey !== undefined) {
+      if (!idempotencyKey.trim() || new TextEncoder().encode(idempotencyKey).length > 200) {
+        throw new TypeError("Invalid idempotency key");
+      }
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
+    return this.json(path, { method: "POST", headers, body: JSON.stringify(payload) });
   }
 
-  private async rawFetch(path: string, init: RequestInit = {}, auth = true): Promise<Response> {
+  private async json<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return readJSON(await this.rawFetch(path, init));
+  }
+
+  protected async rawFetch(path: string, init: RequestInit = {}, auth = true): Promise<Response> {
     const send = async (token?: string) => {
       const headers = new Headers(init.headers);
       if (auth && token) {
@@ -434,13 +481,17 @@ export class LamposClient {
       return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
     };
 
-    let res = await send(this.accessToken);
-    if (auth && res.status === 401 && this.refreshToken) {
-      await this.refreshSession();
+    const revision = this.accountRevision;
+    const issuedWith = this.accessToken;
+    let res = await send(issuedWith);
+    if (auth && res.status === 401 && this.refreshToken && revision === this.accountRevision) {
+      await res.body?.cancel();
+      if (issuedWith === this.accessToken) await this.refreshSession();
+      if (revision !== this.accountRevision) throw new LamposError(401, "Account changed during retry");
       res = await send(this.accessToken);
     }
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const body = (await res.json().catch(() => null) ?? {}) as Record<string, unknown>;
       const msg =
         typeof body.error === "string"
           ? body.error

@@ -26,11 +26,18 @@ type Pipeline struct {
 	Rubric  *LLMJudgeGrader
 }
 
-func (p Pipeline) GradeEpisode(ctx context.Context, c eval.Case, r eval.EpisodeResult) (eval.Grade, error) {
-	return p.grade(ctx, c, r, 0)
+// A single evaluation can contain nested weighted components. Keep hard
+// trajectory failures local to that evaluation, even when a Pipeline is shared.
+type gradingRun struct {
+	Pipeline
+	hardFailures int
 }
 
-func (p Pipeline) grade(ctx context.Context, c eval.Case, r eval.EpisodeResult, depth int) (eval.Grade, error) {
+func (p Pipeline) GradeEpisode(ctx context.Context, c eval.Case, r eval.EpisodeResult) (eval.Grade, error) {
+	return (&gradingRun{Pipeline: p}).grade(ctx, c, r, 0)
+}
+
+func (p *gradingRun) grade(ctx context.Context, c eval.Case, r eval.EpisodeResult, depth int) (eval.Grade, error) {
 	if err := ctx.Err(); err != nil {
 		return eval.Grade{}, err
 	}
@@ -48,7 +55,11 @@ func (p Pipeline) grade(ctx context.Context, c eval.Case, r eval.EpisodeResult, 
 	case "canvas_bff":
 		return (CanvasAndBFFStreamGrader{}).GradeEpisode(ctx, c, r)
 	case "trajectory":
-		return (TrajectoryInvariantGrader{}).GradeEpisode(ctx, c, r)
+		g, err := (TrajectoryInvariantGrader{}).GradeEpisode(ctx, c, r)
+		if failedRequiredTrajectory(g) {
+			p.hardFailures++
+		}
+		return g, err
 	case "sandbox-state":
 		if p.Sandbox != nil {
 			return p.Sandbox.GradeEpisode(ctx, c, r)
@@ -74,10 +85,11 @@ func (p Pipeline) grade(ctx context.Context, c eval.Case, r eval.EpisodeResult, 
 }
 
 func (g CompositeGrader) GradeEpisode(ctx context.Context, c eval.Case, r eval.EpisodeResult) (eval.Grade, error) {
-	return g.Pipeline.composite(ctx, c, r, 0)
+	return (&gradingRun{Pipeline: g.Pipeline}).composite(ctx, c, r, 0)
 }
 
-func (p Pipeline) composite(ctx context.Context, c eval.Case, r eval.EpisodeResult, depth int) (eval.Grade, error) {
+func (p *gradingRun) composite(ctx context.Context, c eval.Case, r eval.EpisodeResult, depth int) (eval.Grade, error) {
+	hardFailures := p.hardFailures
 	var spec struct {
 		Components []Component `json:"components"`
 		Threshold  *float64    `json:"threshold"`
@@ -178,5 +190,8 @@ func (p Pipeline) composite(ctx context.Context, c eval.Case, r eval.EpisodeResu
 	g.Score = sum / total
 	g.Passed = g.Passed && g.Score >= minimum
 	g.Evidence = fmt.Sprintf("Weighted %d observed components with threshold %g", len(spec.Components), minimum)
+	if p.hardFailures != hardFailures {
+		g.Passed, g.Score, g.Evidence = false, 0, "Required trajectory checks failed"
+	}
 	return g, nil
 }

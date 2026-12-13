@@ -1,118 +1,261 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import http from "node:http";
-import { LamposClient } from "../dist/index.js";
+import { readFileSync } from "node:fs";
+import { feedbackReasons, LamposBusinessClient, LamposClient, LamposError } from "../dist/index.js";
 
-function startMockGateway() {
-  let refreshed = false;
-  const seen = [];
+const fixture = JSON.parse(readFileSync(new URL("../../contracts.json", import.meta.url), "utf8"));
 
-  const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const bodyText = Buffer.concat(chunks).toString("utf8");
-    const body = bodyText ? JSON.parse(bodyText) : {};
-    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
-
-    if (req.method === "POST" && req.url === "/v1/auth/passwordless") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ access_token: "tok-1", refresh_token: "ref-1" }));
-      return;
-    }
-    if (req.method === "POST" && req.url === "/v1/auth/refresh") {
-      refreshed = true;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ access_token: "tok-2", refresh_token: "ref-2" }));
-      return;
-    }
-    if (req.method === "GET" && req.url === "/v1/me") {
-      if (req.headers.authorization === "Bearer tok-1" && !refreshed) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ code: "token_expired" }));
-        return;
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        user: { id: "u-1", tenant_id: "t-1" },
-        dot: { id: "d-1", user_id: "u-1" },
-        primary_session: { id: "s-1", agent_id: "dot-default", agent_version: 1, dot_id: "d-1", kind: "PRIMARY_DOT", status: "ACTIVE" },
-      }));
-      return;
-    }
-    if (req.method === "POST" && req.url === "/v1/agent-api/sessions/s-1/messages") {
-      res.writeHead(202, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ run_id: "r-1", session_id: "s-1", stream_url: "/v1/agent-api/sessions/s-1/stream" }));
-      return;
-    }
-    if (req.method === "GET" && req.url?.startsWith("/v1/agent-api/sessions/s-1/stream")) {
-      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
-      res.write(": connected\n\n");
-      res.write('id: 11\nevent: agent.message.delta\ndata: {"seq_no":11,"session_id":"s-1","run_id":"r-1","type":"agent.message.delta","data":{"step":1,"text":"Hello "}}\n\n');
-      res.write('id: 12\nevent: agent.message.delta\ndata: {"seq_no":12,"session_id":"s-1","run_id":"r-1","type":"agent.message.delta","data":{"step":1,"text":"LampOS"}}\n\n');
-      res.write('id: 13\nevent: agent.run.completed\ndata: {"seq_no":13,"session_id":"s-1","run_id":"r-1","type":"agent.run.completed","data":{"step":1,"text":"Hello LampOS"}}\n\n');
-      res.end();
-      return;
-    }
-    if (req.method === "POST" && req.url === "/v1/agent-api/runs/r-1/hitl") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ accepted: true, decision: body.decision }));
-      return;
-    }
-    if (req.method === "POST" && req.url === "/v1/agent-api/sessions/s-1/fork") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ session_id: "s-2", operation_id: body.operation_id }));
-      return;
-    }
-    if (req.method === "GET" && req.url === "/v1/connectors") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ connections: [{ connection_id: "conn-gh", provider: "github", scopes: ["repo:read"], status: "ACTIVE" }] }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+test("requests match the shared OpenAPI contract cases", async () => {
+  const { session, run, key, campaign } = fixture;
+  const cases = [...fixture.requests];
+  const replies = { ...fixture, trial: { ...campaign, rollout_status: "CANARY_ACTIVE", trial: fixture.trial } };
+  const client = new LamposClient({
+    baseUrl: "http://localhost",
+    accessToken: "fixture",
+    async fetchImpl(url, init) {
+      const next = cases.shift();
+      const prefix = next.path.startsWith("/v1/") ? "" : "/v1/agent-api";
+      const expected = next.path.replace("{session_id}", session).replace("{run_id}", run)
+        .replace("{agent_id}", "writer").replace("{operation_id}", "restore").replace("{campaign_id}", key)
+        .replace("{job_id}", fixture.job.job_id);
+      assert.equal(url, "http://localhost" + prefix + expected + (next.query ?? ""));
+      assert.equal(init.method ?? "GET", next.method ?? "POST");
+      assert.equal(init.headers.get("Authorization"), "Bearer fixture");
+      assert.equal(init.headers.get("Idempotency-Key"), next.key ?? null);
+      assert.deepEqual(init.body ? JSON.parse(init.body) : undefined, next.body);
+      if (next.status === 204) return new Response(null, { status: 204 });
+      return Response.json(replies[next.response] ?? {});
+    },
   });
-
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}`, seen });
-    });
+  assert.equal((await client.me()).loopback_chat, true);
+  await client.sendMessage(session, "Hi", {
+    mode: "queue", idempotencyKey: "turn-1", responseDirectives: "Brief", attachmentIds: ["a"], overrides: { max_steps: 2 },
   });
-}
+  await client.sendAgentMessage("writer", "Hi", { sessionId: session });
+  await client.approveHitl(run, "review", "MODIFY_AND_APPROVE", { callId: "invoke", modifiedArgs: { limit: 5 } });
+  await client.approveHitl(run, "review", "REJECT", { callId: "invoke", feedback: "Wrong document" });
+  await client.respondToQuestion(run, "question", { callId: "ask", selectedOptionIds: ["one"], freeformText: "Additional context" });
+  await client.negativeFeedback(run, "missed_context");
+  await client.negativeFeedback(run);
+  await client.steerSession(session, "Shorter", { idempotencyKey: "steer-1" });
+  await client.cancelRun(run, { clearQueue: true });
+  await client.forkSession(session, { operationId: "fork", seqNo: 5, expectedRevision: 0, expectedHeadSeqNo: 5, forkWorkspace: false });
+  await client.previewRewind(session, { mode: "CONVERSATION_ONLY", targetSeqNo: 3 });
+  await client.rewindSession(session, { operationId: "restore", mode: "CONVERSATION_ONLY", targetSeqNo: 3, expectedRevision: 1, expectedHeadSeqNo: 5 });
+  await client.getTimelineOperation(session, "restore");
+  await client.startCall();
+  await client.startCall({ mode: "video", transport: "auto", binaryAudio: true, syncCallContext: false });
+  assert.equal((await client.triggerEvolution("writer", { idempotencyKey: key })).campaign_id, key);
+  assert.deepEqual(await client.listEvolutionCampaigns("writer"), fixture.campaigns);
+  assert.equal((await client.decideEvolution("writer", key, "start-trial")).trial.candidate_runs, 0);
+  assert.equal((await client.listConnectors())[0].account_label, "work");
+  const page = await client.listMemories({
+    query: "Project 蓝", kind: "SEMANTIC", history: true, limit: 5,
+    window: { axis: "evidence", from: "2026-01-01T00:00:00Z", until: "2026-01-08T00:00:00Z" },
+  });
+  assert.deepEqual(page, fixture.memories);
+  const suite = await client.creator.publishEvalSuite("writer", [
+    { id: "context", prompt: "Remember project 42.", followups: ["Use project_name to reply with its name only."],
+      turn_checks: [{ turn: 1, answer: "Acknowledged." }],
+      tool_calls: [{ turn: 2, name: "project_name", arguments: '{"id":"42"}', result: '{"name":"Maple"}' }],
+      answer: "Maple", correction: "Preserve capitalization." },
+  ], { expectedVersion: 0, operationId: "60000000-0000-4000-8000-000000000006" });
+  const job = await client.creator.startEvalJob("writer", {
+    agentVersion: 2, suite, operationId: "70000000-0000-4000-8000-000000000007",
+  });
+  const graded = await client.creator.getEvalJob("writer", job.job_id);
+  assert.equal(graded.cases[0].cost_micros, 0);
+  assert.equal(graded.cases[0].reasoning_effort, "high");
+  assert.equal(graded.cases[0].continuation_mode, "checkpoint");
+  assert.equal(graded.cases[0].replayed_batches, 0);
+  assert.equal(graded.cases[0].tool_calls_matched, 1);
+  assert.deepEqual(graded.cases[0].checked_turns, [1]);
+  assert.deepEqual(graded.cases[0].failed_turns, [1]);
+  assert.equal(graded.cases[0].error_code, "turn_checks_mismatch");
+  const pinned = await client.triggerEvolution("writer", { suite, idempotencyKey: "90000000-0000-4000-8000-000000000009" });
+  assert.deepEqual(pinned.agent_suite, suite);
+  assert.equal(pinned.agent_suite.diagnostic_only, true);
+  assert.equal(pinned.business_feedback_count, 0);
+  assert.equal(cases.length, 0);
+});
 
-test("LamposClient handles auth refresh, SSE streaming, HITL, fork, and connectors", async () => {
-  const gw = await startMockGateway();
-  try {
-    const client = new LamposClient({ baseUrl: gw.baseUrl });
-    await client.loginPasswordless({ handle: "alice" });
-    const me = await client.me();
-    assert.equal(me.primary_session.id, "s-1");
-    assert.equal(client.getTokens().access_token, "tok-2");
-
-    const receipt = await client.sendMessage("s-1", "hi", { idempotencyKey: "k-1" });
-    assert.equal(receipt.run_id, "r-1");
-
-    const chunks = [];
-    for await (const ev of client.streamSession("s-1", { lastEventId: "10" })) {
-      chunks.push(ev);
+test("both clients enforce the same feedback reasons before submission", async () => {
+  const bodies = [];
+  const options = {
+    baseUrl: "https://example.test", accessToken: "fixture",
+    async fetchImpl(url, init) {
+      bodies.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    },
+  };
+  const app = new LamposBusinessClient(options);
+  assert.deepEqual(feedbackReasons, ["incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response"]);
+  for (const sender of [new LamposClient(options), app]) {
+    for (const reason of ["", null, "free text", "wrong_tool ", "MISSED_CONTEXT", [], false]) {
+      await assert.rejects(sender.negativeFeedback(fixture.run, reason), TypeError);
     }
-    assert.equal(chunks.length, 3);
-    assert.equal(chunks[0].id, "11");
-    assert.equal(chunks[0].event, "agent.message.delta");
-    assert.equal(chunks[0].data.text + chunks[1].data.text, "Hello LampOS");
-
-    const hitl = await client.approveHitl("r-1", "int-1", "APPROVE");
-    assert.equal(hitl.accepted, true);
-
-    const forked = await client.forkSession("s-1", { operationId: "op-1", seqNo: 12, forkWorkspace: true });
-    assert.equal(forked.session_id, "s-2");
-
-    const connectors = await client.listConnectors();
-    assert.equal(connectors[0].provider, "github");
-
-    const streamCall = gw.seen.find((r) => r.url?.includes("/stream"));
-    assert.equal(streamCall.headers["last-event-id"], "10");
-  } finally {
-    gw.server.close();
   }
+  assert.equal(bodies.length, 0);
+  for (const reason of feedbackReasons) await app.negativeFeedback(fixture.run, reason);
+  assert.deepEqual(bodies, feedbackReasons.map(reason => ({ rating: "negative", reason })));
+});
+
+test("inconsistent feedback counts cannot become a campaign report", async () => {
+  for (const [count, reasons] of [
+    [-1, {}], [65, {}], [true, {}], [2, { extra: 1 }], [2, null], [2, []], [2, { wrong_tool: 0 }],
+    [1, { wrong_tool: true }], [2, { wrong_tool: -1 }], [1, { wrong_tool: 1, incorrect_answer: 1 }],
+    [2, { slow_response: 1.5 }],
+  ]) {
+    const row = { ...fixture.campaign, business_feedback_count: count, business_feedback_reasons: reasons };
+    const client = new LamposClient({ baseUrl: "https://example.test", fetchImpl: async () => Response.json([row]) });
+    await assert.rejects(client.listEvolutionCampaigns("writer"), { status: 502, code: "invalid_response" });
+  }
+});
+
+test("invalid legacy payloads fail before submission", async () => {
+  const client = new LamposClient({ baseUrl: "http://localhost", fetchImpl() { assert.fail(); } });
+  await assert.rejects(client.approveHitl("r", "i", "APPROVE"), /callId/);
+  await assert.rejects(client.respondToQuestion("r", "i", { freeformText: "x" }), /callId/);
+  await assert.rejects(client.approveHitl("r", "i", "MODIFY_AND_APPROVE", { callId: "c" }), /modifiedArgs/);
+  await assert.rejects(client.sendMessage("s", "Hi", { metadata: {} }), /metadata/);
+  await assert.rejects(client.startCall({ sessionId: "s" }), /primary session/);
+  await assert.rejects(client.triggerEvolution("writer", { idempotencyKey: "bad" }), /UUID/);
+  await assert.rejects(client.listMemories({ window: { axis: "recorded" } }), /requires axis/);
+});
+
+test("concurrent 401s share one rotation, retry once and preserve typed HTTP errors", async () => {
+  let rotations = 0;
+  const client = new LamposClient({
+    baseUrl: "http://localhost", accessToken: "old", refreshToken: "rotate",
+    async fetchImpl(url, init) {
+      if (url.endsWith("/refresh")) {
+        rotations++;
+        assert.deepEqual(JSON.parse(init.body), { refresh_token: "rotate" });
+        assert.equal(init.headers.has("Authorization"), false);
+        return Response.json({ access_token: "new", refresh_token: "next", expires_in: 60, token_type: "Bearer" });
+      }
+      if (init.headers.get("Authorization") === "Bearer old") return new Response(null, { status: 401 });
+      if (url.endsWith("/missing")) return Response.json({ code: "run_missing" }, { status: 404 });
+      return Response.json({ ok: true });
+    },
+  });
+  const results = await Promise.all([client.me(), client.me(), client.me()]);
+  assert.ok(results.every(r => r.ok));
+  assert.equal(rotations, 1);
+  await assert.rejects(client.getRun("missing"), err => err instanceof LamposError && err.code === "run_missing" && err.status === 404);
+});
+
+test("invalid refresh response leaves the previous pair intact", async () => {
+  const client = new LamposClient({
+    baseUrl: "http://localhost", accessToken: "current", refreshToken: "refresh",
+    async fetchImpl() { return Response.json({ access_token: "missing-fields" }); },
+  });
+  await assert.rejects(client.refreshSession(), err => err instanceof LamposError && err.code === "invalid_response");
+  assert.deepEqual(client.getTokens(), { access_token: "current", refresh_token: "refresh" });
+});
+
+test("streaming preserves UTF-8 across chunks, ignores incomplete frames and cancels on early return", async () => {
+  let cancelled = false;
+  const frame = 'id: 7\r\ndata: {"type":"agent.message.delta","seq_no":7,\r\ndata: "data":{"text":"你好"}}\r\n\r\n';
+  const client = new LamposClient({
+    baseUrl: "http://localhost",
+    async fetchImpl(url, init) {
+      assert.equal(init.headers.get("Last-Event-ID"), "6");
+      const stream = new ReadableStream({
+        start(c) {
+          for (const byte of new TextEncoder().encode(frame + "id: 8\ndata: {}\n")) c.enqueue(Uint8Array.of(byte));
+          if (url.includes("eof")) c.close();
+        },
+        cancel() { cancelled = true; },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+    },
+  });
+  const ids = [];
+  for await (const ev of client.streamSession("eof", { lastEventId: "6" })) {
+    ids.push(ev.id);
+    assert.equal(ev.data.text, "你好");
+  }
+  assert.deepEqual(ids, ["7"]);
+  for await (const _ of client.streamSession("early", { lastEventId: "6" })) break;
+  assert.ok(cancelled);
+});
+
+test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
+  skip: !process.env.LAMP_SDK_GATEWAY, timeout: 35_000,
+}, async () => {
+  const client = new LamposClient({ baseUrl: process.env.LAMP_SDK_GATEWAY });
+  await client.loginPasswordless({ handle: "sdk-ts" });
+  await client.refreshSession();
+  const { primary_session: primary, loopback_chat } = await client.me();
+  assert.equal(loopback_chat, undefined);
+  const sid = primary.id;
+  for (const text of ["question", "approval"]) {
+    const receipt = await client.sendAgentMessage(primary.agent_id, text, { sessionId: sid, idempotencyKey: text });
+    const opts = { signal: AbortSignal.timeout(10_000) };
+    let paused;
+    for await (const ev of client.streamRun(receipt, opts)) {
+      if (ev.event === "agent.interaction.ask_user" || ev.event === "agent.interaction.hitl_required") {
+        paused = ev;
+        break;
+      }
+    }
+    assert.ok(paused?.id);
+    const { interaction: prompt } = await client.getRun(receipt.run_id);
+    assert.equal(prompt.call_id, paused.data.call_id);
+    if (text === "question") {
+      await client.respondToQuestion(receipt.run_id, prompt.interaction_id, { callId: prompt.call_id, selectedOptionIds: ["one"] });
+    } else {
+      await client.approveHitl(receipt.run_id, prompt.interaction_id, "MODIFY_AND_APPROVE", {
+        callId: prompt.call_id, modifiedArgs: { title: "Edited", kind: "markdown", content: "Edited draft" },
+      });
+    }
+    const resumed = [];
+    for await (const ev of client.streamRun(receipt, { ...opts, lastEventId: paused.id })) {
+      assert.equal(ev.run_id, receipt.run_id);
+      assert.ok(ev.seq_no > paused.seq_no);
+      resumed.push(ev);
+    }
+    assert.equal(resumed.at(-1).event, "agent.run.completed");
+    assert.equal(resumed.at(-1).data.text, "Done");
+    if (text === "approval") assert.ok(resumed.some(ev => ev.event === "agent.canvas.created" && ev.data.title === "Edited"));
+  }
+
+  const preview = await client.previewRewind(sid, { mode: "CONVERSATION_ONLY", targetSeqNo: 0 });
+  const fork = await client.forkSession(sid, {
+    operationId: "branch-sdk", seqNo: preview.active_head_seq_no,
+    expectedRevision: preview.lineage_revision, expectedHeadSeqNo: preview.active_head_seq_no,
+  });
+  assert.equal(fork.session_id, sid);
+  assert.ok(fork.child_session_id && fork.child_session_id !== sid);
+  assert.equal((await client.getTimelineOperation(sid, fork.operation_id)).child_session_id, fork.child_session_id);
+  await assert.rejects(client.rewindSession(sid, {
+    operationId: "stale", mode: "CONVERSATION_ONLY", targetSeqNo: 0, expectedRevision: preview.lineage_revision + 1,
+  }), err => err instanceof LamposError && err.status === 409);
+  const restored = await client.rewindSession(sid, {
+    operationId: "restore", mode: "CONVERSATION_ONLY", targetSeqNo: 0,
+    expectedRevision: preview.lineage_revision, expectedHeadSeqNo: preview.active_head_seq_no,
+  });
+  assert.equal(restored.stage, "COMPLETED");
+  assert.equal((await client.me()).primary_session.active_head_seq_no, 0);
+  assert.deepEqual(await client.listConnectors(), []);
+  assert.deepEqual(await client.listMemories(), { items: [], evidence_time_available: false });
+  const res = await fetch(process.env.LAMP_SDK_GATEWAY + "/v1/agent-api/memory/items", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + client.getTokens().access_token, "Content-Type": "application/json" },
+    body: JSON.stringify({ fact: "Project 蓝" }),
+  });
+  assert.equal(res.status, 201);
+  const item = await res.json();
+  const page = await client.listMemories({
+    query: "蓝", history: true,
+    window: { axis: "recorded", from: item.ingested_at, until: new Date(Date.parse(item.ingested_at) + 60000).toISOString() },
+  });
+  assert.deepEqual(page.items, [item]);
+  await assert.rejects(client.listMemories({
+    window: { axis: "valid", from: "2026-01-01T00:00:00Z", until: "2025-01-01T00:00:00Z" },
+  }), err => err instanceof LamposError && err.status === 400);
+  const call = await client.startCall({ transport: "auto", mode: "audio", syncCallContext: false });
+  assert.equal(call.transport, "websocket");
+  assert.equal(call.sync_call_context, false);
 });

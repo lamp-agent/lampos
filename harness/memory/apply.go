@@ -22,6 +22,17 @@ func one(result sql.Result, err error) error {
 	return err
 }
 
+func checkForgetGeneration(ctx context.Context, tx *sql.Tx, uid string, expected uint64) error {
+	var current uint64
+	if err := tx.QueryRowContext(ctx, "SELECT memory_forget_gen FROM users WHERE id=$1", uid).Scan(&current); err != nil {
+		return err
+	}
+	if current != expected {
+		return api.ErrConflict
+	}
+	return nil
+}
+
 func (p Postgres) apply(ctx context.Context, s harness.Session, global bool, f Lease, plan Plan) error {
 	return p.locked(ctx, s, global, f, func(tx *sql.Tx, uid string, cursor, head uint64) error {
 		if cursor >= plan.End {
@@ -29,6 +40,9 @@ func (p Postgres) apply(ctx context.Context, s harness.Session, global bool, f L
 		}
 		if cursor+1 != plan.Start || plan.End > head {
 			return api.ErrConflict
+		}
+		if err := checkForgetGeneration(ctx, tx, uid, plan.ForgetGeneration); err != nil {
+			return err
 		}
 		for _, op := range plan.Ops {
 			agent := s.AgentID
@@ -123,6 +137,9 @@ func applyFact(ctx context.Context, tx *sql.Tx, s harness.Session, agent string,
 		if since.After(boundary.Time) {
 			boundary.Time = since
 		}
+		// Only deterministic consolidation can classify a predecessor as
+		// a duplicate. A correction is independent evidence on deletion.
+		op.Reason = ""
 	}
 	return one(tx.ExecContext(ctx, `UPDATE memories SET superseded_at=$7,superseded_by_id=$5,retraction_reason=NULLIF($6,'')
 		WHERE id=$1 AND dot_id=$2 AND scope=$3 AND agent_id IS NOT DISTINCT FROM NULLIF($4,'') AND superseded_at IS NULL`,

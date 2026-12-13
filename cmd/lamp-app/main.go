@@ -69,7 +69,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	start, err := app.Prepare(app.Config{GatewayURL: *gateway, ViewDir: *dir, PostgresDSN: dsn, BusinessRPCURL: *business, ResponseDirectives: os.Getenv("LAMP_APP_RESPONSE_DIRECTIVES"), VerifyPluginCaller: verify})
+	start, err := app.Prepare(app.Config{GatewayURL: *gateway, ViewDir: *dir, PostgresDSN: dsn, BusinessRPCURL: *business, ResponseDirectives: os.Getenv("LAMP_APP_RESPONSE_DIRECTIVES"), VerifyPluginCaller: verify, Lumi: app.LumiFromEnv(os.Getenv)})
 	if err != nil {
 		return err
 	}

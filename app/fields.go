@@ -46,7 +46,7 @@ var eventFields = map[string]string{
 	"agent.run.failed":                runFields + " code",
 	"agent.run.quarantined":           runFields,
 	"agent.run.canceled":              runFields,
-	"agent.run.completed":             runFields,
+	"agent.run.completed":             runFields + " personal_pulse",
 	"agent.thinking.delta":            "step text",
 	"agent.tool.proposed":             toolFields,
 	"agent.tool.started":              toolFields,
@@ -122,6 +122,15 @@ func displayFields(typ string, src fields) fields {
 
 func displayHistory(row fields) fields {
 	out := scalarFields(row, "id session_id source_session_id seq_no run_id subtype role modality")
+	// A personal alert is plain text. No rich tags, remote media or
+	// tool receipts are released via this projection.
+	if string(row["personal_pulse"]) == "true" && string(row["role"]) == `"assistant"` && string(row["modality"]) == `"TEXT"` {
+		out["personal_pulse"] = row["personal_pulse"]
+		if text := scalarFields(row, "text")["text"]; text != nil {
+			out["text"] = text
+		}
+		return out
+	}
 	if src := out["source_session_id"]; len(src) > 0 && !bytes.Equal(src, out["session_id"]) && string(row["role"]) == `"assistant"` && string(row["modality"]) == `"TEXT"` {
 		var body string
 		if json.Unmarshal(row["text"], &body) == nil {

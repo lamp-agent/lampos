@@ -95,6 +95,9 @@ type EpisodeResult struct {
 	MediaMetadata      json.RawMessage     `json:"-"`
 	Viewer             *api.SessionViewer  `json:"-"`
 	PresentationFrames []PresentationFrame `json:"-"`
+	// IntermediateAnswers contains each complete pre-final assistant reply
+	// in turn order. Only the grader receives this temporary evidence.
+	IntermediateAnswers []string `json:"-"`
 	// Only the transient view-protocol fixture consumes these scoped fields.
 	PresentationText string           `json:"-"`
 	Canvas           *canvas.Document `json:"-"`

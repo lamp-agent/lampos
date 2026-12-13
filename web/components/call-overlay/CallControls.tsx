@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../workbench/Symbol";
+import { LumiField } from "../lumi/LumiField";
 import { AudioOrb } from "./AudioOrb";
 import { BrowserCall, transportLabel, type CallView } from "./session";
 
@@ -71,7 +72,8 @@ export function CallStageContent({
             {transport && (
               <span className="call-transport-pill">
                 <Icon name="radio" size={11} />
-                {transport}
+                {view.media?.reconnecting ? "Reconnecting…" : transport}
+                {!view.media?.reconnecting && view.media?.visionCodec === "JPEG" && " · JPEG"}
               </span>
             )}
           </div>
@@ -107,7 +109,11 @@ export function CallStageContent({
           </>
         ) : (
           <div className="call-voice-stage">
-            <AudioOrb stage={view.stage} muted={view.muted} size={expanded ? 280 : 220} />
+            <LumiField compact activity={
+              speaking ? "speaking" :
+              view.stage === "Thinking" || view.stage === "Spawning sub-agent" ? "thinking" :
+              view.stage === "Listening" && !view.muted ? "listening" : "quiet"
+            } />
           </div>
         )}
 
@@ -178,7 +184,7 @@ export function CallStageContent({
         {live && (
           <small>
             <Icon name="shield" size={13} />
-            {view.saved ? "Saving call turns to chat" : "Turns stay in this call"}
+            {demoBadge ? "Preview only · Nothing saved" : view.saved ? "Saving call turns to chat" : "Turns stay in this call"}
           </small>
         )}
         <button type="button" className="call-end" onClick={onEnd}>

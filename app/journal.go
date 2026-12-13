@@ -119,6 +119,11 @@ type change func(*checkpoint) ([]UIEvent, bool, error)
 // update commits lexical state, neutral cursor, pending jobs and emitted
 // presentation events together. The row lock also fences competing app replicas.
 func (j *journal) update(ctx context.Context, key string, fn change) (checkpoint, error) {
+	return j.commit(ctx, key, true, fn)
+}
+
+// IM writes complete messages, not deltas, and needs no second compact copy.
+func (j *journal) commit(ctx context.Context, key string, seal bool, fn change) (checkpoint, error) {
 	var s checkpoint
 	apply := func(raw []byte, rows records, put func(uint64, []byte) error, save func([]byte) error) error {
 		if len(raw) > 0 {
@@ -140,7 +145,7 @@ func (j *journal) update(ctx context.Context, key string, fn change) (checkpoint
 			if err = put(e.Seq, b); err != nil {
 				return err
 			}
-			if e.Seq%snapshotWindow == 0 {
+			if seal && e.Seq%snapshotWindow == 0 {
 				if err = rows.seal(e.Seq); err != nil {
 					return err
 				}
@@ -194,6 +199,10 @@ func (j *journal) read(ctx context.Context, key string, after uint64, limit int)
 	return j.readPage(ctx, key, after, limit, false)
 }
 func (j *journal) readPage(ctx context.Context, key string, after uint64, limit int, compact bool) (page, checkpoint, error) {
+	return j.readWindow(ctx, key, after, limit, compact, 0)
+}
+
+func (j *journal) readWindow(ctx context.Context, key string, after uint64, limit int, compact bool, pageBytes int) (page, checkpoint, error) {
 	p := page{Cursor: after, Events: []UIEvent{}}
 	var s checkpoint
 	read := func(raw []byte, rows records) error {
@@ -202,10 +211,14 @@ func (j *journal) readPage(ctx context.Context, key string, after uint64, limit 
 				return err
 			}
 		}
+		if limit == 0 {
+			return nil // checkpoint only
+		}
 		var err error
 		if compact {
 			p.Events, err = rows.snapshot(after, s.Head, limit)
 		} else {
+			rows.pageBytes = pageBytes
 			p.Events, err = rows.events(after, limit)
 		}
 		if len(p.Events) > 0 {

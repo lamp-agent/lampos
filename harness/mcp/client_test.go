@@ -60,7 +60,7 @@ func TestAgentServerGrantsFilterBeforeConnecting(t *testing.T) {
 		t.Fatal("deferred catalog contacted additional servers", filtered, err, calls)
 	}
 	all, err := reg.List(t.Context(), owner)
-	if err != nil || len(all) != 2 || calls["calendar"] != 1 || calls["contacts"] != 2 || calls["other"] != 0 {
+	if err != nil || len(all) != 2 || calls["calendar"] != 1 || calls["contacts"] != 1 || calls["other"] != 0 {
 		t.Fatal("legacy owner discovery", all, err, calls)
 	}
 }
@@ -158,6 +158,7 @@ func TestStdioHandshakePaginationAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer reg.Close()
 	defs, err := reg.List(context.Background(), owner)
 	if err != nil || len(defs) != 2 {
 		t.Fatal(defs, err)
@@ -192,7 +193,7 @@ func TestStdioHandshakePaginationAndScope(t *testing.T) {
 	if !errors.Is(err, api.ErrForbidden) {
 		t.Fatal(err)
 	}
-	if connections.Load() != 2 || pages.Load() != 2 || calls.Load() != 1 || initialized.Load() != 2 {
+	if connections.Load() != 1 || pages.Load() != 2 || calls.Load() != 1 || initialized.Load() != 1 {
 		t.Fatal("unexpected MCP interaction counts")
 	}
 }

@@ -24,3 +24,6 @@ Repository = "https://github.com/lamp-agent/lampos"
 
 [tool.setuptools.packages.find]
 include = ["lampos_sdk*"]
+
+[tool.setuptools.package-data]
+lampos_sdk = ["py.typed"]

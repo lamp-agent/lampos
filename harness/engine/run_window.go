@@ -8,6 +8,23 @@ import (
 	"github.com/lamp-agent/lampos/harness"
 )
 
+func (s *runStep) executionWindow(ctx context.Context) (harness.Window, error) {
+	if s.analysisPulse() {
+		// The authenticated session head is sufficient for commitAtHead's CAS.
+		// Never hydrate a private chat or resume a previously pinned projection.
+		s.c.SummarySeq, s.c.WindowSeqs = 0, nil
+		return harness.Window{Head: s.session.LastSeq, LineageRevision: s.session.LineageRevision}, nil
+	}
+	w, err := s.h.recallWindow(ctx, s.run.Owner, s.run.SessionID, s.session.AgentID)
+	if err != nil {
+		return harness.Window{}, err
+	}
+	if w.Head != s.session.LastSeq || w.LineageRevision != s.session.LineageRevision {
+		return harness.Window{}, api.ErrConflict
+	}
+	return s.window(ctx, w)
+}
+
 // A run pins canonical sequence numbers, never signed media URLs or a model
 // prompt. A concurrent call may append or compact the session while the run is
 // waiting on Hands. Rebuild only the original view plus this run's own events.

@@ -56,11 +56,12 @@ func assembleProposal(ctx context.Context, q evo.SynthesisRequest, b blueprint, 
 		return reject("mutation_outside_allowlist")
 	}
 	prompt := strings.TrimSpace(change.Prompt)
-	if prompt == "" && len(change.Tools) == 0 && change.Steps == nil && change.Recent == nil && change.Skill == nil {
+	hasPrompt := prompt != "" || change.Guidance != nil
+	if !hasPrompt && len(change.Tools) == 0 && change.Steps == nil && change.Recent == nil && change.Skill == nil {
 		return reject("empty_mutation")
 	}
 	grants := q.Policy.AllowedTargets
-	if (prompt != "" || len(change.Tools) > 0) && !slices.Contains(grants, evo.Prompt) || (change.Steps != nil || change.Recent != nil) && !slices.Contains(grants, evo.HarnessTuning) || change.Skill != nil && !slices.Contains(grants, evo.SkillCrystallization) {
+	if (hasPrompt || len(change.Tools) > 0) && !slices.Contains(grants, evo.Prompt) || (change.Steps != nil || change.Recent != nil) && !slices.Contains(grants, evo.HarnessTuning) || change.Skill != nil && !slices.Contains(grants, evo.SkillCrystallization) {
 		return reject("mutation_target_not_allowed")
 	}
 	var next map[string]json.RawMessage
@@ -72,14 +73,15 @@ func assembleProposal(ctx context.Context, q evo.SynthesisRequest, b blueprint, 
 	promptTokens := providers.EstimateTextTokens(b.SystemPrompt)
 	prefixTokens := promptTokens
 	tokenGrowth := 0
-	if prompt != "" {
-		if !textOK(prompt, 8192) || len(b.SystemPrompt)+2+len(prompt) > 64<<10 {
-			return reject("invalid_prompt_append")
+	if hasPrompt {
+		value, reason := applyGuidance(b.SystemPrompt, prompt, change.Guidance)
+		if reason != "" {
+			return reject(reason)
 		}
-		growth = 2 + len(prompt)
-		value := b.SystemPrompt + "\n\n" + prompt
+		// Compression cannot subsidize a larger tool prefix.
+		growth = max(0, len(value)-len(b.SystemPrompt))
 		next["system_prompt"], _ = json.Marshal(value)
-		tokenGrowth = providers.EstimateTextTokens(value) - promptTokens
+		tokenGrowth = max(0, providers.EstimateTextTokens(value)-promptTokens)
 		if exceedsBudget(tokenGrowth, promptTokens, q.Policy.MaxPromptGrowthPct) || exceedsBudget(growth, len(b.SystemPrompt), q.Policy.MaxPromptGrowthPct) {
 			return reject("prompt_growth_exceeded")
 		}

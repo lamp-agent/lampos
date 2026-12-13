@@ -88,22 +88,17 @@ func sequentialLogRatio(active, canary binomial, margin float64) (worse bool, lo
 	return worse, active.logMixtureLikelihood() + canary.logMixtureLikelihood() - boundaryLikelihood(active, canary, margin)
 }
 
-func statisticalDecision(policy wire.Policy, active, canary Cohort) string {
+func statisticalDecision(policy wire.Policy, active, canary binomial) string {
 	margin := policy.MaxFrictionRateDelta
-	promote := active.Runs >= int64(policy.MinCanaryRuns) && canary.Runs >= int64(policy.MinCanaryRuns)
-	for _, pair := range [][2]binomial{
-		{{active.FrictionRuns, active.Runs}, {canary.FrictionRuns, canary.Runs}},
-		{{active.FailedRuns, active.Runs}, {canary.FailedRuns, canary.Runs}},
-	} {
-		lower, upper := wilsonDifference95(pair[0], pair[1])
-		worse, llr := sequentialLogRatio(pair[0], pair[1], margin)
-		// Split the sequential rollback error budget across the two metrics.
-		if lower > margin || (worse && llr >= math.Log(40)) {
-			return wire.RolledBack
-		}
-		promote = promote && upper <= margin && !worse && llr >= math.Log(20)
+	lower, upper := wilsonDifference95(active, canary)
+	worse, llr := sequentialLogRatio(active, canary, margin)
+	// Preserve the per-metric rollback threshold used for both chat rates.
+	// A missing briefing dimension does not free up its error budget.
+	if lower > margin || (worse && llr >= math.Log(40)) {
+		return wire.RolledBack
 	}
-	if promote {
+	if active.runs >= int64(policy.MinCanaryRuns) && canary.runs >= int64(policy.MinCanaryRuns) &&
+		upper <= margin && !worse && llr >= math.Log(20) {
 		return wire.Promoted
 	}
 	return wire.CanaryActive

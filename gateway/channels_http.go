@@ -385,6 +385,12 @@ func (s *service) submitChannelMessage(w http.ResponseWriter, r *http.Request, b
 		callProblem(w, http.StatusBadGateway, "runtime_unavailable")
 		return false
 	}
+	if m.Trigger && b.config.ProactiveNotifications {
+		if err := s.channels.state.rememberRoom(ctx, owner, key, m.Room, m.Thread, s.channels.now()); err != nil {
+			callProblem(w, http.StatusServiceUnavailable, "channel_delivery_unavailable")
+			return false
+		}
+	}
 	return true
 }
 
@@ -413,17 +419,32 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(event.ExternalSessionKey, ".")
 	approval := event.Type == "interaction.hitl_required"
-	if len(parts) != 4 || parts[0] != "im" || (!approval && event.Type != "run.completed") || event.TriggerExternalMessageID == "" {
+	proactive := event.Type == "proactive.message"
+	// Non-channel callbacks (including delegated runs) share this endpoint.
+	// An undeliverable proactive notification, however, must remain visible
+	// to the Outbox rather than being acknowledged as delivered.
+	unroutable := func(status int) {
+		if proactive {
+			callProblem(w, status, "proactive_notification_unavailable")
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+	if len(parts) != 4 || parts[0] != "im" || (!approval && !proactive && event.Type != "run.completed") {
+		unroutable(http.StatusBadRequest)
 		return
 	}
 	b, ok := c.bindings[parts[1]]
 	ownerDigest, ownerOK := strings.CutPrefix(parts[2], "im-")
 	messageDigest, messageOK := strings.CutPrefix(event.TriggerExternalMessageID, "im-")
+	if proactive && (!b.config.ProactiveNotifications || event.TriggerExternalMessageID != "" || !validCallID(event.RunID)) {
+		unroutable(http.StatusForbidden)
+		return
+	}
 	if !ok || b.config.AppID != app || b.config.AgentID != event.AgentID || !ownerOK || !validDigestID(ownerDigest) ||
-		!validDigestID(parts[3]) || !messageOK || !validDigestID(messageDigest) ||
+		!validDigestID(parts[3]) || (!proactive && (!messageOK || !validDigestID(messageDigest))) ||
 		event.SessionID != store.ExternalSessionID(app, b.config.AgentID, event.ExternalSessionKey) {
-		w.WriteHeader(http.StatusNoContent)
+		unroutable(http.StatusForbidden)
 		return
 	}
 	var payload struct {
@@ -435,7 +456,7 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !approval && strings.TrimSpace(payload.Text) == "" {
-		w.WriteHeader(http.StatusNoContent)
+		unroutable(http.StatusBadRequest)
 		return
 	}
 	owner := api.Scope{TenantID: "app." + app, UserID: parts[2]}
@@ -456,7 +477,7 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !slices.Contains(policy.Allowed, b.config.AgentID) {
-		w.WriteHeader(http.StatusNoContent)
+		unroutable(http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -466,9 +487,24 @@ func (s *service) deliverChannelReply(w http.ResponseWriter, r *http.Request) {
 		callProblem(w, http.StatusServiceUnavailable, "channel_delivery_unavailable")
 		return
 	}
-	if !present || b.owner(target.Room) != owner {
-		w.WriteHeader(http.StatusNoContent)
+	if !present || b.owner(target.Room) != owner || proactive && channelDigest(target.Thread) != parts[3] {
+		unroutable(http.StatusGone)
 		return
+	}
+	if proactive {
+		result, err := s.workbench(ctx, workbenchRequest{Action: "run", Owner: owner, ID: event.RunID})
+		if err != nil {
+			workbenchError(w, err)
+			return
+		}
+		run := result.Run
+		if run == nil || run.ID != event.RunID || run.SessionID != event.SessionID || !run.IsProactive() ||
+			run.Status != store.RunCompleted || run.TriggerExternalMessageID != "" {
+			unroutable(http.StatusForbidden)
+			return
+		}
+		// Unattended work never forwards external input or generated content.
+		payload.Text = "A scheduled update is ready in LampOS."
 	}
 	var sender channels.ApprovalSender
 	var prompt channels.ApprovalPrompt

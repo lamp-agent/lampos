@@ -1,85 +1,282 @@
 {
   "uid": "lampos-overview",
-  "title": "LampOS — Enterprise Personal Agent Platform Overview",
-  "tags": ["lampos", "agents", "sre", "genai"],
+  "title": "LampOS · Runtime overview",
+  "tags": [
+    "lampos",
+    "agents",
+    "sre",
+    "genai"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
   "panels": [
     {
       "id": 1,
       "type": "stat",
       "title": "Current DEFCON Level",
-      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
-      "targets": [{ "expr": "max(lamp_defcon_level)", "legendFormat": "DEFCON" }]
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "max(lamp_resilience_defcon_level{lamp_release=\"$release\"})",
+          "legendFormat": "DEFCON"
+        }
+      ]
     },
     {
       "id": 2,
       "type": "stat",
       "title": "Prompt Prefix Cache Hit Ratio",
-      "gridPos": { "x": 4, "y": 0, "w": 5, "h": 4 },
-      "targets": [{ "expr": "sum(rate(lamp_tokens_cached_total[5m])) / clamp_min(sum(rate(lamp_tokens_input_total[5m])), 1)", "legendFormat": "Cache Hit %" }]
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(lamp_gen_ai_tokens_total{lamp_release=\"$release\",type=\"cached_input\"}[5m])) / clamp_min(sum(rate(lamp_gen_ai_tokens_total{lamp_release=\"$release\",type=\"input\"}[5m])), 1e-9)",
+          "legendFormat": "Cached input"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        }
+      }
     },
     {
       "id": 3,
       "type": "stat",
-      "title": "Active Durable Run Leases",
-      "gridPos": { "x": 9, "y": 0, "w": 5, "h": 4 },
-      "targets": [{ "expr": "sum(lamp_active_runs)", "legendFormat": "Active Runs" }]
+      "title": "Terminal runs (5m)",
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(lamp_agent_runs_total{lamp_release=\"$release\"}[5m]))",
+          "legendFormat": "Runs"
+        }
+      ]
     },
     {
       "id": 4,
       "type": "stat",
-      "title": "IFC / SSRF Security Blocks (5m)",
-      "gridPos": { "x": 14, "y": 0, "w": 5, "h": 4 },
-      "targets": [{ "expr": "sum(increase(lamp_security_blocks_total[5m]))", "legendFormat": "Blocked" }]
+      "title": "IFC blocks and approvals (5m)",
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(lamp_ifc_blocks_total{lamp_release=\"$release\"}[5m]))",
+          "legendFormat": "Decisions"
+        }
+      ]
     },
     {
       "id": 5,
       "type": "stat",
       "title": "Cache Degraded Fallbacks (5m)",
-      "gridPos": { "x": 19, "y": 0, "w": 5, "h": 4 },
-      "targets": [{ "expr": "sum(increase(lamp_cache_degraded_total[5m]))", "legendFormat": "Fallbacks" }]
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(lamp_cache_degraded_total{lamp_release=\"$release\",outcome=\"fallback\"}[5m]))",
+          "legendFormat": "Fallbacks"
+        }
+      ]
     },
     {
       "id": 6,
       "type": "timeseries",
       "title": "Model Time-to-First-Token (TTFT P50 / P95)",
-      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
-        { "expr": "histogram_quantile(0.50, sum(rate(lamp_ttft_seconds_bucket[5m])) by (le))", "legendFormat": "P50 TTFT" },
-        { "expr": "histogram_quantile(0.95, sum(rate(lamp_ttft_seconds_bucket[5m])) by (le))", "legendFormat": "P95 TTFT" }
-      ]
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(lamp_gen_ai_ttft_ms_bucket{lamp_release=\"$release\"}[5m])) by (le))",
+          "legendFormat": "P50 TTFT"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(lamp_gen_ai_ttft_ms_bucket{lamp_release=\"$release\"}[5m])) by (le))",
+          "legendFormat": "P95 TTFT"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        }
+      }
     },
     {
       "id": 7,
       "type": "timeseries",
       "title": "Realtime Voice Time-to-First-Audio (TTFA P50 / P95)",
-      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
-        { "expr": "histogram_quantile(0.50, sum(rate(lamp_ttfa_seconds_bucket[5m])) by (le))", "legendFormat": "P50 TTFA" },
-        { "expr": "histogram_quantile(0.95, sum(rate(lamp_ttfa_seconds_bucket[5m])) by (le))", "legendFormat": "P95 TTFA" }
-      ]
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(lamp_realtime_ttfa_ms_bucket{lamp_release=\"$release\"}[5m])) by (le))",
+          "legendFormat": "P50 TTFA"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(lamp_realtime_ttfa_ms_bucket{lamp_release=\"$release\"}[5m])) by (le))",
+          "legendFormat": "P95 TTFA"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        }
+      }
     },
     {
       "id": 8,
       "type": "timeseries",
       "title": "Sandbox Wake & Warm-Pool Claim Latency (P95)",
-      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
-        { "expr": "histogram_quantile(0.95, sum(rate(lamp_sandbox_wake_seconds_bucket[5m])) by (le))", "legendFormat": "P95 Sandbox Wake" }
-      ]
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(lamp_sandbox_wake_duration_ms_bucket{lamp_release=\"$release\"}[5m])) by (le))",
+          "legendFormat": "P95 Sandbox Wake"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        }
+      }
     },
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Token Throughput by Model Tier (Economy / Standard / Frontier)",
-      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "title": "Token throughput (tokens/s)",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
-        { "expr": "sum(rate(lamp_tokens_input_total[5m])) by (tier)", "legendFormat": "Input {{tier}}" },
-        { "expr": "sum(rate(lamp_tokens_output_total[5m])) by (tier)", "legendFormat": "Output {{tier}}" }
+        {
+          "expr": "sum by (type) (rate(lamp_gen_ai_tokens_total{lamp_release=\"$release\"}[5m]))",
+          "legendFormat": "{{type}}"
+        }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "PostgreSQL session lock pools",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (state) (lamp_pg_lock_pool_connections{lamp_release=\"$release\"})",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Session lock acquisition (P95)",
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(lamp_pg_lock_pool_acquire_ms_bucket{lamp_release=\"$release\"}[5m])))",
+          "legendFormat": "P95 acquire"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Rejected session lock requests (5 min)",
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(lamp_pg_lock_pool_rejected_total{lamp_release=\"$release\"}[5m]))",
+          "legendFormat": "Rejected"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
     }
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "release",
+        "label": "Namespace / release",
+        "type": "query",
+        "query": "label_values(lamp_resilience_defcon_level, lamp_release)",
+        "refresh": 1
+      }
+    ]
+  }
 }

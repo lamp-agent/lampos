@@ -124,7 +124,7 @@ func (h *DynamicHarness) SubmitExternalMessage(ctx context.Context, q store.Exte
 		return err
 	})
 	if err == nil && receipt.RunID != "" {
-		h.scheduler.Wake()
+		h.NotifyRunReady(ctx, q.Owner)
 	}
 	return receipt, err
 }

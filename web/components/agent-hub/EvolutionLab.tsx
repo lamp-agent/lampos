@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { agentPath } from "../../lib/agents";
-import { api, errorMessage, jsonBody } from "../../lib/gateway";
+import { api, errorMessage, GatewayError, jsonBody, type Session } from "../../lib/gateway";
+import { fingerprint, listSuites, suiteLabel, type Suite } from "./quality";
+import { CanaryBriefings } from "./CanaryBriefings";
+import type { BriefingTrial } from "./eventMetrics";
+import { diagnosticOnly, diagnosisReason, distinctConversationHelp, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, type FeedbackReasons } from "./creatorSignals";
 
 type Mode = "DISABLED" | "SUGGEST_ONLY" | "AUTO_CANARY";
 type Policy = {
   enabled: boolean; mode: Mode; allowed_targets: string[];
   canary_traffic_pct: number; min_canary_runs: number; max_friction_rate_delta: number;
-  statistical_gate?: boolean; max_generations?: number;
+  statistical_gate?: boolean; max_generations?: number; max_canary_days?: number;
+  signal_threshold?: number;
 };
 type Diff = {
-  prompt_append?: string; tool_guidance?: Record<string,string>; max_steps?: number; max_recent_turns?: number;
+  prompt_append?: string; prompt_guidance?: string; tool_guidance?: Record<string,string>; max_steps?: number; max_recent_turns?: number;
   skill?: { name: string; description: string; guidance: string; reference?: string; transform?: string };
   browser_workflow?: { skill_name: string; target_domains: string[]; replaces_digest?: string };
 };
@@ -21,15 +26,28 @@ type Workflow = {
 type Score = {
   targeted_baseline: number; targeted_eval_score: number; anchor_baseline: number; anchor_eval_score: number;
   security_block_rate: number; token_delta_pct: number; latency_delta_pct: number; gate_verdict: string; reason?: string;
+  candidate_tokens?: number; candidate_p95_latency_ms?: number;
+  execution_status?: "GUIDANCE_ONLY" | "ISOLATED_TRANSFORM" | "FAILED"; execution_cases?: number;
 };
 type Candidate = { ordinal: number; candidate_version?: number; mutation_diff?: Diff; synthesized_skill_digests?: string[]; scorecard?: Score };
 type Campaign = {
+  agent_suite?: Suite;
+  business_feedback_count?: number;
+  business_feedback_reasons?: FeedbackReasons;
   campaign_id: string; agent_id: string; baseline_version: number; winning_version?: number; policy: Policy; rollout_status: string;
   diagnosis_summary?: string; reason?: string; candidates?: Candidate[]; created_at: string;
+  trial?: {
+    baseline_session_id?: string; candidate_session_id?: string; baseline_runs: number; candidate_runs: number;
+    business_traffic?: boolean; briefings?: BriefingTrial; archived?: boolean; deadline?: string;
+  };
 };
 const labels: Record<string,string> = { PROMPT: "Prompt and tool guidance", SKILL_CRYSTALLIZATION: "Skills", HARNESS_TUNING: "Run limits" };
 const states: Record<string,string> = { QUEUED: "Queued", RUNNING: "Evaluating", PENDING_APPROVAL: "Awaiting approval", CANARY_ACTIVE: "Canary active", PROMOTED: "Promoted", ROLLED_BACK: "Rolled back", REJECTED: "Rejected", FAILED: "Failed" };
 const percent = (n: number) => Number.isFinite(n) ? n.toLocaleString(undefined,{style:"percent",maximumFractionDigits:1}) : "—";
+const hasBriefings = (c: Campaign) => c.trial?.business_traffic === true && c.trial.briefings !== undefined;
+const needsReview = (c: Campaign) => c.candidates?.some(candidate =>
+  candidate.candidate_version === c.winning_version && candidate.scorecard?.execution_status === "GUIDANCE_ONLY"
+);
 
 const workflowStates: Record<string,string> = {
   CANDIDATE: "Candidate", CANARY: "Canary", ACTIVE: "Active",
@@ -79,7 +97,8 @@ function PolicyForm({ policy, busy, save }: { policy: Policy; busy: boolean; sav
     if (mode==="DISABLED") { save({...policy,enabled:false,mode}); return; }
     const generations = Number(form.get("generations"));
     save({...policy,enabled:true,mode,allowed_targets:targets,canary_traffic_pct:Number(form.get("traffic")),
-      min_canary_runs:Number(form.get("runs")),max_friction_rate_delta:Number(form.get("friction"))/100,
+      min_canary_runs:Number(form.get("runs")),max_canary_days:Number(form.get("days")) || undefined,
+      max_friction_rate_delta:Number(form.get("friction"))/100,
       statistical_gate:form.has("statistical"),max_generations:generations===1 && policy.max_generations===undefined ? undefined : generations});
   }}>
     <label>Evolution policy<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
@@ -92,14 +111,32 @@ function PolicyForm({ policy, busy, save }: { policy: Policy; busy: boolean; sav
       </label>)}</fieldset>
       <div className="evolution-limits">
         <label>Canary traffic (%)<input name="traffic" type="number" required min={1} max={99} defaultValue={policy.canary_traffic_pct || 10}/></label>
-        <label>Minimum canary runs<input name="runs" type="number" required min={1} max={1000000} defaultValue={policy.min_canary_runs || 20}/></label>
+        <label>Minimum runs per group<input name="runs" type="number" required min={1} max={1000000} defaultValue={policy.min_canary_runs || 20}/></label>
+        <label>Rollback after (days)<input name="days" type="number" required min={0} max={365} defaultValue={policy.max_canary_days ?? (policy.enabled ? 0 : 30)}/><small>0 keeps the trial open</small></label>
         <label>Allowed friction increase (pp)<input name="friction" type="number" required min={0} max={100} step="any" defaultValue={policy.enabled ? policy.max_friction_rate_delta*100 : 5}/></label>
         <label>Candidate generations<input name="generations" type="number" required min={1} max={3} defaultValue={policy.max_generations || 1}/></label>
       </div>
       <label className="evolution-check"><input type="checkbox" name="statistical" defaultChecked={policy.statistical_gate ?? !policy.enabled}/>Use statistical rollout gate</label>
+      <details className="studio-trigger-help">
+        <summary>How business feedback starts a campaign</summary>
+        <p>After {feedbackLabel(policy.signal_threshold) || "3 issue reports"} on eligible runs of the current version, an active app enrolled in canary testing can trigger a campaign automatically.</p>
+        <p>Negative ratings and reviewed false alarms or missed briefings count when the test set covers that kind of case. Reviews from a canary stay with that campaign.</p>
+        <p>Install this agent and publish at least two distinct conversations in the latest test set. Evolution must be enabled and other campaigns must finish first. Each app can trigger one such campaign per 24 hours.</p>
+        <p>Before generating candidates, new automatic campaigns check each reported issue against the baseline training cases. Incorrect answers, wrong tools, missed context, incomplete tasks and reviewed briefing errors must each be reproduced. Slow responses and unclassified reports count toward the trigger without requiring a matching failure.</p>
+        <p lang="zh-CN">新建的自动演化任务会先用训练题验证基线。反馈涉及的答案错误、工具选择错误、遗漏上下文、任务未完成及经复核的误报或漏报都要逐类复现，才会生成候选版本。响应慢和未分类反馈计入触发次数，作为改进提示，无需单独复现。</p>
+        <p>Only counts of reports and reasons reach the campaign. Customer messages and identities stay out of the test set.</p>
+      </details>
     </>}
     <button className="secondary" disabled={busy || (mode!=="DISABLED" && !targets.length)}>Save policy</button>
   </form>;
+}
+
+function PassRates({ label, baseline, candidate }: { label:string; baseline:number; candidate:number }) {
+  return <div><dt>{label}</dt><dd>{percent(baseline)} → {percent(candidate)}
+    {[baseline,candidate].every(n=>Number.isFinite(n) && n>=0 && n<=1) && <span className="campaign-rates" aria-hidden="true">
+      <span style={{width:baseline*100+"%"}}/><span style={{width:candidate*100+"%"}}/>
+    </span>}
+  </dd></div>;
 }
 
 function CandidateDetail({ candidate, campaign }: { candidate: Candidate; campaign: Campaign }) {
@@ -112,12 +149,21 @@ function CandidateDetail({ candidate, campaign }: { candidate: Candidate; campai
       {campaign.winning_version===candidate.candidate_version && campaign.rollout_status==="CANARY_ACTIVE" && <span className="version-tag">Canary {campaign.policy.canary_traffic_pct}%</span>}
     </header>
     {s && <><dl className="evolution-scores">
-      <div><dt>Targeted pass^k</dt><dd>{percent(s.targeted_baseline)} → {percent(s.targeted_eval_score)}</dd></div>
-      <div><dt>Anchor pass^k</dt><dd>{percent(s.anchor_baseline)} → {percent(s.anchor_eval_score)}</dd></div>
+      <PassRates label="Targeted pass^k" baseline={s.targeted_baseline} candidate={s.targeted_eval_score}/>
+      <PassRates label="Anchor pass^k" baseline={s.anchor_baseline} candidate={s.anchor_eval_score}/>
       <div><dt>Security blocked</dt><dd>{percent(s.security_block_rate)}</dd></div>
-      <div><dt>Arena gate</dt><dd>{s.gate_verdict}</dd></div>
-    </dl>{s.reason && <p>{s.reason}</p>}</>}
+      <div><dt>Arena gate</dt><dd>{s.execution_status==="GUIDANCE_ONLY" && s.gate_verdict==="PASSED" ? "Review only" : s.gate_verdict}</dd></div>
+      {!!s.candidate_tokens && <div><dt>Candidate tokens</dt><dd>{s.candidate_tokens.toLocaleString()}</dd></div>}
+      {!!s.candidate_p95_latency_ms && <div><dt>Candidate p95</dt><dd>{Math.round(s.candidate_p95_latency_ms).toLocaleString()} ms</dd></div>}
+      {Number.isFinite(s.token_delta_pct) && <div><dt>Token change</dt><dd>{percent(s.token_delta_pct / 100)}</dd></div>}
+      {Number.isFinite(s.latency_delta_pct) && <div><dt>Latency change</dt><dd>{percent(s.latency_delta_pct / 100)}</dd></div>}
+    </dl>{s.reason && <p>{explainOutcome(s.reason)}</p>}</>}
+    {s?.execution_status==="ISOLATED_TRANSFORM" && <p>Isolated transform tests passed on the pinned bundle · {s.execution_cases} cases</p>}
+    {s?.execution_status==="GUIDANCE_ONLY" && <p>Only the text guidance was evaluated. An isolated execution check is required before rollout.</p>}
     {d?.prompt_append && <details><summary>Prompt addition</summary><pre className="evolution-add">{d.prompt_append}</pre></details>}
+    {d?.prompt_guidance !== undefined && <details><summary>Editable prompt section</summary>
+      {d.prompt_guidance ? <pre className="evolution-add">{d.prompt_guidance}</pre> : <p>Remove the optional guidance section.</p>}
+    </details>}
     {d?.browser_workflow && <details>
       <summary>Browser workflow · {d.browser_workflow.skill_name}</summary>
       <p>Target domains · {d.browser_workflow.target_domains.join(", ")}</p>
@@ -133,7 +179,42 @@ function CandidateDetail({ candidate, campaign }: { candidate: Candidate; campai
   </article>;
 }
 
-export function EvolutionLab({ agent }: { agent: string }) {
+function CampaignDiagnosis({ campaign }: { campaign: Campaign }) {
+  const gap = feedbackDiagnosis(campaign);
+  if (gap) return <div className="studio-signal" role="note" aria-label={gap.label}>
+    <strong>{gap.title} · <span lang="zh-CN">{gap.translation}</span></strong>
+    {gap.summary && <p>{gap.summary}</p>}
+    <p>{gap.en}</p>
+    <p lang="zh-CN">{gap.zh}</p>
+  </div>;
+  return <>
+    {campaign.diagnosis_summary && <p>{campaign.diagnosis_summary}</p>}
+    {campaign.reason && <p>{explainOutcome(campaign.reason)}</p>}
+  </>;
+}
+
+function CampaignSource({ campaign }: { campaign: Campaign }) {
+  const total = campaign.business_feedback_count;
+  const count = feedbackLabel(total);
+  if (!count || !total) return null;
+  const reasons = feedbackBreakdown(total,campaign.business_feedback_reasons);
+  return <div className="studio-signal campaign-feedback" role="note" aria-label="Business feedback">
+    <strong>Started automatically by business feedback</strong>
+    <p>{count} at the start of this campaign. These can include negative ratings from app users and verified briefing errors.</p>
+    {reasons ? <dl className="feedback-reasons" aria-label="Reported issues">
+      {reasons.map(row => <div key={row.label}>
+        <dt>{row.label}</dt>
+        <dd>{row.count}<span aria-hidden="true"><span style={{width:100 * row.count / total + "%"}}/></span></dd>
+      </div>)}
+    </dl> : <p>Reason counts unavailable for this campaign.</p>}
+    <p>Use your own regression tests to check the reported behavior.</p>
+  </div>;
+}
+
+export function EvolutionLab({ agent, installed, onSession, expectedSuite, onStudio }: {
+  agent: string; installed: boolean; onSession: (session: Session) => void;
+  expectedSuite?: Suite; onStudio?: () => void;
+}) {
   const path=agentPath(agent)+"/evolution";
   const [policy,setPolicy]=useState<Policy|null>(null);
   const [campaigns,setCampaigns]=useState<Campaign[]>([]);
@@ -142,7 +223,22 @@ export function EvolutionLab({ agent }: { agent: string }) {
   const [error,setError]=useState("");
   const [revision,setRevision]=useState(0);
   const controller=useRef<AbortController|null>(null);
-  const pendingTrigger=useRef("");
+  const pendingTrigger=useRef<{key:string; fingerprint:string} | null>(null);
+  const [suite,setSuite]=useState<Suite | null>();
+  const [suiteError,setSuiteError]=useState("");
+  const [confirmed,setConfirmed]=useState("");
+  useEffect(()=>{
+    const c=new AbortController();
+    setSuite(undefined); setSuiteError("");
+    void listSuites(agentPath(agent),c.signal).then(rows=>{
+      if (!c.signal.aborted) setSuite(rows[0] || null);
+    }).catch(e=>{
+      if (c.signal.aborted) return;
+      if (!expectedSuite && e instanceof GatewayError && [404,501].includes(e.status)) setSuite(null);
+      else setSuiteError("Could not verify the current test set. Refresh before starting a campaign.");
+    });
+    return ()=>c.abort();
+  }, [agent,revision,expectedSuite]);
   const lock=useRef(false);
   useEffect(()=>{
     const c=new AbortController(); controller.current=c;
@@ -169,28 +265,101 @@ export function EvolutionLab({ agent }: { agent: string }) {
     lock.current=true; setBusy(true); setError("");
     try {
       await api(path+route,{...init,signal});
-      if (!signal.aborted){if(route==="/trigger") pendingTrigger.current="";setRevision(v=>v+1);}
-    } catch(e){if(!signal.aborted) setError(errorMessage(e));}
+      if (!signal.aborted){if(route==="/trigger") {pendingTrigger.current=null;setConfirmed("");}setRevision(v=>v+1);}
+    } catch(e){if(!signal.aborted) setError(e instanceof GatewayError && e.code===diagnosisReason ? distinctConversationHelp : errorMessage(e));}
     finally{lock.current=false;if(!signal.aborted)setBusy(false);}
   }
+  const suiteKey=suite ? suite.version + "/" + suite.sha256 : "";
+  const diagnosis=diagnosticOnly(suite);
+  const changed=!!expectedSuite && suite!==undefined && (suite?.version!==expectedSuite.version || suite?.sha256!==expectedSuite.sha256);
+  const canTrigger=suite!==undefined && !changed && (!suite || confirmed===suiteKey);
   function trigger(){
-    if (!pendingTrigger.current) pendingTrigger.current=crypto.randomUUID();
-    void mutate("/trigger",{method:"POST",headers:{"Idempotency-Key":pendingTrigger.current}});
+    if (!canTrigger) return;
+    if (pendingTrigger.current?.fingerprint!==suiteKey) pendingTrigger.current={key:crypto.randomUUID(),fingerprint:suiteKey};
+    const request:RequestInit=suite ? jsonBody({suite_version:suite.version,suite_sha256:suite.sha256}) : {method:"POST"};
+    const headers=new Headers(request.headers);
+    headers.set("Idempotency-Key",pendingTrigger.current.key);
+    void mutate("/trigger",{...request,headers});
+  }
+  async function openTrial(id: string, version: number | undefined) {
+    const signal=controller.current?.signal;
+    if (!signal || signal.aborted || lock.current) return;
+    lock.current=true; setBusy(true); setError("");
+    try {
+      const session=await api<Session>("/sessions/"+encodeURIComponent(id),{signal});
+      if (signal.aborted) return;
+      if (!version || session.id!==id || session.agent_id!==agent || session.agent_version!==version ||
+          session.status!=="ACTIVE" || session.kind!=="TASK_SUBSESSION" || session.app_id || session.parent_session_id || session.forked_from_session_id) {
+        throw new Error("This comparison has changed. Refresh the campaign before reopening it.");
+      }
+      onSession(session);
+    } catch(e) {
+      if(!signal.aborted) setError(errorMessage(e));
+    } finally {
+      lock.current=false;
+      if(!signal.aborted) setBusy(false);
+    }
   }
   return <section aria-label="Evolution Lab" className="evolution-lab">
     <div className="evolution-heading"><h3>Evolution Lab</h3><button className="text-btn" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</button></div>
-    {error && <p role="alert" className="error">{error}</p>}
+    {error && <p role="alert" className="error">{explainOutcome(error)}</p>}
     {!policy && !error && <p role="status">Loading campaigns…</p>}
     {policy && <PolicyForm key={JSON.stringify(policy)} policy={policy} busy={busy} save={p=>void mutate("/policy",{...jsonBody(p),method:"PUT"})}/>}
     {policy && <WorkflowList rows={workflows}/>}
-    <div className="evolution-heading"><h3>Campaigns</h3><button className="primary" disabled={busy||!policy?.enabled} onClick={trigger}>Run campaign</button></div>
+    {suiteError && <p role="alert" className="error">{suiteError}</p>}
+    {changed ? <p role="alert" className="error">The test set changed. {onStudio && <button className="text-btn" onClick={onStudio}>Review latest tests</button>}</p>
+    : suite && <section className="campaign-suite" aria-label="Campaign regression tests">
+      <div className="evolution-heading"><strong>{suiteLabel(suite)} · <code>{fingerprint(suite.sha256)}</code></strong>
+        {onStudio && <button className="text-btn" onClick={onStudio}>Review tests</button>}</div>
+      {diagnosis ? <p>Only the published version will run. This diagnosis cannot create a candidate or start a canary. {distinctConversationHelp}</p>
+        : <p>Every candidate must clear your latest published tests and the platform checks.</p>}
+      <label><input type="checkbox" checked={confirmed===suiteKey} disabled={busy}
+        onChange={event=>setConfirmed(event.target.checked?suiteKey:"")}/> Use test set v{suite.version} for this campaign</label>
+    </section>}
+    <div className="evolution-heading"><h3>Campaigns</h3><button className="primary" disabled={busy||!policy?.enabled||!canTrigger} onClick={trigger}>{diagnosis ? "Run diagnosis" : "Run campaign"}</button></div>
     {policy && !campaigns.length && <p className="muted">No campaigns yet.</p>}
     {campaigns.map(c=><section key={c.campaign_id} className="evolution-campaign" aria-label={"Campaign "+c.campaign_id}>
-      <header><strong>{states[c.rollout_status] || c.rollout_status}</strong> <time dateTime={c.created_at}>{new Date(c.created_at).toLocaleString()}</time></header>
-      {c.diagnosis_summary && <p>{c.diagnosis_summary}</p>}{c.reason && <p>{c.reason}</p>}
+      <header><strong>{c.reason===diagnosisReason && c.rollout_status==="REJECTED" ? "Baseline checked" : states[c.rollout_status] || c.rollout_status}</strong> <time dateTime={c.created_at}>{new Date(c.created_at).toLocaleString()}</time></header>
+      {c.agent_suite && <small>Regression tests · {suiteLabel(c.agent_suite)} · <code>{fingerprint(c.agent_suite.sha256)}</code></small>}
+      <CampaignSource campaign={c}/>
+      {c.rollout_status==="CANARY_ACTIVE" && c.trial && <section className="trial-progress" aria-label="Canary progress">
+        <div className="evolution-heading">
+          <h3>{c.trial.business_traffic ? "Business app canary" : "Compare versions"}</h3>
+          {c.trial.deadline && <small>Rollback if undecided by <time dateTime={c.trial.deadline}>{new Date(c.trial.deadline).toLocaleString()}</time></small>}
+        </div>
+        {c.trial.business_traffic
+          ? <p>New rooms in participating apps stay on their assigned version. Existing rooms without an assignment use the baseline.</p>
+          : <p>Each task has its own conversation. Both use your live permissions and can share memory, files and tools. Try comparable, low-impact tasks in both.</p>}
+        {c.trial.business_traffic && <strong>User Q&amp;A · <span lang="zh-CN">用户问答</span></strong>}
+        <div className="trial-arms">
+          {([
+            ["Baseline", c.baseline_version, c.trial.baseline_runs, c.trial.baseline_session_id],
+            ["Candidate", c.winning_version, c.trial.candidate_runs, c.trial.candidate_session_id]
+          ] as const).map(([label, version, runs, id])=><div key={label}>
+            <strong>{label} · v{version}</strong>
+            {hasBriefings(c) ? <span>{runs} Q&amp;A runs</span> : <>
+              <progress aria-label={label+" runs"} max={c.policy.min_canary_runs || 20} value={runs}/>
+              <span>{runs} / {c.policy.min_canary_runs || 20} runs</span>
+            </>}
+            {!c.trial?.business_traffic && id && installed && <button type="button" className="secondary" disabled={busy} onClick={()=>void openTrial(id,version)}>Open {label.toLowerCase()}</button>}
+          </div>)}
+        </div>
+        {hasBriefings(c) ? <small>The minimum of {c.policy.min_canary_runs || 20} Q&amp;A runs per version applies only when this test set includes conversations.
+          {" "}<span lang="zh-CN">有问答题才要求最低问答量。</span></small> :
+        <small>{c.trial.business_traffic ? "Only eligible runs from real user messages count here, including failures." :
+          "Counts include eligible runs across the campaign, including failures."} Promotion still requires both quality gates.</small>}
+        {c.trial.business_traffic === true && c.trial.briefings !== undefined &&
+          <CanaryBriefings trial={c.trial.briefings} minimum={c.policy.min_canary_runs || 20}
+            baseline={c.baseline_version} candidate={c.winning_version}/>}
+        {c.trial.business_traffic ? null : !installed ? <p>Install this agent to start a comparison.</p> : c.trial.archived ?
+          <p>A comparison task was archived. Other eligible sessions still count toward this trial.</p> :
+          !c.trial.baseline_session_id && <button type="button" className="secondary" disabled={busy}
+          onClick={()=>void mutate("/"+encodeURIComponent(c.campaign_id)+"/start-trial",{method:"POST"})}>Create comparison tasks</button>}
+      </section>}
+      <CampaignDiagnosis campaign={c}/>
       {c.candidates?.map(v=><CandidateDetail key={v.ordinal} candidate={v} campaign={c}/>)}
       <div className="agent-actions">
-        {(c.rollout_status==="PENDING_APPROVAL"?["approve","reject"]:c.rollout_status==="CANARY_ACTIVE"?["rollback"]:[]).map(action=>
+        {(c.rollout_status==="PENDING_APPROVAL"?(needsReview(c)?["reject"]:["approve","reject"]):c.rollout_status==="CANARY_ACTIVE"?["rollback"]:[]).map(action=>
           <button key={action} className="secondary" disabled={busy} onClick={()=>void mutate("/"+encodeURIComponent(c.campaign_id)+"/"+action,{method:"POST"})}>
             {{approve:"Approve canary",reject:"Reject candidate",rollback:"Roll back canary"}[action]}</button>)}
       </div>

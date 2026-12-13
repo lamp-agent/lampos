@@ -56,10 +56,14 @@ async function main() {
       if(sub===""){inFleet=false;return j(s);}
       if(sub==="/runs"||sub==="/queue")return j([]);
       if(sub==="/edge-mount")return j(detached?{}:{target_mount_id:checkpoint.target_id});
-      if(sub==="/events"){
+      if(sub==="/im"){
         const rows=[{id:"a",role:"user",modality:"TEXT",text:"First decision",seq_no:1,session_id:sid},
           {id:"b",role:"user",modality:"TEXT",text:"Discarded decision",seq_no:2,session_id:sid}];
-        return j(rows.filter(e=>e.seq_no<=s.active_head_seq_no && e.seq_no>Number(u.searchParams.get("after_seq"))));
+        const visible=rows.filter(e=>e.seq_no<=s.active_head_seq_no);
+        const after=Number(u.searchParams.get("after_seq"));
+        const messages=visible.map((e,i)=>({...e,im_seq:i+1,message_id:"lm_"+sid+"_"+e.id,display:"text"}));
+        return j({session_id:sid,lineage_revision:s.lineage_revision,cursor:visible.length,
+          more:false,messages:messages.slice(after)});
       }
       if(sub==="/snapshot"){
         const after=Number(u.searchParams.get("after_seq"));const stale=sid==="source"?[

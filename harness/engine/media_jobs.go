@@ -185,8 +185,8 @@ func (h *DynamicHarness) PollMedia(ctx context.Context) (bool, error) {
 	if err = db.SettleMediaJob(ctx, *j, result, delay); errors.Is(err, store.ErrStaleLeaseFence) {
 		return true, nil
 	}
-	if err == nil && len(result) > 0 && h.scheduler != nil {
-		h.scheduler.Wake()
+	if err == nil && len(result) > 0 {
+		h.NotifyRunReady(ctx, j.Owner)
 	}
 	return true, err
 }

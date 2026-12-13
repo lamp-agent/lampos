@@ -9,15 +9,92 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
+	"github.com/lib/pq"
 )
+
+// Load is advisory until rechecked under the admission lock. Prefer recovery,
+// then foreground work from less busy tenants. Keep enqueue order for ties.
+const pgClaimCandidate = `WITH load AS (
+		SELECT r.tenant_subject,` + pgDispatchCounts + ` FROM agent_runs r
+		WHERE ` + pgDispatchScope + ` GROUP BY r.tenant_subject
+	), fleet AS (
+		SELECT coalesce(sum(active),0) AS active, coalesce(sum(reserved),0) AS reserved FROM load WHERE $7::integer>0
+	) SELECT r.id,r.session_id,r.status,r.mode,COALESCE(r.dispatch_limit,0),
+		r.lease_epoch,r.checkpoint_step,r.checkpoint_phase,r.crash_takeover_count,u.tenant_id,s.agent_id,r.origin,r.tenant_subject
+		FROM agent_runs r JOIN sessions s ON s.id=r.session_id JOIN users u ON u.id=r.user_id
+		LEFT JOIN load ON load.tenant_subject=r.tenant_subject CROSS JOIN fleet
+		WHERE s.status='ACTIVE' AND ` + pgWorkerScope + ` AND ` + pgNotPending + ` AND (r.status='QUEUED'
+			OR (r.status='RUNNING' AND r.lease_expires_at<=clock_timestamp()))
+		AND CASE WHEN jsonb_typeof(r.checkpoint->'checkpoint_version')='number'
+			THEN r.checkpoint->'checkpoint_version' <= to_jsonb($9::integer)
+				OR (r.checkpoint->'checkpoint_version'=to_jsonb($10::integer)
+					AND r.origin='PROACTIVE_EVENT_BATCH' AND r.input @> '{"analysis_only":true}')
+			ELSE true END
+		AND ($4 OR r.run_kind <> 'MEMORY_WEAVE' OR r.status='RUNNING'
+			OR ($5 AND r.input @> '{"consolidate_memory":true}'))
+		AND (r.dispatch_limit IS NULL OR r.dispatch_limit=0 OR r.status='RUNNING'
+			OR (r.tenant_subject <> ALL($8::bytea[])
+				AND load.active + CASE WHEN r.mode='queued' THEN load.reserved ELSE 0 END < least(r.dispatch_limit,nullif($6::integer,0))
+				AND ($7=0 OR fleet.active + CASE WHEN r.mode='queued' THEN fleet.reserved ELSE 0 END < $7)))
+		AND NOT EXISTS (SELECT 1 FROM agent_runs older JOIN sessions sibling ON sibling.id=older.session_id
+			WHERE older.id<>r.id AND sibling.status='ACTIVE'
+			AND (older.status='RUNNING' OR
+				(ROW(older.run_kind='MEMORY_WEAVE',older.enqueue_no)<ROW(r.run_kind='MEMORY_WEAVE',r.enqueue_no)
+				 AND NOT (r.status='RUNNING' AND r.run_kind='MEMORY_WEAVE')))
+			AND older.status NOT IN ('COMPLETED','COMPLETED_SUPPRESSED','FAILED','CANCELED','QUARANTINED_POISON_PILL')
+            AND NOT EXISTS(SELECT 1 FROM session_turn_queue q WHERE q.id=older.id AND q.status='PENDING')
+			AND (older.session_id=r.session_id OR (r.mode='queued' AND older.mode='queued'
+				AND NOT EXISTS (SELECT 1 FROM swarm_members sm WHERE sm.child_run_id IN (r.id,older.id))
+				AND older.parent_session_id=r.parent_session_id)))
+		ORDER BY (r.status<>'RUNNING'),(r.run_kind='MEMORY_WEAVE'),coalesce(load.active,0),r.enqueue_no
+		LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED`
+
+func pgClaimSlot(ctx context.Context, tx *sql.Tx) (Run, []byte, error) {
+	limits, err := childLimits(ctx)
+	if err != nil {
+		return Run{}, nil, err
+	}
+	level, lane := defcon.Current(), workerCompartment(ctx)
+	// Don't stall unrelated tenants behind a busy admission. Bound the
+	// number of candidate rows locked by a single polling transaction.
+	skipped := pq.ByteaArray{}
+	for len(skipped) < 4 {
+		var r Run
+		var tenantHash, tenant []byte
+		err := tx.QueryRowContext(ctx, pgClaimCandidate, lane.Class, lane.TenantID, lane.UserID,
+			level < defcon.ShedLuxury, level < defcon.CoreSurvival, limits.workers, limits.cluster, skipped,
+			MaxRunCheckpointVersion, api.BriefingCheckpointVersion).
+			Scan(&r.ID, &r.SessionID, &r.Status, &r.Mode, &r.dispatchLimit, &r.LeaseEpoch,
+				&r.CheckpointStep, &r.CheckpointPhase, &r.CrashTakeoverCount, &tenantHash, &r.agentID, &r.Origin, &tenant)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return Run{}, nil, pgError(err)
+		}
+		if r.dispatchLimit == 0 || r.Status == RunRunning {
+			return r, tenantHash, nil
+		}
+		ok, err := pgLockDispatch(ctx, tx, string(tenant), limits, true)
+		if err != nil {
+			return Run{}, nil, err
+		}
+		if ok {
+			load, err := pgDispatchLoad(ctx, tx, string(tenant), limits)
+			if err != nil {
+				return Run{}, nil, err
+			}
+			if load.claim(r.Mode, r.dispatchLimit, limits) {
+				return r, tenantHash, nil
+			}
+		}
+		skipped = append(skipped, tenant)
+	}
+	return Run{}, nil, nil
+}
 
 // A claimed row stays locked until its status event is published. Older
 // nonterminal work blocks newer runs in the same session and queued siblings.
-const pgDispatchUsage = `SELECT count(*) FILTER (WHERE status='RUNNING') AS active,
-	count(*) FILTER (WHERE status='QUEUED' AND mode='immediate') AS reserved,
-	count(*) FILTER (WHERE status='QUEUED' AND mode='queued') AS waiting
-	FROM agent_runs r WHERE dispatch_limit IS NOT NULL AND status IN ('QUEUED','RUNNING') AND r.traffic_class=$1 AND ($1='LIVE' OR (` + pgWorkerScope + `))`
-
 func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duration) (*Run, error) {
 	if err := validWorker(worker, ttl); err != nil {
 		return nil, err
@@ -34,55 +111,9 @@ func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duratio
 		return nil, err
 	}
 	defer tx.Rollback()
-	var r Run
-	level := defcon.Current()
-	lane := workerCompartment(ctx)
-	var tenantHash []byte
-	err = tx.QueryRowContext(ctx, `WITH load AS (`+pgDispatchUsage+`) SELECT r.id,r.session_id,r.status,r.mode,COALESCE(r.dispatch_limit,0),
-		r.lease_epoch,r.checkpoint_step,r.checkpoint_phase,r.crash_takeover_count,u.tenant_id,s.agent_id,r.origin FROM agent_runs r
-		JOIN sessions s ON s.id=r.session_id JOIN users u ON u.id=r.user_id CROSS JOIN load
-		WHERE s.status='ACTIVE' AND `+pgWorkerScope+` AND `+pgNotPending+` AND (r.status='QUEUED'
-			OR (r.status='RUNNING' AND r.lease_expires_at<=clock_timestamp()))
-		AND ($4 OR r.run_kind <> 'MEMORY_WEAVE' OR r.status='RUNNING'
-			OR ($5 AND r.input @> '{"consolidate_memory":true}'))
-		AND (r.dispatch_limit IS NULL OR r.dispatch_limit=0 OR r.status='RUNNING'
-			OR (load.active<r.dispatch_limit AND (r.mode='immediate' OR load.active+load.reserved<r.dispatch_limit)))
-		AND NOT EXISTS (SELECT 1 FROM agent_runs older JOIN sessions sibling ON sibling.id=older.session_id
-			WHERE older.id<>r.id AND sibling.status='ACTIVE'
-			AND (older.status='RUNNING' OR
-				(ROW(older.run_kind='MEMORY_WEAVE',older.enqueue_no)<ROW(r.run_kind='MEMORY_WEAVE',r.enqueue_no)
-				 AND NOT (r.status='RUNNING' AND r.run_kind='MEMORY_WEAVE')))
-			AND older.status NOT IN ('COMPLETED','COMPLETED_SUPPRESSED','FAILED','CANCELED','QUARANTINED_POISON_PILL')
-            AND NOT EXISTS(SELECT 1 FROM session_turn_queue q WHERE q.id=older.id AND q.status='PENDING')
-			AND (older.session_id=r.session_id OR (r.mode='queued' AND older.mode='queued'
-				AND NOT EXISTS (SELECT 1 FROM swarm_members sm WHERE sm.child_run_id IN (r.id,older.id))
-				AND older.parent_session_id=r.parent_session_id)))
-		ORDER BY (r.run_kind='MEMORY_WEAVE'),r.enqueue_no LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED`,
-		lane.Class, lane.TenantID, lane.UserID, level < defcon.ShedLuxury, level < defcon.CoreSurvival).Scan(&r.ID, &r.SessionID, &r.Status, &r.Mode,
-		&r.dispatchLimit, &r.LeaseEpoch, &r.CheckpointStep, &r.CheckpointPhase, &r.CrashTakeoverCount, &tenantHash, &r.agentID, &r.Origin)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, pgError(err)
-	}
-	if r.dispatchLimit > 0 && r.Status != RunRunning {
-		// A new slot must have a consistent view of reservations across
-		// replicas. Orphans already own their slot and take only a row lock.
-		var scheduling bool
-		if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock("+pgDispatchLockArgs+")", lane.DrillID, lane.TenantID+"."+lane.UserID).Scan(&scheduling); err != nil {
-			return nil, pgError(err)
-		}
-		if !scheduling {
-			return nil, nil
-		}
-		var active, reserved, waiting int
-		if err := tx.QueryRowContext(ctx, pgDispatchUsage, lane.Class, lane.TenantID, lane.UserID).Scan(&active, &reserved, &waiting); err != nil {
-			return nil, pgError(err)
-		}
-		if active >= r.dispatchLimit || (r.Mode == "queued" && active+reserved >= r.dispatchLimit) {
-			return nil, nil
-		}
+	r, tenantHash, err := pgClaimSlot(ctx, tx)
+	if err != nil || r.ID == "" {
+		return nil, err
 	}
 	// Serialize claims, quarantine and queue advancement with session admission.
 	var sessionID string
@@ -94,6 +125,7 @@ func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duratio
 	}
 	recovery := advanceClaim(&r, limit)
 	_, err = tx.ExecContext(ctx, `UPDATE agent_runs SET status=$2,lease_epoch=$3,crash_takeover_count=$4,wake_at=NULL,
+		checkpoint=CASE WHEN $2='QUARANTINED_POISON_PILL' THEN `+pgClearReplay+` ELSE checkpoint END,
 		lease_owner=CASE WHEN $2='RUNNING' THEN $5 END,
 		lease_expires_at=CASE WHEN $2='RUNNING' THEN clock_timestamp()+$6::bigint*interval '1 microsecond' END,
 		last_error=CASE WHEN $2='QUARANTINED_POISON_PILL' THEN $7 ELSE last_error END,updated_at=clock_timestamp()
@@ -400,6 +432,9 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim Run, step RunStep) (
 		return Run{}, err
 	}
 	var checkpoint, wake any
+	if terminalRun(step.Status) {
+		step.Checkpoint = clearReplayState(step.Checkpoint)
+	}
 	if len(step.Checkpoint) > 0 {
 		checkpoint = string(step.Checkpoint)
 	}

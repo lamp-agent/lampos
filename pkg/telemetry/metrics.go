@@ -38,6 +38,8 @@ type metrics struct {
 	prewarm      metric.Int64Counter
 	toolHits     metric.Int64Counter
 	savedLatency metric.Float64Histogram
+	lockAcquire  metric.Float64Histogram
+	lockRejected metric.Int64Counter
 
 	workflowRuns    metric.Int64Counter
 	workflowTokens  metric.Int64Counter
@@ -76,6 +78,9 @@ func newMetrics(memory bool, res *resource.Resource) (*metrics, error) {
 	var prewarmErr, hitsErr, savedErr, degradedErr error
 	var workflowErr, workflowTokensErr, workflowLatencyErr error
 	var stageErr, anomalyErr error
+	var lockErr, rejectedErr error
+	m.lockAcquire, lockErr = histogram("lamp_pg_lock_pool_acquire_ms", "Time to borrow a direct session writer connection, including failed attempts")
+	m.lockRejected, rejectedErr = meter.Int64Counter("lamp_pg_lock_pool_rejected_total", metric.WithDescription("Session writer connections rejected by the pool wait timeout"))
 	m.stage, stageErr = histogram("lamp_turn_stage_duration_ms", "Duration of each observed turn stage")
 	m.anomalies, anomalyErr = meter.Int64Counter("lamp_multiagent_cost_anomaly_total", metric.WithDescription("Completed run trees exceeding the configured cost multiplier"))
 	m.ttft, ttftErr = histogram("lamp_gen_ai_ttft_ms", "Time to first model token")
@@ -94,7 +99,7 @@ func newMetrics(memory bool, res *resource.Resource) (*metrics, error) {
 	m.workflowTokens, workflowTokensErr = meter.Int64Counter("lamp_crystallized_workflow_saved_tokens_total", metric.WithDescription("Interactive planning tokens avoided by successful zero-vision replays, relative to recorded source workflows"))
 	m.workflowLatency, workflowLatencyErr = histogram("lamp_crystallized_workflow_saved_latency_ms", "Nonnegative time saved on successful replay relative to the measured source workflow")
 	if err = errors.Join(stageErr, anomalyErr, registerRuntimeGauges(meter), registerDefconGauge(meter), ttftErr, ttfaErr, wakeErr, tokensErr, runsErr, outboxErr, ratioErr, ifcErr,
-		prewarmErr, hitsErr, savedErr, degradedErr, workflowErr, workflowTokensErr, workflowLatencyErr); err != nil {
+		prewarmErr, hitsErr, savedErr, degradedErr, workflowErr, workflowTokensErr, workflowLatencyErr, lockErr, rejectedErr); err != nil {
 		return nil, errors.Join(err, m.provider.Shutdown(context.Background()))
 	}
 	return m, nil

@@ -170,7 +170,13 @@ func promptReservation(ctx context.Context, provider providers.ChatProvider, req
 	}
 	// Include all text, tool schemas and calls, plus protocol template framing.
 	// A configured allowance may increase this reservation, never reduce it.
-	n := max(configured, int64(len(b))+128+64*int64(len(req.Messages)+len(req.Tools)))
+	n := int64(len(b)) + 128 + 64*int64(len(req.Messages)+len(req.Tools))
+	for _, message := range req.Messages {
+		// The JSON estimate intentionally cannot serialize private provider
+		// state. Reserve its encoded size without exposing the replay bytes.
+		n += int64(message.Continuation.Size())
+	}
+	n = max(n, configured)
 	if p, ok := provider.(promptBounder); ok {
 		total, err := p.PromptTokenUpperBound(ctx, req)
 		if err != nil {

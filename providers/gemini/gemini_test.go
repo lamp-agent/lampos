@@ -85,7 +85,7 @@ func TestGeminiStreamAndFunctionRoundTrip(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			want := `{"contents":[{"role":"user","parts":[{"text":"Check"}]},{"role":"model","parts":[{"text":"One moment."},{"functionCall":{"name":"lookup","args":{"x":1}},"thoughtSignature":"skip_thought_signature_validator"},` + callWithID + `]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"status":"OK"}}},{"functionResponse":{"id":"provider-call","name":"lookup","response":{"output":"failed"}}}]}]}`
+			want := `{"contents":[{"role":"user","parts":[{"text":"Check"}]},{"role":"model","parts":[{"text":"One moment."},` + callWithoutID + "," + callWithID + `]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"status":"OK"}}},{"functionResponse":{"id":"provider-call","name":"lookup","response":{"output":"failed"}}}]}]}`
 			if string(body) != want {
 				t.Errorf("follow-up body\n got %s\nwant %s", body, want)
 			}
@@ -114,6 +114,7 @@ func TestGeminiStreamAndFunctionRoundTrip(t *testing.T) {
 	}
 	var text, thought, finish string
 	var streamed []model.ToolCall
+	var state *model.Continuation
 	var tools []model.ToolDelta
 	var receipts []*model.Usage
 	err = c.Stream(t.Context(), q, func(d model.ChatDelta) error {
@@ -126,10 +127,11 @@ func TestGeminiStreamAndFunctionRoundTrip(t *testing.T) {
 		if d.FinishReason != "" {
 			finish = d.FinishReason
 			streamed = d.ToolCalls
+			state = d.Continuation
 		}
 		return nil
 	})
-	if err != nil || text != "One moment." || thought != "Checking." || finish != "tool_calls" || !reflect.DeepEqual(streamed, complete.Message.ToolCalls) || len(tools) != 2 || tools[0].Index != 0 || tools[1].Index != 1 {
+	if err != nil || text != "One moment." || thought != "" || finish != "tool_calls" || !reflect.DeepEqual(streamed, complete.Message.ToolCalls) || len(tools) != 2 || tools[0].Index != 0 || tools[1].Index != 1 {
 		t.Fatalf("stream text=%q thought=%q finish=%q calls=%+v tools=%+v err=%v", text, thought, finish, streamed, tools, err)
 	}
 	if len(receipts) != 2 || receipts[0].OutputTokens != 0 || receipts[1].InputTokens != 24 || receipts[1].OutputTokens != 7 || receipts[1].CachedPromptTokens != 9 || receipts[1].TotalTokens != 31 {
@@ -138,6 +140,10 @@ func TestGeminiStreamAndFunctionRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(streamed[0].ID, syntheticCallPrefix) || streamed[1].ID != "provider-call" {
 		t.Fatalf("wrong call IDs %+v", streamed)
 	}
+	if state == nil || complete.Message.Continuation == nil {
+		t.Fatal("Gemini did not retain its signed tool batch")
+	}
+	complete.Message.Continuation = state
 	q.Messages = append(q.Messages, complete.Message,
 		model.Message{Role: api.Tool, ToolCallID: streamed[0].ID, Parts: []model.Part{{Text: `{"status":"OK"}`}}},
 		model.Message{Role: api.Tool, ToolCallID: streamed[1].ID, Parts: []model.Part{{Text: "failed"}}},
@@ -247,6 +253,7 @@ func TestGeminiSummaryBoundAndVertexPrefix(t *testing.T) {
 		fmt.Fprint(w, "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Visible\"}]}}],\"usageMetadata\":{\"cachedContentTokenCount\":0}}\n\n")
 	}, func(e *model.Endpoint) {
 		e.BaseURL += "/v1/projects/project/locations/global/publishers/google"
+		e.ExposeReasoningSummary = true
 	})
 	stop := errors.New("stop after usage")
 	var summary string

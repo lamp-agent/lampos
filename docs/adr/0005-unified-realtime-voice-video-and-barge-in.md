@@ -24,6 +24,20 @@ The managed socket supports JSON/base64 and raw binary PCM. A binary JPEG is pre
 
 The browser requests `transport:"auto"` and uses LiveKit when the gateway returns room credentials. Realtime consumes the room's one-time admission and joins the SFU as a distinct, room-scoped agent participant. It bridges Opus audio, camera or screen VP8 snapshots, and reliable `lamp.v1` data messages into the same StreamDriver as WebSocket calls. The browser verifies the agent identity on tracks and data. If WebRTC setup fails, the browser ends that room and requests a fresh WebSocket call. The SFU owns media forwarding and TURN. [LiveKit room grants](https://docs.livekit.io/frontends/reference/tokens-grants/)
 
+The LiveKit bridge pins both participant identity and SID. A signal reconnect may repeat `client.ready` to recover the existing call under the original authorization deadline. A replacement SID requires fresh call admission. The receiver reserves space for 32 controls, up to 400 ms of decoded audio and one visual sample. It drops stale audio, coalesces adjacent playout updates for a turn and lets interruptions pass buffered media. Commits and vision mode changes retain arrival order.
+
+The `call.ready` message advertises `vision:["vp8","lamp.jpeg.v1"]` and `resume:true`. If VP8 is unavailable or the SFU negotiates an unsupported codec, the client keeps Opus active and samples camera or screen JPEGs on the reliable `lamp.jpeg.v1` topic addressed only to the agent. The bridge can request this change with `call.vision.fallback`. Each image has at most 16 ordered parts of up to 12 KiB each, with a seven-byte header containing a big-endian uint32 frame ID, one byte for the source (1 camera, 2 screen), a zero-based part number and the total part count. Reassembly accepts one frame per second, expires unfinished images after a second and resets on reconnect. The shared vision sampler still checks images, normalizes them and enforces the current call mode.
+
+### Verify the browser and SFU
+
+Run an isolated LiveKit development server on loopback using the image pinned in `deploy/docker-compose.infra.yml`. Install the web dependencies and Chromium for Playwright. Set `LAMP_UI_PLAYWRIGHT` to the Playwright module path if needed and `LAMP_UI_CHROMIUM` to override the browser executable. Run from the repository root in the same network namespace as the loopback ports.
+
+```sh
+LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -count=1 -v -run '^TestLiveKitBrowserSFU$' ./gateway
+```
+
+The test uses a scripted model, Chromium synthetic audio and a canvas. It checks signal resumption, camera VP8, an H.264-only sender capability fixture that selects JPEG screen sampling, and agent audio playout. It does not test hardware H.264 decoding or a live inference provider.
+
 Composed calls use adaptive spectral voice detection and an ASR transcript probe at the first silence boundary. Hesitation can extend the hold while a complete utterance proceeds immediately after the probe. Native realtime can opt into `realtime_soft_quota` on the Realtime host. It gates each response on the shared ledger, settles reported usage, and sends `quota.exhausted` before closing when the budget runs out.
 
 ## Model selection

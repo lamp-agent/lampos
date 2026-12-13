@@ -5,15 +5,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lamp-agent/lampos/internal/streamtest"
 )
 
 func TestPresentationSSEStalledSubscribers(t *testing.T) {
+	var streams atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Lamp-Authorization-TTL-Ms", "unbounded")
 		if strings.HasSuffix(r.URL.Path, "/stream") {
+			streams.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_ = http.NewResponseController(w).Flush()
 			<-r.Context().Done()
@@ -29,6 +32,9 @@ func TestPresentationSSEStalledSubscribers(t *testing.T) {
 	defer a.Close()
 	key := scopeKey("tenant", "user", "session")
 	streamtest.Fanout(t, a, "/bff/v1/sessions/session/stream", "ui.text.delta", 0, func() {
+		if got := streams.Load(); got != 1 {
+			t.Fatalf("55 admitted browsers opened %d upstream subscriptions", got)
+		}
 		// Publish one burst to the same transactional view journal that
 		// projection and async enrichment workers write to.
 		_, err := a.store.update(t.Context(), key, func(s *checkpoint) ([]UIEvent, bool, error) {

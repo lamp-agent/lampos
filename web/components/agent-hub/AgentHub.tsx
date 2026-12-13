@@ -3,11 +3,16 @@ import { api, errorMessage, jsonBody, type Session } from "../../lib/gateway";
 import { agentName, agentPath, defaultAgent, memoryLabels, openAgentSession, sandboxLabels, type AgentBinding, type AgentDefinition, type AgentSnapshot } from "../../lib/agents";
 import { Icon } from "../workbench/Symbol";
 import { BlueprintForm } from "./BlueprintForm";
+import { BusinessApps } from "./BusinessApps";
 import { EvolutionLab } from "./EvolutionLab";
+import { QualityStudio } from "./QualityStudio";
+import { ParameterSchema } from "./OfflineToolFields";
+import type { Suite } from "./quality";
 import { InteropConnect } from "./InteropConnect";
 import { PluginInspector } from "./PluginInspector";
 import { SkillImportDialog, type SkillImportReceipt } from "./SkillImportDialog";
 import "./hub.css";
+import "./creator.css";
 
 type Props = {
   definitions: AgentDefinition[]; bindings: AgentBinding[]; initialID: string; initialPanel?: "blueprint" | "evolution"; user: string;
@@ -80,7 +85,8 @@ function AgentDetail({ definition, binding, initialPanel = "blueprint", user, on
   const [edit, setEdit] = useState(false);
   const [settings, setSettings] = useState(false);
   const canEvolve = definition.owner_user_id === user;
-  const [panel, setPanel] = useState<"blueprint" | "evolution" | "connect" | "plugins">(
+  const [suite, setSuite] = useState<Suite>();
+  const [panel, setPanel] = useState<"blueprint" | "quality" | "business" | "evolution" | "connect" | "plugins">(
     initialPanel === "evolution" && canEvolve ? "evolution" : "blueprint",
   );
   const canConnect = definition.owner_user_id === user && definition.visibility !== "SYSTEM" && definition.status === "ACTIVE";
@@ -123,19 +129,27 @@ function AgentDetail({ definition, binding, initialPanel = "blueprint", user, on
     finally { if (!lifetime.signal.aborted) setBusy(false); }
   }
   if (edit && snapshot) return <EditorView initial={snapshot} refresh={refresh} onCancel={() => setEdit(false)} onSaved={onSaved}/>;
+  const creator = canConnect && snapshot?.definition.owner_user_id === user && snapshot.definition.status === "ACTIVE";
   return <>
     <div className="hub-detail-head"><div><p className="mini-label">{definition.visibility === "SYSTEM" ? "System agent" : definition.visibility === "PUBLIC" ? "Public agent" : "Private agent"}</p>
       <h2>{agentName(definition.agent_id)}</h2><code>{definition.agent_id}</code></div>
       <span className="version-tag">v{version?.version || number}</span></div>
     <nav aria-label="Agent detail panels" className="catalog-filters evolution-tabs">
       <button aria-pressed={panel === "blueprint"} onClick={() => setPanel("blueprint")}>Blueprint</button>
-      {definition.owner_user_id === user && <button aria-pressed={panel === "evolution"} onClick={() => setPanel("evolution")}>Evolution Lab</button>}
+      {creator && <button aria-pressed={panel === "quality"} onClick={() => setPanel("quality")}>Quality Studio</button>}
+      {canEvolve && <button aria-pressed={panel === "evolution"} onClick={() => { setSuite(undefined); setPanel("evolution"); }}>Evolution Lab</button>}
+      {creator && <button aria-pressed={panel === "business"} onClick={() => setPanel("business")}>Business apps</button>}
       {canConnect && <button aria-pressed={panel === "connect"} onClick={() => setPanel("connect")}>Connect</button>}
       <button aria-pressed={panel === "plugins"} onClick={() => setPanel("plugins")}>Plugins</button>
     </nav>
     {panel === "plugins" ? <PluginInspector agent={canConnect ? definition.agent_id : undefined}/>
       : panel === "connect" && canConnect ? <InteropConnect agent={definition.agent_id}/>
-      : panel === "evolution" && definition.owner_user_id === user ? <EvolutionLab agent={definition.agent_id}/> : <>
+      : panel === "business" && creator ? <BusinessApps agent={definition.agent_id}/>
+      : panel === "quality" && creator && version ? <QualityStudio agent={definition.agent_id} version={version.version}
+        tools={version.remote_tools?.map(({ name, parameters_schema }) => ({ name, parameters_schema })) || []}
+        onEvolve={chosen => { setSuite(chosen); setPanel("evolution"); }} onApps={() => setPanel("business")}/>
+      : panel === "evolution" && canEvolve ? <EvolutionLab key={definition.agent_id} agent={definition.agent_id} installed={!!binding}
+        onSession={onSession} expectedSuite={suite} onStudio={creator ? () => setPanel("quality") : undefined}/> : <>
     {error && <p role="alert" className="error">{error} {!version && <button className="text-btn" onClick={() => setAttempt(v => v + 1)}>Retry</button>}</p>}
     {!version && !error && <p role="status" className="muted">Loading blueprint…</p>}
     {version && <>
@@ -155,6 +169,12 @@ function AgentDetail({ definition, binding, initialPanel = "blueprint", user, on
         <div><dt>Recent turns</dt><dd>{version.harness_defaults.max_recent_turns}</dd></div>
         <div><dt>Code mode</dt><dd>{version.harness_defaults.code_mode_enabled ? "Enabled" : "Disabled"}</dd></div></dl>
       <h3>Tools</h3><Tags values={[...new Set([...version.tool_policy.always_loaded_tools, ...version.tool_policy.allowed_tools])]}/>
+      {creator && !!version.remote_tools?.length && <section className="studio-published" aria-label="Published business tools">
+        <h3>Business tools</h3>
+        <p className="muted">Use simulated results in Quality Studio to test calls without contacting these services.</p>
+        {version.remote_tools.map(({name, parameters_schema}) => parameters_schema
+          ? <ParameterSchema key={name} tool={{name,parameters_schema}}/> : <code key={name}>{name}</code>)}
+      </section>}
       <h3>Mounted skills</h3>{version.mounted_skills.length ? <ul className="skill-pins">{version.mounted_skills.map(s => <li key={s.skill_name}><strong>{s.skill_name}</strong><code>{s.bundle_digest}</code></li>)}</ul> : <p className="muted">None</p>}
       {version.tool_policy.allowed_mcp_servers.length > 0 && <><h3>MCP servers</h3><Tags values={version.tool_policy.allowed_mcp_servers}/></>}
       {version.handoff_agent_ids.length > 0 && <><h3>Specialist handoffs</h3><Tags values={version.handoff_agent_ids.map(agentName)}/></>}

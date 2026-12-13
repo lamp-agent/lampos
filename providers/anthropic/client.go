@@ -67,6 +67,9 @@ func (p *Client) request(ctx context.Context, body requestBody, read func(contex
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", apiVersion)
+	if body.Thinking != nil && body.Thinking.Type == "enabled" && len(body.Tools) != 0 {
+		req.Header.Set("anthropic-beta", "interleaved-thinking-2025-05-14")
+	}
 	if body.Stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}

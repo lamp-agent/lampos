@@ -37,9 +37,16 @@ func channelStateKey(owner api.Scope, field string, parts ...string) string {
 var channelSetNX = redis.NewScript(`
 if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return 1 end
+if ARGV[3] == '1' and redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
 return 0`)
 
 func (s *channelState) put(ctx context.Context, key, value string, now time.Time, ttl time.Duration) (bool, error) {
+	return s.putOrRenew(ctx, key, value, now, ttl, false)
+}
+
+func (s *channelState) putOrRenew(ctx context.Context, key, value string, now time.Time, ttl time.Duration, renew bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -51,7 +58,7 @@ func (s *channelState) put(ctx context.Context, key, value string, now time.Time
 		if err != nil {
 			return false, err
 		}
-		result, err := channelSetNX.Run(ctx, s.redis, []string{key, fence}, value, ttl.Milliseconds()).Int()
+		result, err := channelSetNX.Run(ctx, s.redis, []string{key, fence}, value, ttl.Milliseconds(), renew).Int()
 		if err == nil && result < 0 {
 			err = api.ErrForbidden
 		}
@@ -60,6 +67,11 @@ func (s *channelState) put(ctx context.Context, key, value string, now time.Time
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if val := s.local[key]; now.Before(val.expires) {
+		if renew && val.raw == value {
+			val.expires = now.Add(ttl)
+			s.local[key] = val
+			return true, nil
+		}
 		return false, nil
 	}
 	if s.local == nil {
@@ -137,6 +149,21 @@ func (s *channelState) recordTarget(ctx context.Context, owner api.Scope, room, 
 	return err
 }
 
+// The empty message slot contains only a verified room and its canonical
+// thread. A scheduled notification must never reuse a reply token, e-mail
+// address, Slack reply timestamp or WhatsApp message ID from another turn.
+func (s *channelState) rememberRoom(ctx context.Context, owner api.Scope, key, room, thread string, now time.Time) error {
+	raw, err := json.Marshal(channels.Target{Room: room, Thread: thread})
+	if err != nil {
+		return err
+	}
+	ok, err := s.putOrRenew(ctx, channelStateKey(owner, "target", key, ""), string(raw), now, channelReplyTTL, true)
+	if !ok && err == nil {
+		return api.ErrConflict
+	}
+	return err
+}
+
 func (s *channelState) target(ctx context.Context, owner api.Scope, room, message string, now time.Time, credentialed bool) (channels.Target, bool, error) {
 	var target channels.Target
 	key := channelStateKey(owner, "target", room, message)
@@ -161,7 +188,8 @@ func (s *channelState) target(ctx context.Context, owner api.Scope, room, messag
 
 var channelFinish = redis.NewScript(`
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-if ARGV[2] == '1' and redis.call('EXISTS', KEYS[2]) == 0 then
+if ARGV[2] == '1' then
+    if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
     redis.call('SET', KEYS[1], 'done', 'PX', ARGV[3])
     return 1
 end
@@ -174,17 +202,22 @@ func (s *channelState) finish(ctx context.Context, key, claim string, now time.T
 		if err != nil {
 			return err
 		}
-		_, err = channelFinish.Run(ctx, s.redis, []string{key, fence}, claim, delivered, channelReplyTTL.Milliseconds()).Int()
+		changed, err := channelFinish.Run(ctx, s.redis, []string{key, fence}, claim, delivered, channelReplyTTL.Milliseconds()).Int()
+		if err == nil && changed != 1 {
+			return api.ErrConflict
+		}
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.local[key].raw == claim {
-		if delivered {
-			s.local[key] = channelValue{raw: "done", expires: now.Add(channelReplyTTL)}
-		} else {
-			delete(s.local, key)
-		}
+	v := s.local[key]
+	if v.raw != claim || !now.Before(v.expires) {
+		return api.ErrConflict
+	}
+	if delivered {
+		s.local[key] = channelValue{raw: "done", expires: now.Add(channelReplyTTL)}
+	} else {
+		delete(s.local, key)
 	}
 	return nil
 }

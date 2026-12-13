@@ -13,6 +13,10 @@ var ErrConflict = errors.New("conflict")
 var ErrRunCanceled = errors.New("run canceled by owner")
 var ErrQuotaExceeded = errors.New("quota exceeded")
 
+// BriefingCheckpointVersion gates a restricted business event run from its
+// first claim. A v1 worker ignores new input fields and must not acquire it.
+const BriefingCheckpointVersion = 2
+
 // Scope is derived from authenticated identity by the gateway.
 type Scope struct {
 	TenantID, UserID string

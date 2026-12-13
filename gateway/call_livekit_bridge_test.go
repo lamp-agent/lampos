@@ -194,3 +194,27 @@ func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveKitResumeAndVisionFallbackRespectMode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	wire := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 8), out: make(chan outboundCallFrame, 4)}
+	peer := &liveKitPeer{wire: wire, controls: callSocketPeer{mode: providers.Voice}}
+	wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.ready"}`)}
+	wire.in <- realtime.LiveKitPacket{VisionUnavailable: true}
+	wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.ScreenFrame, Data: []byte("discard")}}
+	wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.set_mode","mode":"VIDEO_CALL"}`)}
+	wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.ScreenFrame, Data: []byte("sample")}}
+	if e, err := peer.Receive(ctx); err != nil || e.Kind != providers.SetMode || e.Mode != providers.Video {
+		t.Fatal("disabled video reached the driver", e.Kind, err)
+	}
+	wire.next(t, ctx, "call.ready")
+	wire.next(t, ctx, "call.vision.fallback")
+	if e, err := peer.Receive(ctx); err != nil || e.Kind != providers.ScreenFrame || string(e.Data) != "sample" {
+		t.Fatal("missing enabled screen sample", err)
+	}
+	wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"call.vision.fallback"}`)}
+	if _, err := peer.Receive(ctx); err != api.ErrForbidden {
+		t.Fatal("accepted forged transport event", err)
+	}
+}

@@ -1,0 +1,266 @@
+"""Public JSON shapes returned by the personal Gateway."""
+
+from typing import Any, Literal, TypedDict, get_args
+
+from .creator import EvalSuiteRef, EvolutionPolicy
+
+RewindMode = Literal["CONVERSATION_ONLY", "WORKSPACE_ONLY", "BOTH"]
+HitlDecision = Literal["APPROVE", "MODIFY_AND_APPROVE", "REJECT"]
+EvolutionAction = Literal["approve", "reject", "rollback", "start-trial"]
+FeedbackReason = Literal["incorrect_answer", "wrong_tool", "missed_context", "incomplete_task", "slow_response"]
+FEEDBACK_REASONS: tuple[FeedbackReason, ...] = get_args(FeedbackReason)
+BusinessFeedbackReason = Literal[FeedbackReason, "false_positive", "false_negative"]
+BUSINESS_FEEDBACK_REASONS: tuple[BusinessFeedbackReason, ...] = get_args(BusinessFeedbackReason)
+
+
+class AccessTokens(TypedDict):
+    access_token: str
+    refresh_token: str
+    token_type: Literal["Bearer"]
+    expires_in: int
+
+
+class SessionSummary(TypedDict):
+    id: str
+    dot_id: str
+    agent_id: str
+    agent_version: int
+    kind: str
+    status: str
+    active_head_seq_no: int
+    last_seq_no: int
+    lineage_revision: int
+    fork_point_seq_no: int
+
+
+class _EventDetails(TypedDict, total=False):
+    text: str
+    proactive: bool
+    personal_pulse: bool
+    participant: dict[str, str]
+    external_message_id: str
+    bot_hop_count: int
+    tool: dict[str, Any]
+
+
+class SessionEvent(_EventDetails):
+    id: str
+    session_id: str
+    seq_no: int
+    role: str
+    modality: str
+    input_tokens: int
+    output_tokens: int
+    cached_prompt_tokens: int
+
+
+class _MeOptions(TypedDict, total=False):
+    loopback_chat: bool
+
+
+class MeResponse(_MeOptions):
+    user: dict[str, str]
+    dot: dict[str, str]
+    primary_session: SessionSummary
+
+
+class _QueueReceipt(TypedDict, total=False):
+    queue_id: str
+
+
+class RunReceipt(_QueueReceipt):
+    run_id: str
+    session_id: str
+    stream_url: str
+
+
+class _InteractionDetails(TypedDict, total=False):
+    risk_reason: str
+    allowed_decisions: list[HitlDecision]
+    severity: Literal["HIGH"]
+    security_warning: str
+    proposed_args: Any
+    question: str
+    options: list[dict[str, str]]
+    allow_multiple: bool
+    allow_freeform: bool
+
+
+class Interaction(_InteractionDetails):
+    interaction_id: str
+    call_id: str
+    tool_name: str
+    kind: Literal["ask_user", "hitl_required"]
+
+
+class _RunDetails(TypedDict, total=False):
+    origin: Literal["USER_TURN", "PROACTIVE_CRON", "PROACTIVE_EVENT_BATCH", "MEMORY_WEAVE"]
+    run_kind: Literal["TURN", "MEMORY_WEAVE"]
+    origin_event_seq: int
+    trigger_external_message_id: str
+    interaction: Interaction
+    last_error: str
+    phase: str
+    cached_prompt_tokens: int
+    crash_takeover_count: int
+
+
+class RunRecord(_RunDetails):
+    id: str
+    dot_id: str
+    session_id: str
+    status: str
+    checkpoint_step: int
+    lease_epoch: int
+    created_at: str
+    updated_at: str
+
+
+class SteerItem(TypedDict):
+    id: str
+    session_id: str
+    run_id: str
+    text: str
+    status: Literal["PENDING", "APPLIED", "EXPIRED"]
+
+
+class _WorkspacePreview(TypedDict, total=False):
+    workspace_checkpoint: dict[str, Any]
+
+
+class TimelinePreview(_WorkspacePreview):
+    active_head_seq_no: int
+    last_seq_no: int
+    lineage_revision: int
+    items: list[dict[str, Any]]
+
+
+class _OperationDetails(TypedDict, total=False):
+    child_session_id: str
+    checkpoint_id: str
+    safety_checkpoint_id: str
+
+
+class TimelineOperation(_OperationDetails):
+    operation_id: str
+    session_id: str
+    kind: Literal["FORK", "REWIND"]
+    target_seq_no: int
+    stage: Literal["PENDING", "FORKED", "SAFETY_SAVED", "RESTORED", "COMPLETED", "ABORTED"]
+    created_at: str
+    updated_at: str
+
+
+class _CallRoom(TypedDict, total=False):
+    livekit: dict[str, str]
+
+
+class CallAccess(_CallRoom):
+    call_id: str
+    token: str
+    signaling_url: str
+    expires_at: str
+    transport: Literal["websocket", "livekit"]
+    sync_call_context: bool
+
+
+MemoryRange = TypedDict("MemoryRange", {
+    "axis": Literal["recorded", "valid", "evidence"], "from": str, "until": str,
+})
+
+
+class MemoryEvidence(TypedDict):
+    session_id: str
+    start_seq: int
+    end_seq: int
+
+
+class _MemoryDetails(TypedDict, total=False):
+    superseded_at: str
+    merged: bool
+    evidence: MemoryEvidence
+
+
+class MemoryItem(_MemoryDetails):
+    id: str
+    scope: Literal["USER_GLOBAL", "AGENT_SCOPED"]
+    agent_id: str
+    kind: Literal["SEMANTIC", "PROCEDURAL"]
+    fact: str
+    salience: float
+    valid_from: str
+    ingested_at: str | None
+
+
+class MemoryPage(TypedDict):
+    items: list[MemoryItem]
+    evidence_time_available: bool
+
+
+class _Expiration(TypedDict, total=False):
+    expires_at: str
+
+
+class ConnectorMetadata(_Expiration):
+    id: str
+    account_label: str
+    provider: str
+    scopes: list[str]
+    status: Literal["ACTIVE", "REVOKED"]
+
+
+class ConnectorCatalog(TypedDict):
+    connections: list[ConnectorMetadata]
+    providers: list[str]
+    configured_providers: list[str]
+
+
+class TrialBriefingCounts(TypedDict):
+    pending: int
+    failed: int
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+
+
+class TrialBriefings(TypedDict):
+    requires_publish: bool
+    requires_suppress: bool
+    baseline: TrialBriefingCounts
+    candidate: TrialBriefingCounts
+
+
+class _TrialSessions(TypedDict, total=False):
+    briefings: TrialBriefings
+    business_traffic: bool
+    deadline: str
+    archived: bool
+    baseline_session_id: str
+    candidate_session_id: str
+
+
+class EvolutionTrial(_TrialSessions):
+    baseline_runs: int
+    candidate_runs: int
+
+
+class _CampaignDetails(TypedDict, total=False):
+    agent_suite: EvalSuiteRef
+    business_feedback_reasons: dict[BusinessFeedbackReason, int]
+    diagnosis_summary: str
+    winning_version: int
+    reason: str
+    trial: EvolutionTrial
+    candidates: list[dict[str, Any]]
+
+
+class EvolutionCampaign(_CampaignDetails):
+    campaign_id: str
+    agent_id: str
+    baseline_version: int
+    business_feedback_count: int
+    rollout_status: str
+    policy: EvolutionPolicy
+    created_at: str
+    updated_at: str

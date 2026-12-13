@@ -127,6 +127,11 @@
 .pulse-empty h2 { color: var(--ink); font-weight: 680; }
 
 .pulse-dialog-heading { margin-bottom: 16px; }
+.studio-dialog.pulse-dialog:has(.pulse-form-grid) {
+  width: min(736px, calc(100vw - 28px));
+  scroll-padding-block-end: 100px;
+}
+.pulse-dialog .pulse-form p { margin: 0; }
 .pulse-dialog-heading h2 { font-size: 1.25rem; font-weight: 700; }
 .pulse-dialog-heading .icon-btn { flex-shrink: 0; }
 
@@ -146,6 +151,34 @@
 }
 
 .pulse-form-wide { grid-column: 1 / -1; }
+.pulse-snapshot {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+.pulse-snapshot[data-active="true"] {
+  border-color: var(--accent-ring);
+  background: linear-gradient(110deg, var(--accent-bg), transparent 85%), var(--bg-subtle);
+}
+.pulse-snapshot .studio-field > span { display: flex; align-items: center; gap: 6px; }
+.pulse-snapshot svg { color: var(--accent-text); }
+.pulse-snapshot small { font-size: .75rem; overflow-wrap: anywhere; }
+.pulse-snapshot-account { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.pulse-snapshot select, .pulse-snapshot .studio-field { min-width: 0; width: 100%; }
+.pulse-snapshot-account button { min-height: 42px; }
+@media (min-width: 745px) {
+  .pulse-cron { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .pulse-cron .pulse-presets button { min-height: 41px; }
+  .pulse-snapshot[data-active="true"] { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+  .pulse-snapshot-account { grid-column: 2; grid-row: 1; }
+  .pulse-snapshot .pulse-error, .pulse-snapshot [role="status"] { grid-column: 1 / -1; }
+}
 .pulse-cron { gap: 8px; }
 .pulse-cron button { min-height: 34px; font-size: .75rem; }
 
@@ -158,6 +191,14 @@
   justify-content: flex-end;
   padding-top: 14px;
   border-top: 1px solid var(--line-strong);
+}
+
+.pulse-form:has(.pulse-form-grid) .pulse-dialog-actions {
+  position: sticky;
+  bottom: calc(-1 * clamp(16px, 4vw, 28px));
+  margin-bottom: calc(-1 * clamp(16px, 4vw, 28px));
+  padding-bottom: 16px;
+  background: var(--surface);
 }
 
 .pulse-dialog textarea { resize: vertical; }

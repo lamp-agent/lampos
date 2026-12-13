@@ -88,11 +88,19 @@ func (f *ownerEvolutionFixture) Decide(_ context.Context, o api.Scope, a, id, ac
 			return evolution.Campaign{}, api.ErrConflict
 		}
 		f.campaign.Status = evolution.CanaryActive
+	case "start-trial":
+		if f.campaign.Status != evolution.CanaryActive {
+			return evolution.Campaign{}, api.ErrConflict
+		}
+		if f.campaign.Trial == nil {
+			f.campaign.Trial = &evolution.CanaryTrial{BaselineSessionID: newUUID(), CandidateSessionID: newUUID()}
+		}
 	case "rollback":
 		if f.campaign.Status != evolution.CanaryActive {
 			return evolution.Campaign{}, api.ErrConflict
 		}
 		f.campaign.Status = evolution.RolledBack
+		f.campaign.Trial = nil
 	case "reject":
 		if f.campaign.Status != evolution.PendingApproval {
 			return evolution.Campaign{}, api.ErrConflict
@@ -217,7 +225,16 @@ func TestEvolutionPublicBFFOwnerAndSignedControl(t *testing.T) {
 	}
 	req("POST", campaign.ID+"/approve", cross, "", "", 404)
 	req("POST", newUUID()+"/approve", token, "", "", 404)
+	trialPath := campaign.ID + "/start-trial"
+	req("POST", trialPath, token, "", "", 409)
 	req("POST", campaign.ID+"/approve", token, "", "", 200)
+	req("POST", trialPath, "", "", "", 401)
+	req("POST", trialPath, cross, "", "", 404)
+	req("POST", trialPath, other, "", "", 404)
+	req("POST", trialPath, token, `{"session_id":"client-selected"}`, "", 400)
+	if err := json.Unmarshal(req("POST", trialPath, token, "{}", "", 200), &again); err != nil || again.Trial == nil || !validCallID(again.Trial.BaselineSessionID) || !validCallID(again.Trial.CandidateSessionID) {
+		t.Fatal("missing trial session IDs", err)
+	}
 	var workflows []evolution.BrowserWorkflowStats
 	body := req("GET", "browser-workflows", token, "", "", 200)
 	if err := json.Unmarshal(body, &workflows); err != nil || len(workflows) != 1 || workflows[0].AgentID != store.agent ||
@@ -227,6 +244,7 @@ func TestEvolutionPublicBFFOwnerAndSignedControl(t *testing.T) {
 	}
 	req("POST", campaign.ID+"/reject", token, "", "", 409)
 	req("POST", campaign.ID+"/rollback", token, "", "", 200)
+	req("POST", trialPath, token, "", "", 409)
 	if !strings.Contains(string(req("GET", "campaigns", token, "", "", 200)), evolution.RolledBack) {
 		t.Fatal("missing rollback")
 	}

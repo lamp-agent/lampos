@@ -139,7 +139,7 @@ func pgTakeQueue(ctx context.Context, tx *sql.Tx, q QueueItem, status string) er
 }
 
 func pgCancelReserved(ctx context.Context, tx *sql.Tx, id string) (Run, error) {
-	if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='CANCELED',lease_epoch=lease_epoch+1,lease_owner=NULL,lease_expires_at=NULL,wake_at=NULL,updated_at=clock_timestamp() WHERE id=$1`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='CANCELED',checkpoint=`+pgClearReplay+`,lease_epoch=lease_epoch+1,lease_owner=NULL,lease_expires_at=NULL,wake_at=NULL,updated_at=clock_timestamp() WHERE id=$1`, id); err != nil {
 		return Run{}, pgError(err)
 	}
 	r, err := pgRunByID(ctx, tx, id)

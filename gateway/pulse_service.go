@@ -59,29 +59,15 @@ func (s *service) initPulses(ctx context.Context, log *slog.Logger) error {
 	s.stopPulses = func() { stop(); <-done; _ = host.Close() }
 	return nil
 }
-func (s *service) subscribeReady(ctx context.Context) {
-	if !s.roles.Harness || s.cache == nil || s.kernel == nil || s.kernel.Scheduler() == nil {
+func (s *service) subscribeReady(ctx context.Context, ready *scheduler.ReadyBus) {
+	if !s.roles.Harness || s.shadowOnly || ready == nil || s.kernel == nil || s.kernel.Scheduler() == nil {
 		return
 	}
 	work, stop := context.WithCancel(ctx)
-	sub := s.cache.Subscribe(work, scheduler.ReadyChannel)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		messages := sub.Channel()
-		for {
-			select {
-			case <-work.Done():
-				return
-			case msg, ok := <-messages:
-				if !ok {
-					return
-				}
-				if msg.Payload == "1" {
-					s.kernel.Scheduler().Wake()
-				}
-			}
-		}
+		ready.Run(work, s.kernel.Scheduler().Wake, s.kernel.WorkerLoad)
 	}()
-	s.stopReadySubscription = func() { stop(); _ = sub.Close(); <-done }
+	s.stopReadySubscription = func() { stop(); <-done }
 }

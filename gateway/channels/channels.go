@@ -37,6 +37,9 @@ type Config struct {
 	ProviderAppID         string `yaml:"provider_app_id"`
 	PhoneNumberID         string `yaml:"phone_number_id"`
 	ReplySigningSecretEnv string `yaml:"reply_signing_secret_env"`
+	// ProactiveNotifications sends a fixed notice to the verified room. No
+	// caller-provided or model-generated text is included in that notice.
+	ProactiveNotifications bool `yaml:"proactive_notifications"`
 }
 
 var (
@@ -119,6 +122,9 @@ func Validate(config []Config) error {
 			return errors.New("invalid channel binding")
 		}
 		seen[c.ID] = true
+		if c.ProactiveNotifications && (c.Provider == "discord" || c.Provider == "email") {
+			return errors.New("proactive notifications require a stable chat destination")
+		}
 		if c.BaseURL != "" && !validBaseURL(c.BaseURL) {
 			return errors.New("channel base URL requires HTTPS or loopback HTTP")
 		}

@@ -239,6 +239,10 @@ func TestConnectorSaaSToolDispatch(t *testing.T) {
 func TestConnectorSaaSRejectsInvalidArgumentsBeforeLease(t *testing.T) {
 	opts, st, ctx := connectorFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("invalid request reached provider") })
 	for _, tc := range []struct{ name, args string }{
+		{"gmail_list_messages", `{"account_label":" work "}`},
+		{"gmail_list_messages", `{"account_label":null}`},
+		{"gmail_list_messages", `{"connection_id":"wrong"}`},
+		{"gmail_list_messages", `{"connection_id":""}`},
 		{"github_get_pr", `{"owner":"../octo","repo":"repo","pull_number":1}`},
 		{"github_list_issues", `{"owner":"octo","repo":".."}`},
 		{"github_list_issues", `{"owner":"octo","repo":"%252f%252e%252e"}`},
@@ -264,6 +268,55 @@ func TestConnectorSaaSRejectsInvalidArgumentsBeforeLease(t *testing.T) {
 	}
 	if st.reads != 0 {
 		t.Fatal("opened credentials for invalid input")
+	}
+}
+
+func TestConnectorSaaSSelectsAnExactAccount(t *testing.T) {
+	opts, st, ctx := connectorFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(r.URL.RawQuery, "account") || strings.Contains(r.URL.RawQuery, "connection") ||
+			bytes.Contains(body, []byte("account_label")) || bytes.Contains(body, []byte("connection_id")) {
+			t.Error("selector leaked to provider")
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
+	work := connectorMetadata{Provider: "google", ID: newUUID(), AccountLabel: "Work", Status: "ACTIVE",
+		Scopes: []string{googleScope + "gmail.readonly", googleScope + "gmail.send"}}
+	personal := work
+	personal.ID, personal.AccountLabel = newUUID(), ""
+	st.rows = []connectorMetadata{personal, work}
+	for _, tc := range []struct{ args, want string }{
+		{`{"account_label":"Work"}`, work.ID},
+		{`{"connection_id":"` + work.ID + `"}`, work.ID},
+		{`{"connection_id":"` + work.ID + `","account_label":"Work"}`, work.ID},
+		{`{"account_label":""}`, personal.ID},
+		{`{}`, personal.ID},
+		{`{"account_label":"work"}`, ""},
+		{`{"connection_id":"` + work.ID + `","account_label":""}`, ""},
+		{`{"connection_id":"` + newUUID() + `"}`, ""},
+	} {
+		before := st.reads
+		_, err := opts.Invoke(ctx, st.owner, providers.ToolCall{Name: "gmail_list_messages", Arguments: tc.args})
+		if tc.want == "" {
+			if !errors.Is(err, api.ErrForbidden) || !errors.Is(err, api.ErrToolNotDispatched) || st.reads != before {
+				t.Fatalf("unexpected fallback for %s: %v", tc.args, err)
+			}
+		} else if err != nil || st.reads != before+1 || st.last.ConnectionID != tc.want {
+			t.Fatalf("wrong account for %s: %v", tc.args, err)
+		}
+	}
+	before := st.reads
+	send := providers.ToolCall{Name: "gmail_send_message", Arguments: `{"to":"test@example.org","subject":"report","body":"summary"}`}
+	if _, err := opts.Invoke(ctx, st.owner, send); !errors.Is(err, api.ErrConflict) || st.reads != before {
+		t.Fatalf("implicit write with multiple accounts: %v", err)
+	}
+	send.Arguments = `{"account_label":"Work","to":"test@example.org","subject":"report","body":"summary"}`
+	if _, err := opts.Invoke(ctx, st.owner, send); err != nil || st.last.ConnectionID != work.ID {
+		t.Fatalf("explicit write was not correctly routed: %v", err)
+	}
+	st.rows[1].Status = "REVOKED"
+	if _, err := opts.Invoke(ctx, st.owner, send); !errors.Is(err, api.ErrForbidden) || st.reads != before+1 {
+		t.Fatalf("revoked label fell back to a second account: %v", err)
 	}
 }
 

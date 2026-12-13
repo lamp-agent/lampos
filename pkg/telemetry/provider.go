@@ -94,6 +94,10 @@ func Init(ctx context.Context, service string, cfg Config) (*Provider, error) {
 	res := resource.NewSchemaless(semconv.ServiceName(service))
 	opts := []sdktrace.TracerProviderOption{sdktrace.WithResource(res), sdktrace.WithSpanProcessor(AttributePropagatingProcessor{Release: cfg.Release})}
 	switch cfg.Exporter {
+	case "prometheus":
+		// Standalone metrics with no trace collector or in-memory recorder.
+		// Keep trace context propagation available across process boundaries.
+		opts = append(opts, sdktrace.WithSampler(sdktrace.NeverSample()))
 	case "memory":
 		p.Recorder = tracetest.NewSpanRecorder()
 		opts = append(opts, sdktrace.WithSpanProcessor(p.Recorder))

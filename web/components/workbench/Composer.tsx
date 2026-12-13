@@ -1,5 +1,7 @@
 "use client";
 
+import { JumpShortcut } from "./JumpShortcut";
+
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, jsonBody, prewarmSession } from "../../lib/gateway";
 import { Icon } from "./Symbol";
@@ -11,6 +13,7 @@ interface ImageFile {
 }
 
 export function Composer({
+  loopback,
   session,
   agent,
   primary,
@@ -20,6 +23,7 @@ export function Composer({
   onSeedConsumed,
   onSent,
 }: {
+  loopback?: boolean;
   session: string;
   agent: string;
   primary: boolean;
@@ -50,10 +54,12 @@ export function Composer({
 
   useEffect(() => {
     if (!draftSeed) return;
-    setText(draftSeed);
     onSeedConsumed?.();
+    if (text.trim() && text !== draftSeed && !window.confirm("Replace the current draft?")) return;
+    cancelPrewarm();
+    setText(draftSeed);
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [draftSeed, onSeedConsumed]);
+  }, [draftSeed, onSeedConsumed, text]);
 
   function cancelPrewarm() {
     draftRequest.current?.abort();
@@ -203,10 +209,10 @@ export function Composer({
           ref={textareaRef}
           aria-label="Message"
           placeholder={
-            agent !== defaultAgent
+            loopback ? "Demo mode · Messages echo back…" : agent !== defaultAgent
               ? "Message " + agentName(agent) + "…"
               : primary
-                ? "Ask Lumi anything, attach screenshots, or start a live task…"
+                ? "Ask Lumi anything…"
                 : "Give this task an instruction…"
           }
           disabled={busy}
@@ -264,7 +270,8 @@ export function Composer({
             </button>
           )}
           <span className="composer-hint">
-            <kbd className="kbd">Enter</kbd> send · <kbd className="kbd">⌘K</kbd> jump
+            {loopback ? <><kbd className="kbd">Enter</kbd> send · Local demo</> :
+              <><kbd className="kbd">Enter</kbd> send · <JumpShortcut /> jump</>}
           </span>
           <span className="spacer" />
           {canSteer && (

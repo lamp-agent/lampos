@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/edge"
@@ -99,7 +98,7 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 		} else if source, ok := h.cfg.Tools.(interface {
 			ListForServers(context.Context, api.Scope, []string) ([]providers.ToolDefinition, error)
 		}); ok && p.scoped {
-			all, err = source.ListForServers(ctx, s.Owner, p.mcpServers)
+			all, err = source.ListForServers(tools.WithMCPCaller(ctx, p.mcpCaller(s)), s.Owner, p.mcpServers)
 		} else {
 			all, err = h.cfg.Tools.List(ctx, s.Owner)
 		}
@@ -178,7 +177,7 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 	if canReadMemory(p) && memory != nil && s.Topology != "GROUP" {
 		for _, name := range []string{"search_memory", "memory_search"} {
 			if p.grants(name) {
-				defs = append(defs, providers.ToolDefinition{Name: name, Description: "Find active facts and preferences. Request superseded history for previous values.", Parameters: json.RawMessage(`{"type":"object","required":["query"],"properties":{"query":{"type":"string","minLength":1,"maxLength":512},"include_superseded_history":{"type":"boolean"}},"additionalProperties":false}`)})
+				defs = append(defs, memorySearchDefinition(name))
 			}
 		}
 	}
@@ -257,6 +256,10 @@ func (h *DynamicHarness) bindOrdinary(s harness.Session, p HarnessProfile, defs 
 	return out
 }
 
+func (p HarnessProfile) mcpCaller(s harness.Session) tools.MCPCaller {
+	return tools.MCPCaller{SessionID: s.ID, AgentID: p.AgentID, Version: p.AgentVersion, Authority: p.authorizationVersion}
+}
+
 // Native tool calls and code-mode invocations share authorization, telemetry,
 // and the same registry adapter for tool-specific argument validation.
 func (h *DynamicHarness) operational(ctx context.Context, s harness.Session, p HarnessProfile, c providers.ToolCall) (json.RawMessage, error) {
@@ -291,6 +294,7 @@ func (h *DynamicHarness) operational(ctx context.Context, s harness.Session, p H
 	id := tools.Go
 	if strings.HasPrefix(c.Name, "mcp_") {
 		id = tools.MCP
+		ctx = tools.WithMCPCaller(ctx, p.mcpCaller(s))
 	}
 	return h.cfg.ToolPacks.Dispatch(ctx, id, s.Owner, c, func(active context.Context) (json.RawMessage, error) {
 		return h.cfg.Tools.Invoke(active, s.Owner, c)
@@ -697,42 +701,4 @@ func (h *DynamicHarness) authorize(ctx context.Context, s harness.Session, p Har
 		return err
 	}
 	return nil
-}
-
-func (h *DynamicHarness) memoryTool(ctx context.Context, s harness.Session, p HarnessProfile, c providers.ToolCall) (json.RawMessage, error) {
-	var req struct {
-		Query   string `json:"query"`
-		History bool   `json:"include_superseded_history"`
-	}
-	if err := parseArgs(c.Arguments, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.Query) == "" || utf8.RuneCountInString(req.Query) > 512 {
-		return nil, api.ErrInvalid
-	}
-	memories, err := h.searchMemories(ctx, s, p, req.Query, req.History)
-	if err != nil {
-		return nil, err
-	}
-	type match struct {
-		ID           string     `json:"id"`
-		Fact         string     `json:"fact"`
-		Scope        string     `json:"scope,omitempty"`
-		Kind         string     `json:"memory_kind,omitempty"`
-		SupersededBy string     `json:"superseded_by_id,omitempty"`
-		Retraction   string     `json:"retraction_reason,omitempty"`
-		ValidFrom    time.Time  `json:"valid_from,omitzero"`
-		ValidTo      *time.Time `json:"valid_to,omitempty"`
-		IngestedAt   *time.Time `json:"ingested_at,omitempty"`
-		Invalidated  *time.Time `json:"invalidated_at,omitempty"`
-	}
-	matches := make([]match, 0, len(memories))
-	for _, m := range memories {
-		matches = append(matches, match{
-			ID: m.ID, Fact: m.Fact, Scope: m.Scope, Kind: m.Kind, SupersededBy: m.SupersededByID,
-			Retraction: m.RetractionReason, ValidFrom: m.ValidFrom, ValidTo: m.ValidTo,
-			IngestedAt: m.IngestedAt, Invalidated: m.InvalidatedAt,
-		})
-	}
-	return json.Marshal(matches)
 }

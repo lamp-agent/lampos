@@ -25,7 +25,11 @@ func TestValkeyPeerExpiryAndFencing(t *testing.T) {
 	id := rand.Text()
 	ctx := t.Context()
 	const origin = "https://gw.internal"
-	stopOld, err := dir.AdvertiseGateway(ctx, id, origin, DefaultDiscoveryTTL)
+	// Simulate a dead replica with its own connection. Expiring a live
+	// registration races the heartbeat when the test process is paused.
+	oldClient := redis.NewClient(&redis.Options{Addr: addr})
+	defer oldClient.Close()
+	stopOld, err := NewValkeyDirectory(oldClient).AdvertiseGateway(ctx, id, origin, DefaultDiscoveryTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +43,17 @@ func TestValkeyPeerExpiryAndFencing(t *testing.T) {
 	if ttl := db.PTTL(ctx, peerKey(id)).Val(); ttl <= 0 || ttl > DefaultDiscoveryTTL {
 		t.Fatalf("invalid registration TTL: %v", ttl)
 	}
-	if err := db.PExpire(ctx, peerKey(id), time.Millisecond).Err(); err != nil {
+	key := []string{peerKey(id)}
+	stale, err := db.HGet(ctx, key[0], "generation").Result()
+	if err != nil || stale == "" {
+		t.Fatalf("missing original generation: %v", err)
+	}
+	if err := oldClient.Close(); err != nil {
 		t.Fatal(err)
+	}
+	stopOld()
+	if set, err := db.PExpire(ctx, key[0], time.Millisecond).Result(); err != nil || !set {
+		t.Fatalf("could not expire crashed replica: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -58,7 +71,14 @@ func TestValkeyPeerExpiryAndFencing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stopNew()
-	stopOld()
+	// Delayed operations from the crashed replica must fail at Valkey,
+	// even if the replacement uses the same ID and origin.
+	if n, err := claimPeer.Run(ctx, db, key, stale, origin, DefaultDiscoveryTTL.Milliseconds()).Int(); err != nil || n != 0 {
+		t.Fatalf("stale renewal accepted: %d, %v", n, err)
+	}
+	if n, err := removePeer.Run(ctx, db, key, stale).Int(); err != nil || n != 0 {
+		t.Fatalf("stale removal accepted: %d, %v", n, err)
+	}
 	if got, err := dir.GatewayURL(ctx, id); err != nil || got != origin {
 		t.Fatalf("old replica removed successor: %q, %v", got, err)
 	}
@@ -67,5 +87,9 @@ func TestValkeyPeerExpiryAndFencing(t *testing.T) {
 	}
 	if _, err := dir.GatewayURL(ctx, id); !errors.Is(err, api.ErrInvalid) {
 		t.Fatalf("accepted corrupt directory origin: %v", err)
+	}
+	stopNew()
+	if _, err := dir.GatewayURL(ctx, id); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("live successor failed to unregister: %v", err)
 	}
 }

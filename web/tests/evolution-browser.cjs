@@ -27,6 +27,9 @@ async function main() {
     browser=await chromium.launch({channel:process.env.LAMP_UI_BROWSER_CHANNEL || "chrome"});
     const page = await browser.newPage({viewport:{width:1360,height:900}});
     const button = name => page.getByRole("button",{name,exact:true});
+    const details = page.getByRole("region",{name:"Agent details",exact:true});
+    const lab = details.getByRole("button",{name:"Evolution Lab",exact:true});
+    const trial = {baseline_runs:0, candidate_runs:0, deadline:"2030-01-01T00:00:00Z"};
     const agent = "review-"+randomUUID().slice(0,8);
     let id = randomUUID();
     const errors = [];
@@ -41,6 +44,13 @@ async function main() {
     };
     let triggerKey;
     let triggerAttempts = 0;
+    await page.route("**/bff/v1/agents/*/eval-suites", route=>{
+      const req=route.request();
+      assert.equal(req.method(),"GET");
+      assert.equal(new URL(req.url()).pathname,"/bff/v1/agents/"+agent+"/eval-suites");
+      assert(req.headers().authorization?.startsWith("Bearer "));
+      return route.fulfill({json:{items:[]}});
+    });
     await page.route("**/bff/v1/agents/*/evolution/**", async route=>{
       const req=route.request(), path=new URL(req.url()).pathname;
       assert(req.headers().authorization?.startsWith("Bearer "));
@@ -71,28 +81,38 @@ async function main() {
         status="PENDING_APPROVAL";return send({});
       }
       if(path.endsWith("/"+id+"/approve")){assert.equal(status,"PENDING_APPROVAL");status="CANARY_ACTIVE";return send({});}
+      if(path.endsWith("/"+id+"/start-trial")){
+        assert.equal(req.method(),"POST");
+        assert.equal(status,"CANARY_ACTIVE");
+        trial.baseline_session_id=randomUUID(); trial.candidate_session_id=randomUUID();
+        return send({trial});
+      }
       if(path.endsWith("/"+id+"/reject")){assert.equal(status,"PENDING_APPROVAL");status="REJECTED";return send({});}
       if(path.endsWith("/"+id+"/rollback")){assert.equal(status,"CANARY_ACTIVE");status="ROLLED_BACK";return send({});}
       assert(path.endsWith("/campaigns"));
-      return send(status?[{agent_id:agent,campaign_id:id,policy,baseline_version:1,winning_version:2,rollout_status:status,
+      return send(status?[{agent_id:agent,campaign_id:id,policy,baseline_version:1,winning_version:2,rollout_status:status,trial,
         created_at:"2026-01-01T09:00:00Z",diagnosis_summary:"Repeated label cleanup.",candidates:[{ordinal:1,candidate_version:2,
         mutation_diff:{prompt_append:"Preserve unique labels.",skill:{name:"format-note",description:"Format labels",guidance:"Keep first occurrences."},
-          browser_workflow:{skill_name:workflow.skill_name,target_domains:workflow.target_domains,replaces_digest:"sha256:"+"c".repeat(64)}},
+          browser_workflow:triggerAttempts===3?{skill_name:workflow.skill_name,target_domains:workflow.target_domains,replaces_digest:"sha256:"+"c".repeat(64)}:undefined},
         synthesized_skill_digests:[workflow.skill_digest],
-        scorecard:{gate_verdict:"PASSED",security_block_rate:1,targeted_baseline:0,targeted_eval_score:1,anchor_baseline:1,anchor_eval_score:1}}]}]:[]);
+        scorecard:{gate_verdict:"PASSED",execution_status:triggerAttempts===3?"GUIDANCE_ONLY":undefined,
+          security_block_rate:1,targeted_baseline:0,targeted_eval_score:1,anchor_baseline:1,anchor_eval_score:1}}]}]:[]);
     });
     await page.goto(origin.href);
     await page.getByLabel("Workspace handle").fill("lab-"+randomUUID());
     await button("Enter workspace").click();
     await button("Agent Hub").click();
     await page.getByText("Lumi",{exact:true}).first().waitFor();
-    assert.equal(await button("Evolution Lab").count(),0);
+    assert.equal(await lab.count(),0);
     await button("Create an agent").click();
     await page.getByLabel("Agent ID",{exact:true}).fill(agent);
     await page.getByLabel("Visibility",{exact:true}).selectOption("PUBLIC");
     await page.getByLabel("System prompt",{exact:true}).fill("Review submitted notes and produce a summary.");
     await button("Create agent").click();
-    await button("Evolution Lab").click();
+    await details.getByRole("button",{name:"Edit blueprint",exact:true}).waitFor();
+    if(await button("Install agent").isVisible()) await button("Install agent").click();
+    await button("Installation settings").waitFor();
+    await lab.click();
     await page.getByText("No campaigns yet.").waitFor();
     const workflows=page.getByRole("region",{name:"Crystallized Browser Workflows"});
     await workflows.getByText("No browser workflows yet.").waitFor();
@@ -113,9 +133,6 @@ async function main() {
     assert((await report.innerText()).includes("3 of 4"));
     await workflows.getByRole("article",{name:"new-report"}).getByText("No runs yet").waitFor();
     await workflows.getByRole("article",{name:"legacy-report"}).getByText("0%",{exact:true}).waitFor();
-    await page.getByText("Browser workflow · read-report",{exact:true}).click();
-    await page.getByText("Target domains · reports.example, assets.example",{exact:true}).waitFor();
-    await page.getByText(workflow.skill_digest,{exact:true}).first().waitFor();
     await page.getByText("Prompt addition",{exact:true}).click();
     await page.getByText("Preserve unique labels.",{exact:true}).waitFor();
     await page.getByText("Skill change · format-note",{exact:true}).click();
@@ -123,10 +140,27 @@ async function main() {
     await page.getByText("Security blocked",{exact:true}).waitFor();
     await button("Approve canary").click();
     await page.getByText("Canary 20%",{exact:true}).waitFor();
+    await button("Create comparison tasks").click();
+    await button("Open baseline").waitFor();
+    await button("Open candidate").waitFor();
+    await page.route("**/bff/v1/sessions/"+trial.candidate_session_id, async route=>{
+      assert.equal(route.request().method(),"GET");
+      return route.fulfill({json:{id:trial.candidate_session_id,agent_id:agent,agent_version:1,status:"ACTIVE",kind:"TASK_SUBSESSION"}});
+    });
+    await button("Open candidate").click();
+    await page.getByText("This comparison has changed.",{exact:false}).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    assert(await page.getByRole("region",{name:"Canary progress"}).evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await page.setViewportSize({width:1360,height:900});
     await button("Roll back canary").click();
     await page.getByText("Rolled back",{exact:true}).waitFor();
     assert.equal(await button("Roll back canary").count(),0);
     await button("Run campaign").click();
+    await page.getByText("Browser workflow · read-report",{exact:true}).click();
+    await page.getByText("Target domains · reports.example, assets.example",{exact:true}).waitFor();
+    await page.getByText(workflow.skill_digest,{exact:true}).first().waitFor();
+    await page.getByText("Review only",{exact:true}).waitFor();
+    assert.equal(await button("Approve canary").count(),0);
     await button("Reject candidate").click();
     await page.getByText("Rejected",{exact:true}).waitFor();
     assert.equal(triggerAttempts,3);

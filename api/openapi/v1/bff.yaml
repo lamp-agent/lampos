@@ -7,6 +7,24 @@ servers:
   - url: /bff/v1
 security: [{bearer: []}]
 paths:
+  '/system/Capabilities':
+    $ref: './gateway.yaml#/paths/~1v1~1system~1Capabilities'
+  '/memory/items':
+    $ref: './agent-api.yaml#/paths/~1memory~1items'
+  '/triggers':
+    $ref: './agent-api.yaml#/paths/~1triggers'
+  '/triggers/{trigger_id}':
+    $ref: './agent-api.yaml#/paths/~1triggers~1%7Btrigger_id%7D'
+  '/triggers/{trigger_id}/events':
+    $ref: './agent-api.yaml#/paths/~1triggers~1%7Btrigger_id%7D~1events'
+  '/connectors':
+    $ref: './gateway.yaml#/paths/~1v1~1connectors'
+  '/connectors/{provider}/authorize':
+    $ref: './gateway.yaml#/paths/~1v1~1connectors~1%7Bprovider%7D~1authorize'
+  '/connectors/{provider}/callback':
+    $ref: './gateway.yaml#/paths/~1v1~1connectors~1%7Bprovider%7D~1callback'
+  '/connectors/{connection_id}':
+    $ref: './gateway.yaml#/paths/~1v1~1connectors~1%7Bconnection_id%7D'
   '/skills/import':
     $ref: './agent-api.yaml#/paths/~1skills~1import'
   '/specialists':
@@ -25,6 +43,20 @@ paths:
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop'
   '/agents/{agent_id}/interop/card':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1interop~1card'
+  '/developer/apps':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps'
+  '/developer/apps/{app_id}':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps~1%7Bapp_id%7D'
+  '/developer/apps/{app_id}/rotate':
+    $ref: './agent-api.yaml#/paths/~1developer~1apps~1%7Bapp_id%7D~1rotate'
+  '/agents/{agent_id}/eval-suites':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-suites'
+  '/agents/{agent_id}/eval-suites/{version}':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-suites~1%7Bversion%7D'
+  '/agents/{agent_id}/eval-jobs':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-jobs'
+  '/agents/{agent_id}/eval-jobs/{job_id}':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1eval-jobs~1%7Bjob_id%7D'
   '/agents/{agent_id}/evolution/campaigns':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1campaigns'
   '/agents/{agent_id}/evolution/browser-workflows':
@@ -37,6 +69,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1approve'
   '/agents/{agent_id}/evolution/{campaign_id}/reject':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1reject'
+  '/agents/{agent_id}/evolution/{campaign_id}/start-trial':
+    $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1start-trial'
   '/agents/{agent_id}/evolution/{campaign_id}/rollback':
     $ref: './agent-api.yaml#/paths/~1agents~1%7Bagent_id%7D~1evolution~1%7Bcampaign_id%7D~1rollback'
   '/canvases/{canvas_id}':
@@ -215,7 +249,26 @@ paths:
   '/auth/refresh':
     $ref: './gateway.yaml#/paths/~1v1~1auth~1refresh'
   '/me':
-    $ref: './gateway.yaml#/paths/~1v1~1me'
+    get:
+      operationId: getWorkbenchUser
+      responses:
+        '200':
+          description: Original platform account plus an optional creator-owned text companion chosen by the product server.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: './gateway.yaml#/components/schemas/CurrentUser'}
+                  - type: object
+                    properties:
+                      lumi_home:
+                        type: object
+                        required: [agent_id, version]
+                        properties:
+                          agent_id: {type: string}
+                          version: {type: integer, minimum: 1}
+                          primary_session_id: {type: string, format: uuid}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
   '/media/upload':
     $ref: './gateway.yaml#/paths/~1v1~1media~1upload'
   '/subsessions':
@@ -319,6 +372,30 @@ paths:
             X-Lineage-Revision: {description: Revision of the event path in this page., schema: {type: integer, minimum: 0}}
             X-Stream-Cursor: {description: Durable session stream watermark in this snapshot., schema: {type: integer, minimum: 0}}
           content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ConsumerHistoryEvent'}}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/sessions/{session_id}/im':
+    parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
+    get:
+      operationId: readLumiMessages
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      description: |
+        Read committed display messages from the application ledger. Each read
+        rechecks session access. Continue with this page's cursor as after_seq
+        and send its lineage_revision. The IM cursor is independent of history,
+        snapshots and SSE. An outdated revision returns an empty page with the
+        current revision and cursor zero. Discard the previous timeline.
+      parameters:
+        - {in: query, name: after_seq, schema: {type: integer, minimum: 0, default: 0}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 200}}
+        - {in: query, name: lineage_revision, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: A page can advance the cursor without returning a visible message. Continue while more is true.
+          headers:
+            X-Lineage-Revision: {schema: {type: integer, minimum: 0}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/LumiIMPage'}}}
+        '409':
+          description: IM cursor is ahead of the ledger or the source timeline changed. Reopen from zero.
         default: {$ref: './agent-api.yaml#/components/responses/Error'}
   '/sessions/{session_id}/snapshot':
     parameters: [{$ref: './agent-api.yaml#/components/parameters/Session'}]
@@ -435,6 +512,37 @@ components:
               overrides: {$ref: './gateway.yaml#/components/schemas/WorkbenchOverrides'}
             anyOf: [{required: [text]}, {required: [attachment_ids]}]
   schemas:
+    LumiIMPage:
+      type: object
+      additionalProperties: false
+      required: [session_id, lineage_revision, cursor, more, messages]
+      properties:
+        session_id: {type: string, format: uuid}
+        lineage_revision: {type: integer, minimum: 0}
+        cursor: {type: integer, minimum: 0, description: Last covered application IM sequence.}
+        more: {type: boolean}
+        messages: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/LumiIMMessage'}}
+    LumiIMMessage:
+      type: object
+      additionalProperties: false
+      required: [message_id, im_seq, display, id, session_id, seq_no, role, modality]
+      properties:
+        message_id: {type: string, pattern: '^lm_[0-9a-f]{32}$', description: Stable display identity within the authorized conversation.}
+        im_seq: {type: integer, minimum: 1, description: Position on this revision of the application timeline.}
+        display: {enum: [text, media, voice, activity, pulse]}
+        id: {type: string, description: Committed source event ID for matching a completed stream turn.}
+        session_id: {type: string, format: uuid}
+        source_session_id: {type: string, format: uuid}
+        seq_no: {type: integer, minimum: 1, description: Source position for conversation operations only.}
+        run_id: {type: string, format: uuid, description: "The producing run on a committed personal reply. Omitted on legacy replies and inherited messages. Never infer this ID from adjacent messages."}
+        subtype: {const: STEER}
+        personal_pulse: {type: boolean}
+        role: {enum: [user, assistant, tool]}
+        modality: {enum: [TEXT, IMAGE, AUDIO_CALL, VIDEO_CALL, TOOL]}
+        text: {type: string, description: Plain display text with recognized secrets and URLs masked.}
+        media: {$ref: '#/components/schemas/ConsumerHistoryEvent/properties/media'}
+        call: {$ref: '#/components/schemas/ConsumerHistoryEvent/properties/call'}
+        tool: {$ref: '#/components/schemas/ConsumerHistoryEvent/properties/tool'}
     ConsumerHistoryEvent:
       type: object
       required: [id, session_id, seq_no, role, modality]
@@ -445,6 +553,7 @@ components:
         seq_no: {type: integer, minimum: 1}
         run_id: {type: string, format: uuid}
         subtype: {const: STEER}
+        personal_pulse: {type: boolean, description: "Committed personal automation result. Render text only."}
         role: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/role'}
         modality: {$ref: './gateway.yaml#/components/schemas/HistoryEvent/properties/modality'}
         text: {type: string}

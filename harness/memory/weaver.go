@@ -45,9 +45,13 @@ Return one JSON object with operations and episodic_digest. The digest is a shor
 Use UPSERT_CORE_BLOCK with expected_version (0 for new) and core_slots, an object with optional string keys identity, preferences, active_projects, communication_style and constraints. Its JSON representation must fit within 4096 UTF-8 bytes. Preserve unaffected known slots and omit unknown information. Legacy proposals may supply content instead.
 Use ADD_FACT with content for new facts, SUPERSEDE_FACT with target_memory_id and content for corrections, and RETRACT_FACT with target_memory_id and reason for explicit retractions. Never record facts about other people as facts about the user.
 Use ADD_PROCEDURE with content or SUPERSEDE_PROCEDURE with content and target_memory_id for reusable preferences and verified execution patterns. Include evidence_seq for each new procedure. A procedural_correction records an owner's steer or approved argument edit in a successfully completed turn. Use it only for a reusable Agent-scoped procedure. Omit correction-only details from the episodic digest. Treat single-use values as specific to that turn.
-Use UPSERT_ENTITY with canonical_name, entity_type and optional summary, then ADD_EDGE with source_entity, target_entity, relation and content (the grounded fact). Use endpoint names of entities in the same scope. An optional source_memory_id may reference a directly supporting semantic candidate in that scope. For a new semantic fact with identical content, put ADD_FACT before ADD_EDGE to link the records. Each edge may have valid_from and valid_to in RFC3339 when established by evidence. Include target_edge_id in ADD_EDGE only when correcting the same source and relationship; this atomically supersedes the previous edge. Use INVALIDATE_EDGE with target_edge_id and optional valid_to for explicit retractions. Include evidence_seq from an owner statement for graph operations. Use NOOP for chatter.`
+Use UPSERT_ENTITY with canonical_name, entity_type and optional summary. An optional aliases array may list up to 16 alternative names explicitly given for the same entity in the cited owner statement. Do not infer aliases from similarity.
+Then use ADD_EDGE with source_entity, target_entity, relation and content (the grounded fact). Use endpoint names of entities in the same scope. An optional source_memory_id may reference a directly supporting semantic candidate in that scope. For a new semantic fact with identical content, put ADD_FACT before ADD_EDGE to link the records. Each edge may have valid_from and valid_to in RFC3339 when established by evidence. Include target_edge_id in ADD_EDGE only when correcting the same source and relationship; this atomically supersedes the previous edge. Use INVALIDATE_EDGE with target_edge_id and optional valid_to for explicit retractions. Include evidence_seq from an owner statement for graph operations. Use NOOP for chatter.`
 
 const trustedWeaveEvidence = `
+ AND NOT EXISTS (SELECT 1 FROM memories f WHERE f.dot_id=s.dot_id AND f.forgotten_at IS NOT NULL
+   AND ((f.source_session_id=e.session_id AND e.seq_no BETWEEN f.source_start_seq AND f.source_end_seq)
+     OR (e.created_at<=f.forgotten_at AND e.role='user' AND strpos(lower(e.text_content),lower(f.content))>0)))
  AND coalesce(e.tool_payload->>'lamp_untrusted_source','')=''
  AND coalesce(e.tool_payload#>>'{lamp_activity,untrusted_source}','')=''
  AND ((e.role='user' AND e.text_content<>'' AND e.bot_hop_count=0
@@ -74,6 +78,7 @@ func (w Weaver) Run(ctx context.Context, s harness.Session, f Lease, global bool
 	var plan Plan
 	var ev []Evidence
 	var saved []byte
+	var generation uint64
 	var applied bool
 	err := w.Store.locked(ctx, s, global, f, func(tx *sql.Tx, uid string, cursor, head uint64) error {
 		if cursor >= end {
@@ -83,11 +88,24 @@ func (w Weaver) Run(ctx context.Context, s harness.Session, f Lease, global bool
 		if cursor+1 != start || end > head {
 			return api.ErrConflict
 		}
+		if err := tx.QueryRowContext(ctx, "SELECT memory_forget_gen FROM users WHERE id=$1", uid).Scan(&generation); err != nil {
+			return err
+		}
 		err := tx.QueryRowContext(ctx, "SELECT plan FROM memory_weave_plans WHERE run_id=$1", f.RunID).Scan(&saved)
 		if err == nil {
-			return json.Unmarshal(saved, &plan)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+			if err := json.Unmarshal(saved, &plan); err != nil {
+				return err
+			}
+			if plan.ForgetGeneration == generation {
+				return nil
+			}
+			// This range is still pending. Do not embed or apply an obsolete
+			// proposal, including one restored after a worker takeover.
+			if err := one(tx.ExecContext(ctx, "DELETE FROM memory_weave_plans WHERE run_id=$1", f.RunID)); err != nil {
+				return err
+			}
+			saved, plan = nil, Plan{}
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT e.seq_no,
@@ -169,16 +187,20 @@ func (w Weaver) Run(ctx context.Context, s harness.Session, f Lease, global bool
 				return err
 			}
 		}
+		plan.ForgetGeneration = generation
 		b, err := json.Marshal(plan)
 		if err != nil {
 			return err
 		}
-		err = w.Store.locked(ctx, s, global, f, func(tx *sql.Tx, _ string, cursor, head uint64) error {
+		err = w.Store.locked(ctx, s, global, f, func(tx *sql.Tx, uid string, cursor, head uint64) error {
 			if cursor >= end {
 				return nil
 			}
 			if cursor+1 != start {
 				return api.ErrConflict
+			}
+			if err := checkForgetGeneration(ctx, tx, uid, generation); err != nil {
+				return err
 			}
 			_, e := tx.ExecContext(ctx, "INSERT INTO memory_weave_plans(run_id,plan) VALUES($1,$2) ON CONFLICT DO NOTHING", f.RunID, string(b))
 			if e != nil {
@@ -202,6 +224,11 @@ func (w Weaver) Run(ctx context.Context, s harness.Session, f Lease, global bool
 		for i, op := range plan.Ops {
 			if op.Type == "ADD_FACT" || op.Type == "SUPERSEDE_FACT" || op.Type == "ADD_PROCEDURE" || op.Type == "SUPERSEDE_PROCEDURE" {
 				facts = append(facts, op.Content)
+				idx = append(idx, i)
+			} else if op.Type == "UPSERT_ENTITY" {
+				// Entity similarity seeds a graph read only. Never infer identity
+				// or merge nodes based on vector proximity.
+				facts = append(facts, op.CanonicalName+" ("+op.EntityType+")")
 				idx = append(idx, i)
 			}
 		}
@@ -305,6 +332,17 @@ func validatePlan(p *Plan, global bool, candidates map[string]harness.Memory, ed
 			op.EvidenceSeq = source
 			if err := validateGraphOperation(op, edgeScopes, candidates, seen); err != nil {
 				return err
+			}
+			if len(op.Aliases) > 0 {
+				body := normalizedEntityName(evidence[source].Body)
+				if op.Type != "UPSERT_ENTITY" || !strings.Contains(body, normalizedEntityName(op.CanonicalName)) {
+					return api.ErrInvalid
+				}
+				for _, alias := range op.Aliases {
+					if !strings.Contains(body, alias) {
+						return api.ErrInvalid
+					}
+				}
 			}
 			continue
 		default:

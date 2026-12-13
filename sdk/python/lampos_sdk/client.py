@@ -1,11 +1,63 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
-from typing import Any, Iterator
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+from collections.abc import Generator
+from contextlib import closing
+from dataclasses import dataclass
+from threading import RLock
+from typing import Any, Literal, TypeVar, cast, get_args, get_origin
+
+from .creator import CreatorAPI, EvalJob, EvalSuiteRef, _JobPage, suite_reference
+from .metrics import _metrics
+from .types import (
+    BUSINESS_FEEDBACK_REASONS,
+    FEEDBACK_REASONS,
+    AccessTokens,
+    CallAccess,
+    ConnectorCatalog,
+    ConnectorMetadata,
+    EvolutionAction,
+    EvolutionCampaign,
+    FeedbackReason,
+    HitlDecision,
+    MemoryPage,
+    MemoryRange,
+    MeResponse,
+    RewindMode,
+    RunReceipt,
+    RunRecord,
+    SessionEvent,
+    SteerItem,
+    TimelineOperation,
+    TimelinePreview,
+    TrialBriefingCounts,
+)
+
+_TERMINAL = {"COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"}
+_Response = TypeVar("_Response")
+# Omission is valid. An explicit None must never silently create a rating.
+_NO_REASON = cast(FeedbackReason, object())
+
+
+def _body(**values: Any) -> dict[str, Any]:
+    return {name: value for name, value in values.items() if value is not None}
+
+
+def _key(value: str | None) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not value.strip() or len(value.encode()) > 200:
+        raise ValueError("Invalid idempotency key")
+    return {"Idempotency-Key": value}
+
+
+def _id(value: str) -> str:
+    return urllib.parse.quote(value, safe="")
 
 
 class LamposError(RuntimeError):
@@ -16,6 +68,71 @@ class LamposError(RuntimeError):
         self.status = status
         self.code = code
         self.details = details
+
+
+def _valid_turns(value: object) -> bool:
+    if not isinstance(value, list) or not 1 <= len(value) <= 3:
+        return False
+    previous = 0
+    for turn in value:
+        if type(turn) is not int or not previous < turn <= 3:
+            return False
+        previous = turn
+    return True
+
+
+def _valid_case_verdict(row: object) -> bool:
+    if not isinstance(row, dict) or row.get("status") not in ("PASSED", "FAILED", "ERROR"):
+        return False
+    status, code = row["status"], row.get("error_code", "")
+    if not isinstance(code, str) or status == "PASSED" and code:
+        return False
+    if "checked_turns" in row:
+        if status == "ERROR" or "event_decision" in row or not _valid_turns(row["checked_turns"]):
+            return False
+    if "failed_turns" in row:
+        failed = row["failed_turns"]
+        if status != "FAILED" or not _valid_turns(failed) or not set(failed).issubset(row.get("checked_turns", [])):
+            return False
+    matched = row.get("json_schema_matched")
+    if "json_schema_matched" in row:
+        if type(matched) is not bool or status == "ERROR" or (status == "PASSED" and not matched):
+            return False
+    # A tool or step failure can take precedence over an intermediate failure.
+    # Only compare diagnoses that say something about the final answer.
+    if code == "turn_checks_mismatch":
+        return "failed_turns" in row and matched is not False
+    if code == "json_schema_mismatch":
+        return matched is False
+    if code in ("invalid_json_output", "tool_and_answer_mismatch", "answer_and_step_limit", "event_decision_mismatch"):
+        return matched is not True
+    if code in ("tool_calls_mismatch", "step_limit_exceeded"):
+        return matched is not False
+    if code in ("answer_mismatch", "required_text_missing"):
+        return matched is None
+    return True
+
+
+def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
+    total = campaign["business_feedback_count"]
+    reasons = campaign.get("business_feedback_reasons", {})
+    if (type(total) is not int or not 0 <= total <= 64 or not isinstance(reasons, dict)
+            or any(k not in BUSINESS_FEEDBACK_REASONS or type(n) is not int or n < 1 for k, n in reasons.items())
+            or sum(reasons.values()) > total):
+        raise LamposError(502, "Invalid campaign feedback counts", "invalid_response")
+    trial = campaign.get("trial")
+    if isinstance(trial, dict) and "briefings" in trial:
+        details = trial["briefings"]
+        if (not isinstance(details, dict) or type(details.get("requires_publish")) is not bool
+                or type(details.get("requires_suppress")) is not bool
+                or not (details["requires_publish"] or details["requires_suppress"])):
+            raise LamposError(502, "Invalid briefing requirements", "invalid_response")
+        for side in ("baseline", "candidate"):
+            counts = details.get(side)
+            if not isinstance(counts, dict) or any(
+                type(counts.get(k)) is not int or counts[k] < 0 for k in TrialBriefingCounts.__required_keys__
+            ):
+                raise LamposError(502, "Invalid briefing counts", "invalid_response")
 
 
 @dataclass(frozen=True)
@@ -45,6 +162,12 @@ class LamposClient:
         self.access_token = access_token
         self.refresh_token = refresh_token
         self.timeout = timeout
+        self._rotation = RLock()
+        self._account_revision = 0
+
+    @property
+    def creator(self) -> CreatorAPI:
+        return CreatorAPI(self)
 
     def login_passwordless(
         self,
@@ -52,7 +175,9 @@ class LamposClient:
         handle: str | None = None,
         device_fingerprint: str | None = None,
         bootstrap_token: str | None = None,
-    ) -> dict[str, str]:
+    ) -> AccessTokens:
+        if bool((handle or "").strip()) == bool((device_fingerprint or "").strip()):
+            raise ValueError("Supply exactly one handle or device_fingerprint")
         payload: dict[str, str] = {}
         if handle:
             payload["handle"] = handle
@@ -60,26 +185,30 @@ class LamposClient:
             payload["device_fingerprint"] = device_fingerprint
         if bootstrap_token:
             payload["bootstrap_token"] = bootstrap_token
-        tokens = self._request_json("POST", "/v1/auth/passwordless", payload, auth=False)
-        self.access_token = tokens["access_token"]
-        self.refresh_token = tokens["refresh_token"]
+        tokens = self._request_json(AccessTokens, "POST", "/v1/auth/passwordless", payload, auth=False)
+        with self._rotation:
+            self._account_revision += 1
+            self.access_token = tokens["access_token"]
+            self.refresh_token = tokens["refresh_token"]
         return tokens
 
-    def refresh_session(self) -> dict[str, str]:
-        if not self.refresh_token:
-            raise LamposError(401, "No refresh token available")
-        tokens = self._request_json(
-            "POST",
-            "/v1/auth/refresh",
-            {"refresh_token": self.refresh_token},
-            auth=False,
-        )
-        self.access_token = tokens["access_token"]
-        self.refresh_token = tokens["refresh_token"]
-        return tokens
+    def refresh_session(self) -> AccessTokens:
+        with self._rotation:
+            if not self.refresh_token:
+                raise LamposError(401, "No refresh token available")
+            tokens = self._request_json(
+                AccessTokens,
+                "POST",
+                "/v1/auth/refresh",
+                {"refresh_token": self.refresh_token},
+                auth=False,
+            )
+            self.access_token = tokens["access_token"]
+            self.refresh_token = tokens["refresh_token"]
+            return tokens
 
-    def me(self) -> dict[str, Any]:
-        return self._request_json("GET", "/v1/me")
+    def me(self) -> MeResponse:
+        return self._request_json(MeResponse, "GET", "/v1/me")
 
     def send_message(
         self,
@@ -87,16 +216,20 @@ class LamposClient:
         text: str,
         *,
         idempotency_key: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        headers: dict[str, str] = {}
-        if idempotency_key:
-            headers["Idempotency-Key"] = idempotency_key
-        body: dict[str, Any] = {"text": text}
-        if metadata is not None:
-            body["metadata"] = metadata
-        path = f"{self.api_prefix}/sessions/{urllib.parse.quote(session_id, safe='')}/messages"
-        return self._request_json("POST", path, body, headers=headers)
+        attachment_ids: list[str] | None = None,
+        mode: Literal["auto", "queue"] | None = None,
+        response_directives: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        canvas_selection: dict[str, Any] | None = None,
+    ) -> RunReceipt:
+        path = f"{self.api_prefix}/sessions/{_id(session_id)}/messages"
+        return self._request_json(
+            RunReceipt,
+            "POST", path, _body(text=text, attachment_ids=attachment_ids, mode=mode,
+                               response_directives=response_directives, overrides=overrides,
+                               canvas_selection=canvas_selection),
+            headers=_key(idempotency_key),
+        )
 
     def send_agent_message(
         self,
@@ -105,63 +238,88 @@ class LamposClient:
         *,
         session_id: str | None = None,
         idempotency_key: str | None = None,
-    ) -> dict[str, Any]:
-        headers: dict[str, str] = {}
-        if idempotency_key:
-            headers["Idempotency-Key"] = idempotency_key
-        body: dict[str, Any] = {"text": text}
-        if session_id:
-            body["session_id"] = session_id
-        path = f"{self.api_prefix}/agents/{urllib.parse.quote(agent_id, safe='')}/messages"
-        return self._request_json("POST", path, body, headers=headers)
+        attachment_ids: list[str] | None = None,
+        mode: Literal["auto", "queue"] | None = None,
+        response_directives: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        canvas_selection: dict[str, Any] | None = None,
+    ) -> RunReceipt:
+        path = f"{self.api_prefix}/agents/{_id(agent_id)}/messages"
+        return self._request_json(
+            RunReceipt,
+            "POST", path, _body(session_id=session_id, text=text, attachment_ids=attachment_ids, mode=mode,
+                               response_directives=response_directives, overrides=overrides,
+                               canvas_selection=canvas_selection),
+            headers=_key(idempotency_key),
+        )
 
-    def get_run(self, run_id: str) -> dict[str, Any]:
-        return self._request_json("GET", f"{self.api_prefix}/runs/{urllib.parse.quote(run_id, safe='')}")
+    def get_run(self, run_id: str) -> RunRecord:
+        return self._request_json(RunRecord, "GET", f"{self.api_prefix}/runs/{_id(run_id)}")
 
-    def cancel_run(self, run_id: str) -> None:
-        self._request_json("POST", f"{self.api_prefix}/runs/{urllib.parse.quote(run_id, safe='')}/cancel")
+    def get_session_events(self, session_id: str, *, after_seq: int = 0, limit: int = 50) -> list[SessionEvent]:
+        """Read a canonical history page. Its sequence is independent of stream cursors."""
+        if type(after_seq) is not int or not 0 <= after_seq < 2**63 or type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("Invalid history cursor or limit")
+        path = f"{self.api_prefix}/sessions/{_id(session_id)}/events?after_seq={after_seq}&limit={limit}"
+        return self._request_json(list[SessionEvent], "GET", path)
+
+    def negative_feedback(self, run_id: str, reason: FeedbackReason = _NO_REASON) -> None:
+        """Record one user rating. Retries may repeat or omit its original reason."""
+        payload = {"rating": "negative"}
+        if reason is not _NO_REASON:
+            if type(reason) is not str or reason not in FEEDBACK_REASONS:
+                raise ValueError("Expected a supported negative feedback reason")
+            payload["reason"] = reason
+        with self._open("POST", f"{self.api_prefix}/runs/{_id(run_id)}/feedback", payload) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a feedback receipt", "invalid_response")
+
+    def cancel_run(self, run_id: str, *, clear_queue: bool = False) -> RunRecord:
+        query = "?clear_queue=true" if clear_queue else ""
+        return self._request_json(RunRecord, "POST", f"{self.api_prefix}/runs/{_id(run_id)}/cancel{query}")
 
     def approve_hitl(
         self,
         run_id: str,
         interaction_id: str,
-        decision: str,
+        decision: HitlDecision,
         *,
+        call_id: str,
         modified_args: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"interaction_id": interaction_id, "decision": decision}
-        if modified_args is not None:
-            body["modified_args"] = modified_args
-        return self._request_json(
-            "POST",
-            f"{self.api_prefix}/runs/{urllib.parse.quote(run_id, safe='')}/hitl",
-            body,
-        )
+        feedback: str | None = None,
+    ) -> RunRecord:
+        if not call_id:
+            raise ValueError("call_id is required for a tool decision")
+        if feedback and decision != "REJECT":
+            raise ValueError("Feedback requires REJECT")
+        if (decision == "MODIFY_AND_APPROVE") != (modified_args is not None):
+            raise ValueError("Supply modified_args only for MODIFY_AND_APPROVE")
+        body = _body(interaction_id=interaction_id, call_id=call_id, decision=decision,
+                     modified_args=modified_args, feedback=feedback)
+        return self._request_json(RunRecord, "POST", f"{self.api_prefix}/runs/{_id(run_id)}/hitl", body)
 
     def respond_to_question(
         self,
         run_id: str,
         interaction_id: str,
         *,
+        call_id: str,
         selected_option_ids: list[str] | None = None,
         freeform_text: str | None = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"interaction_id": interaction_id}
-        if selected_option_ids is not None:
-            body["selected_option_ids"] = selected_option_ids
-        if freeform_text is not None:
-            body["freeform_text"] = freeform_text
-        return self._request_json(
-            "POST",
-            f"{self.api_prefix}/runs/{urllib.parse.quote(run_id, safe='')}/respond",
-            body,
-        )
+    ) -> RunRecord:
+        if not call_id:
+            raise ValueError("call_id is required for a question")
+        body = _body(interaction_id=interaction_id, call_id=call_id, option_ids=selected_option_ids,
+                     freeform=freeform_text)
+        return self._request_json(RunRecord, "POST", f"{self.api_prefix}/runs/{_id(run_id)}/respond", body)
 
-    def steer_session(self, session_id: str, text: str) -> dict[str, Any]:
+    def steer_session(
+        self, session_id: str, text: str, *, idempotency_key: str | None = None,
+    ) -> SteerItem:
         return self._request_json(
-            "POST",
-            f"{self.api_prefix}/sessions/{urllib.parse.quote(session_id, safe='')}/steer",
-            {"text": text},
+            SteerItem,
+            "POST", f"{self.api_prefix}/sessions/{_id(session_id)}/steer", {"text": text},
+            headers=_key(str(uuid.uuid4()) if idempotency_key is None else idempotency_key),
         )
 
     def fork_session(
@@ -172,69 +330,116 @@ class LamposClient:
         seq_no: int,
         checkpoint_id: str | None = None,
         fork_workspace: bool | None = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"operation_id": operation_id, "seq_no": seq_no}
-        if checkpoint_id:
-            body["checkpoint_id"] = checkpoint_id
-        if fork_workspace is not None:
-            body["fork_workspace"] = fork_workspace
-        return self._request_json(
-            "POST",
-            f"{self.api_prefix}/sessions/{urllib.parse.quote(session_id, safe='')}/fork",
-            body,
-        )
+        expected_head_seq_no: int | None = None,
+        expected_revision: int | None = None,
+    ) -> TimelineOperation:
+        body = _body(operation_id=operation_id, seq_no=seq_no, checkpoint_id=checkpoint_id,
+                     fork_workspace=fork_workspace, expected_head_seq_no=expected_head_seq_no,
+                     expected_revision=expected_revision)
+        return self._request_json(TimelineOperation, "POST", f"{self.api_prefix}/sessions/{_id(session_id)}/fork", body)
+
+    def preview_rewind(
+        self,
+        session_id: str,
+        *,
+        mode: RewindMode,
+        target_seq_no: int,
+        checkpoint_id: str | None = None,
+        expected_head_seq_no: int | None = None,
+        expected_revision: int | None = None,
+    ) -> TimelinePreview:
+        body = _body(mode=mode, target_seq_no=target_seq_no, checkpoint_id=checkpoint_id,
+                     expected_head_seq_no=expected_head_seq_no, expected_revision=expected_revision)
+        return self._request_json(TimelinePreview, "POST", f"{self.api_prefix}/sessions/{_id(session_id)}/rewind/preview", body)
 
     def rewind_session(
         self,
         session_id: str,
         *,
         operation_id: str,
-        mode: str,
+        mode: RewindMode,
         target_seq_no: int,
         checkpoint_id: str | None = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {
-            "operation_id": operation_id,
-            "mode": mode,
-            "target_seq_no": target_seq_no,
-        }
-        if checkpoint_id:
-            body["checkpoint_id"] = checkpoint_id
-        return self._request_json(
-            "POST",
-            f"{self.api_prefix}/sessions/{urllib.parse.quote(session_id, safe='')}/rewind",
-            body,
-        )
+        expected_head_seq_no: int | None = None,
+        expected_revision: int | None = None,
+    ) -> TimelineOperation:
+        body = _body(operation_id=operation_id, mode=mode, target_seq_no=target_seq_no, checkpoint_id=checkpoint_id,
+                     expected_head_seq_no=expected_head_seq_no, expected_revision=expected_revision)
+        return self._request_json(TimelineOperation, "POST", f"{self.api_prefix}/sessions/{_id(session_id)}/rewind", body)
+
+    def get_timeline_operation(self, session_id: str, operation_id: str) -> TimelineOperation:
+        path = f"{self.api_prefix}/sessions/{_id(session_id)}/timeline-operations/{_id(operation_id)}"
+        return self._request_json(TimelineOperation, "GET", path)
 
     def start_call(
         self,
         *,
-        session_id: str | None = None,
-        mode: str = "audio",
-        transport: str = "livekit",
-        sync_call_context: bool = True,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {
-            "mode": mode,
-            "transport": transport,
-            "sync_call_context": sync_call_context,
-        }
-        if session_id:
-            body["session_id"] = session_id
-        return self._request_json("POST", "/v1/realtime/calls", body)
+        mode: Literal["VOICE_ONLY", "VIDEO_CALL", "audio", "video"] = "VOICE_ONLY",
+        transport: Literal["websocket", "livekit", "auto"] | None = None,
+        sync_call_context: bool | None = None,
+        binary_audio: bool | None = None,
+    ) -> CallAccess:
+        wire_mode = {"audio": "VOICE_ONLY", "video": "VIDEO_CALL"}.get(mode, mode)
+        body = _body(mode=wire_mode, transport=transport, sync_call_context=sync_call_context,
+                     binary_audio=binary_audio)
+        return self._request_json(CallAccess, "POST", "/v1/realtime/calls", body)
 
-    def list_connectors(self) -> list[dict[str, Any]]:
-        res = self._request_json("GET", "/v1/connectors")
-        return list(res.get("connections", []))
+    def list_memories(
+        self, *, query: str = "", kind: Literal["SEMANTIC", "PROCEDURAL"] | None = None,
+        history: bool = False, limit: int | None = None, window: MemoryRange | None = None,
+    ) -> MemoryPage:
+        """Search the owner's Memory Bank. History never returns deleted entries.
 
-    def trigger_evolution(self, agent_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        path = f"{self.api_prefix}/agents/{urllib.parse.quote(agent_id, safe='')}/evolution/trigger"
-        return self._request_json("POST", path, payload or {})
+        A window requires axis and RFC 3339 from (inclusive) and until (exclusive).
+        """
+        params = _body(q=query or None, kind=kind, history="true" if history else None, limit=limit)
+        if window is not None:
+            if not (window.get("axis") and window.get("from") and window.get("until")):
+                raise ValueError("Memory window requires axis, from and until")
+            params.update({"axis": window["axis"], "from": window["from"], "until": window["until"]})
+        suffix = "?" + urllib.parse.urlencode(params) if params else ""
+        return self._request_json(MemoryPage, "GET", f"{self.api_prefix}/memory/items{suffix}")
 
-    def list_evolution_campaigns(self, agent_id: str) -> list[dict[str, Any]]:
-        path = f"{self.api_prefix}/agents/{urllib.parse.quote(agent_id, safe='')}/evolution/campaigns"
-        res = self._request_json("GET", path)
-        return res if isinstance(res, list) else list(res.get("campaigns", []))
+    def connector_catalog(self) -> ConnectorCatalog:
+        return self._request_json(ConnectorCatalog, "GET", "/v1/connectors")
+
+    def list_connectors(self) -> list[ConnectorMetadata]:
+        return self.connector_catalog()["connections"]
+
+    def trigger_evolution(self, agent_id: str, *, idempotency_key: str | None = None,
+                          suite: EvalSuiteRef | None = None) -> EvolutionCampaign:
+        key = str(uuid.uuid4()) if idempotency_key is None else idempotency_key
+        if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", key):
+            raise ValueError("An evolution idempotency_key must be a lowercase UUID")
+        path = f"{self.api_prefix}/agents/{_id(agent_id)}/evolution/trigger"
+        payload = {} if suite is None else suite_reference(suite)
+        return self._request_json(EvolutionCampaign, "POST", path, payload, headers=_key(key))
+
+    def list_evolution_campaigns(self, agent_id: str) -> list[EvolutionCampaign]:
+        return self._request_json(list[EvolutionCampaign], "GET", f"{self.api_prefix}/agents/{_id(agent_id)}/evolution/campaigns")
+
+    def decide_evolution(
+        self, agent_id: str, campaign_id: str, action: EvolutionAction,
+    ) -> EvolutionCampaign:
+        if action not in ("approve", "reject", "rollback", "start-trial"):
+            raise ValueError("Invalid evolution action")
+        path = f"{self.api_prefix}/agents/{_id(agent_id)}/evolution/{_id(campaign_id)}/{action}"
+        return self._request_json(EvolutionCampaign, "POST", path)
+
+    def stream_run(
+        self, receipt: RunReceipt, *, after_seq: int | None = None, last_event_id: str | None = None,
+    ) -> Generator[StreamEvent, None, None]:
+        """Follow one run. A paused interaction can be resumed from its journal id."""
+        events = self.stream_session(receipt["session_id"], after_seq=after_seq, last_event_id=last_event_id)
+        with closing(events):
+            for event in events:
+                if event.run_id != receipt["run_id"]:
+                    continue
+                yield event
+                if event.event in ("agent.run.completed", "agent.run.failed", "agent.run.quarantined"):
+                    return
+                if event.event == "agent.run.status" and event.data.get("status") in _TERMINAL:
+                    return
 
     def stream_session(
         self,
@@ -242,14 +447,16 @@ class LamposClient:
         *,
         after_seq: int | None = None,
         last_event_id: str | None = None,
-    ) -> Iterator[StreamEvent]:
+    ) -> Generator[StreamEvent, None, None]:
         query = f"?after_seq={after_seq}" if after_seq is not None else ""
-        path = f"{self.api_prefix}/sessions/{urllib.parse.quote(session_id, safe='')}/stream{query}"
+        path = f"{self.api_prefix}/sessions/{_id(session_id)}/stream{query}"
         headers = {"Accept": "text/event-stream"}
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
 
         with self._open("GET", path, None, headers=headers, auth=True) as resp:
+            if resp.headers.get_content_type() != "text/event-stream":
+                raise LamposError(502, "Expected a Gateway event stream", "invalid_stream")
             event_name = "message"
             event_id: str | None = None
             data_lines: list[str] = []
@@ -264,13 +471,13 @@ class LamposClient:
                 data_lines = []
                 try:
                     parsed = json.loads(raw)
-                    if not isinstance(parsed, dict):
-                        parsed = {"value": parsed}
-                except json.JSONDecodeError:
-                    parsed = {"text": raw}
-                inner = parsed["data"] if isinstance(parsed.get("data"), dict) else parsed
+                except ValueError:
+                    raise LamposError(502, "Invalid Gateway event envelope", "invalid_stream") from None
+                if not isinstance(parsed, dict):
+                    raise LamposError(502, "Expected a Gateway event object", "invalid_stream")
+                inner = parsed["data"] if isinstance(parsed.get("data"), dict) else {}
                 ev = StreamEvent(
-                    event=parsed.get("type") if isinstance(parsed.get("type"), str) else event_name,
+                    event=parsed["type"] if isinstance(parsed.get("type"), str) else event_name,
                     id=event_id,
                     seq_no=parsed.get("seq_no") if isinstance(parsed.get("seq_no"), int) else None,
                     session_id=parsed.get("session_id") if isinstance(parsed.get("session_id"), str) else None,
@@ -292,7 +499,7 @@ class LamposClient:
                     continue
                 if ":" in line:
                     field, value = line.split(":", 1)
-                    value = value[1:] if value.startswith(" ") else value
+                    value = value.removeprefix(" ")
                 else:
                     field, value = line, ""
                 if field == "event":
@@ -301,26 +508,47 @@ class LamposClient:
                     event_id = value
                 elif field == "data":
                     data_lines.append(value)
-            trailing = flush()
-            if trailing is not None:
-                yield trailing
+            # Without a blank delimiter an interrupted frame cannot advance the cursor.
 
     def _request_json(
         self,
+        shape: type[_Response],
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
         *,
         headers: dict[str, str] | None = None,
         auth: bool = True,
-    ) -> Any:
+    ) -> _Response:
         with self._open(method, path, body, headers=headers, auth=auth) as resp:
-            if resp.status == 204:
-                return None
-            raw = resp.read()
-            if not raw:
-                return None
-            return json.loads(raw.decode("utf-8"))
+            try:
+                data = json.load(resp)
+            except (ValueError, UnicodeError):
+                raise LamposError(502, "Invalid Gateway JSON", "invalid_response") from None
+        is_list = get_origin(shape) is list
+        record = get_args(shape)[0] if is_list else shape
+        rows = data if is_list else [data]
+        required: frozenset[str] = getattr(record, "__required_keys__")
+        if not isinstance(rows, list) or any(not isinstance(r, dict) or not required.issubset(r) for r in rows):
+            raise LamposError(502, f"Expected {record.__name__} response", "invalid_response")
+        if record is EvolutionCampaign:
+            for row in rows:
+                _check_feedback_counts(row)
+        if record is EvalJob:
+            cases = data.get("cases", [])
+            if not isinstance(cases, list) or not all(_valid_case_verdict(row) for row in cases):
+                raise LamposError(502, "Invalid evaluation case verdict", "invalid_response")
+            try:
+                _metrics(data)
+            except ValueError:
+                raise LamposError(502, "Invalid event metrics", "invalid_response") from None
+        if record is _JobPage:
+            items = data["items"]
+            if not isinstance(items, list) or any(
+                not isinstance(item, dict) or "cases" in item or "event_metrics" in item for item in items
+            ):
+                raise LamposError(502, "Invalid evaluation summary", "invalid_response")
+        return cast(_Response, data)
 
     def _open(
         self,
@@ -331,14 +559,14 @@ class LamposClient:
         headers: dict[str, str] | None = None,
         auth: bool = True,
     ) -> Any:
-        def build_req() -> urllib.request.Request:
+        def build_req(token: str | None) -> urllib.request.Request:
             req_headers = dict(headers or {})
             data: bytes | None = None
             if body is not None:
                 data = json.dumps(body).encode("utf-8")
                 req_headers.setdefault("Content-Type", "application/json")
-            if auth and self.access_token:
-                req_headers["Authorization"] = f"Bearer {self.access_token}"
+            if auth and token:
+                req_headers["Authorization"] = f"Bearer {token}"
             return urllib.request.Request(
                 f"{self.base_url}{path}",
                 data=data,
@@ -346,22 +574,30 @@ class LamposClient:
                 method=method,
             )
 
+        with self._rotation:
+            issued_with, revision = self.access_token, self._account_revision
         try:
-            return urllib.request.urlopen(build_req(), timeout=self.timeout)
+            return urllib.request.urlopen(build_req(issued_with), timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             if auth and exc.code == 401 and self.refresh_token:
                 exc.read()
                 exc.close()
-                self.refresh_session()
+                with self._rotation:
+                    if revision != self._account_revision:
+                        raise LamposError(401, "Account changed during retry") from None
+                    if self.access_token == issued_with:
+                        self.refresh_session()
+                    retry = build_req(self.access_token)
                 try:
-                    return urllib.request.urlopen(build_req(), timeout=self.timeout)
+                    return urllib.request.urlopen(retry, timeout=self.timeout)
                 except urllib.error.HTTPError as retry_exc:
                     raise self._to_error(retry_exc) from None
             raise self._to_error(exc) from None
 
     @staticmethod
     def _to_error(exc: urllib.error.HTTPError) -> LamposError:
-        raw = exc.read().decode("utf-8", errors="replace")
+        with exc:
+            raw = exc.read().decode("utf-8", errors="replace")
         details: Any = None
         code: str | None = None
         msg = f"LampOS request failed ({exc.code})"

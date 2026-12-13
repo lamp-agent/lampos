@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, type HistoryEvent, type Me } from "../../lib/gateway";
 import { Icon } from "../workbench/Symbol";
-import { AudioOrb } from "./AudioOrb";
+import { LumiField } from "../lumi/LumiField";
 import { CallStageContent } from "./CallControls";
 import { CallMedia } from "./CallMedia";
 import { BrowserCall, transportLabel, type CallTransport, type CallView } from "./session";
@@ -20,18 +20,18 @@ function createSyntheticVideoStream(kind: "camera" | "screen"): MediaStream | nu
     tick += 0.04;
     const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
     if (kind === "camera") {
-      grad.addColorStop(0, "#0b1f18");
-      grad.addColorStop(0.5, "#123428");
-      grad.addColorStop(1, "#07140f");
+      grad.addColorStop(0, "#0b1428");
+      grad.addColorStop(0.5, "#173754");
+      grad.addColorStop(1, "#09132a");
     } else {
       grad.addColorStop(0, "#0c1317");
-      grad.addColorStop(1, "#0b1e19");
+      grad.addColorStop(1, "#121c39");
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Subtle spatial grid
-    ctx.strokeStyle = "rgba(62, 224, 158, 0.08)";
+    ctx.strokeStyle = "rgba(122, 235, 219, 0.08)";
     ctx.lineWidth = 1;
     for (let x = 0; x < canvas.width; x += 48) {
       ctx.beginPath();
@@ -48,23 +48,23 @@ function createSyntheticVideoStream(kind: "camera" | "screen"): MediaStream | nu
 
     if (kind === "screen") {
       // Simulated live dashboard card on screen share
-      ctx.fillStyle = "rgba(17, 25, 22, 0.88)";
-      ctx.strokeStyle = "rgba(62, 224, 158, 0.25)";
+      ctx.fillStyle = "rgba(17, 25, 39, 0.88)";
+      ctx.strokeStyle = "rgba(122, 235, 219, 0.25)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.roundRect(72, 64, 816, 412, 16);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = "#6ee7b7";
+      ctx.fillStyle = "#7aebdb";
       ctx.font = "600 16px sans-serif";
       ctx.fillText("LampOS · Live Screen Co-Pilot Preview", 104, 110);
       ctx.fillStyle = "#94a3b8";
       ctx.font = "400 13px monospace";
-      ctx.fillText("pgvector HNSW latency: 1.91 ms  |  LiveKit RTT: 18 ms  |  DEFCON: 0", 104, 140);
+      ctx.fillText("Simulated data · No screen or microphone captured", 104, 140);
 
       // Animated live throughput waveform
-      ctx.strokeStyle = "#34d399";
+      ctx.strokeStyle = "#65d6e3";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       for (let i = 0; i < 60; i++) {
@@ -78,7 +78,7 @@ function createSyntheticVideoStream(kind: "camera" | "screen"): MediaStream | nu
       // Studio camera ambient silhouette wave
       const r = 90 + Math.sin(tick * 1.6) * 10;
       const halo = ctx.createRadialGradient(480, 250, 12, 480, 250, r * 2.2);
-      halo.addColorStop(0, "rgba(62, 224, 158, 0.35)");
+      halo.addColorStop(0, "rgba(122, 235, 219, 0.35)");
       halo.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = halo;
       ctx.beginPath();
@@ -228,7 +228,7 @@ export function VoiceStudio({
       saved: sync !== "off",
       error: "",
       captions: [
-        { key: "d1", role: "user", text: mode === "screen" ? "Can you inspect the latency graph I'm sharing?" : "Hey Lumi, give me a quick status check on our cluster." },
+        { key: "d1", role: "user", text: mode === "screen" ? "What stands out on this chart?" : "Lumi, can you help me prepare for launch day?" },
       ],
     });
     dialog.current?.showModal();
@@ -250,8 +250,8 @@ export function VoiceStudio({
                     role: "assistant",
                     text:
                       mode === "screen"
-                        ? "I see your LiveKit RTT at 18 ms and pgvector HNSW at 1.91 ms — everything is green. Want me to check active specialist runs too?"
-                        : "PostgreSQL 17 HNSW and all 7 services are healthy at DEFCON 0. Ready to start a coding task or review pending approvals whenever you are.",
+                        ? "There’s a repeating pattern. I’d compare the peaks with the times you sent your updates."
+                        : "Let’s start with the audience. Are you inviting a small pilot group or opening up to the whole community?",
                   },
                 ],
               }
@@ -275,7 +275,10 @@ export function VoiceStudio({
   }
 
   const engineTransport = view?.transport ?? engine.transport;
-  const engineStatus = view?.transport && view.stage !== "Ended" ? "Call connected" : engine.status;
+  const engineStatus = view?.media?.reconnecting ? "Reconnecting…" :
+    view?.transport && view.stage !== "Ended" ? "Call connected" : engine.status;
+  const liveKitMedia = view?.media?.visionCodec === "JPEG" ? "Opus audio + JPEG frames" :
+    view?.media?.visionCodec === "VP8" ? "Opus audio + VP8 video" : "Opus audio";
   return (
     <main className="voice-studio">
       <header className="stage-header">
@@ -296,37 +299,33 @@ export function VoiceStudio({
       <div className="voice-studio-body">
         <section className="voice-hero-card">
           <div className="voice-hero-stage">
-            <AudioOrb stage="Idle" size={230} />
-            <div className="voice-hero-specs">
-              {engineTransport && (
-                <span><Icon name="radio" size={13} /> {engineTransport === "livekit" ? "Opus audio + VP8 video" : "PCM audio + JPEG frames"}</span>
-              )}
-              <span><Icon name="wave" size={13} /> EN/ZH Semantic EOU</span>
-              <span><Icon name="shield" size={13} /> Instant Barge-In</span>
-            </div>
+            {!view && <LumiField compact />}
+            {engineTransport && (
+              <span className="voice-hero-codec">
+                <Icon name="radio" size={13} />
+                {engineTransport === "livekit" ? liveKitMedia : "PCM audio + JPEG frames"}
+              </span>
+            )}
           </div>
           <div className="voice-hero-copy">
-            <span className="mini-label">Real-Time Multimodal Companion</span>
-            <h2>Talk to Lumi like a colleague in the room.</h2>
-            <p>
-              Talk hands-free, share your camera or screen, and choose whether to save call turns to your chat.
-            </p>
+            <h2>Talk with <em>Lumi.</em></h2>
+            <p>Start with your voice. Switch to your camera or share a window at any time.</p>
 
             <div className="voice-mode-grid">
               <button type="button" className="voice-mode-card featured" onClick={() => startRealCall("voice")}>
                 <span className="voice-mode-icon"><Icon name="phone" size={20} /></span>
                 <strong>Start Voice Call</strong>
-                <small>Low-latency hands-free conversation with reactive acoustic orb.</small>
+                <small>Talk hands-free.</small>
               </button>
               <button type="button" className="voice-mode-card" onClick={() => startRealCall("video")}>
                 <span className="voice-mode-icon"><Icon name="video" size={20} /></span>
                 <strong>Start Video Call</strong>
-                <small>Share your live camera feed alongside full-duplex voice.</small>
+                <small>Show what you see.</small>
               </button>
               <button type="button" className="voice-mode-card" onClick={() => startRealCall("screen")}>
                 <span className="voice-mode-icon"><Icon name="desktop" size={20} /></span>
                 <strong>Screen Co-Pilot</strong>
-                <small>Stream your IDE, slides, or dashboard while talking through edits.</small>
+                <small>Walk through a task.</small>
               </button>
             </div>
 
@@ -360,14 +359,14 @@ export function VoiceStudio({
 
         <section className="voice-history-section" aria-label="Recent call history">
           <div className="workspace-card-head">
-            <h2><Icon name="wave" size={16} /> Recent Call Transcripts &amp; Recordings</h2>
+            <h2><Icon name="wave" size={16} /> Recent conversations</h2>
             <span className="muted">{history.length} saved {history.length === 1 ? "turn" : "turns"}</span>
           </div>
           {historyError && <p className="error" role="alert">{historyError}</p>}
           {!history.length && !historyError && (
             <div className="voice-history-empty">
               <Icon name="phone" size={24} />
-              <p>Saved voice and video call transcripts appear here with on-demand WAV recording and shared frame playback.</p>
+              <p>When you save calls to chat, the latest ten turns will appear here.</p>
             </div>
           )}
           <div className="voice-history-list">

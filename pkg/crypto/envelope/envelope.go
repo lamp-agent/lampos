@@ -155,10 +155,14 @@ func Context(parts ...string) []byte {
 }
 
 func Seal(ctx context.Context, wrapper KeyWrapper, aad, plain []byte) ([]byte, error) {
+	return seal(ctx, wrapper, aad, plain, maxSecret)
+}
+
+func seal(ctx context.Context, wrapper KeyWrapper, aad, plain []byte, limit int) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if wrapper == nil || len(aad) == 0 || len(plain) == 0 || len(plain) > maxSecret {
+	if wrapper == nil || len(aad) == 0 || len(plain) == 0 || len(plain) > limit {
 		return nil, ErrInvalid
 	}
 	dek := make([]byte, 32)
@@ -186,20 +190,28 @@ func encode(r record) ([]byte, error) {
 }
 
 func decode(ctx context.Context, wrapper KeyWrapper, aad, encoded []byte) (record, error) {
+	return decodeBounded(ctx, wrapper, aad, encoded, maxSecret)
+}
+
+func decodeBounded(ctx context.Context, wrapper KeyWrapper, aad, encoded []byte, limit int) (record, error) {
 	if err := ctx.Err(); err != nil {
 		return record{}, err
 	}
 	var r record
-	if wrapper == nil || len(aad) == 0 || len(encoded) <= len(prefix) || len(encoded) > 131072 || string(encoded[:len(prefix)]) != prefix ||
+	if wrapper == nil || len(aad) == 0 || len(encoded) <= len(prefix) || len(encoded) > 2*limit || string(encoded[:len(prefix)]) != prefix ||
 		json.Unmarshal(encoded[len(prefix):], &r) != nil || !validKeyID.MatchString(r.KeyID) || len(r.Wrapped) == 0 || len(r.Wrapped) > 16384 ||
-		len(r.Ciphertext) <= 28 || len(r.Ciphertext) > maxSecret+28 {
+		len(r.Ciphertext) <= 28 || len(r.Ciphertext) > limit+28 {
 		return record{}, ErrInvalid
 	}
 	return r, nil
 }
 
 func Open(ctx context.Context, wrapper KeyWrapper, aad, encoded []byte) ([]byte, error) {
-	r, err := decode(ctx, wrapper, aad, encoded)
+	return open(ctx, wrapper, aad, encoded, maxSecret)
+}
+
+func open(ctx context.Context, wrapper KeyWrapper, aad, encoded []byte, limit int) ([]byte, error) {
+	r, err := decodeBounded(ctx, wrapper, aad, encoded, limit)
 	if err != nil {
 		return nil, err
 	}

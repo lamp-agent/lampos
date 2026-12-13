@@ -150,6 +150,9 @@ type callTurnInfo struct {
 }
 
 type eventInfo struct {
+	RunID              string              `json:"run_id,omitempty"`
+	PersonalPulse      bool                `json:"personal_pulse,omitempty"`
+	Proactive          bool                `json:"proactive,omitempty"`
 	SourceSessionID    string              `json:"source_session_id,omitempty"`
 	Participant        *api.Participant    `json:"participant,omitempty"`
 	ExternalMessageID  string              `json:"external_message_id,omitempty"`
@@ -204,6 +207,23 @@ func publicEvents(events []harness.SessionEvent) []eventInfo {
 		// Final assistant metadata contains private execution provenance used by
 		// the authenticated harvester. Public messages expose only tool receipts.
 		if e.Role == api.Assistant && e.Modality != api.ToolUse {
+			var meta struct {
+				PersonalPulse bool   `json:"lamp_personal_pulse"`
+				Proactive     bool   `json:"lamp_eval_proactive"`
+				Origin        uint64 `json:"lamp_eval_origin_seq"`
+				FeedbackRunID string `json:"lamp_feedback_run_id"`
+			}
+			if e.Modality == api.Text && json.Unmarshal(e.Tool, &meta) == nil {
+				item.PersonalPulse = meta.PersonalPulse
+				item.Proactive = meta.Proactive
+				// Inherited rows describe the source branch. Never infer a run
+				// from adjacent messages, text, or the current session's last run.
+				if e.SourceSessionID == "" && e.Call == nil && e.Participant == nil && e.BotHopCount == 0 &&
+					e.ExternalMessageID == "" && e.Subtype == "" && !meta.PersonalPulse && !meta.Proactive &&
+					meta.Origin > 0 && meta.Origin < e.Seq && validCallID(meta.FeedbackRunID) {
+					item.RunID = meta.FeedbackRunID
+				}
+			}
 			item.Tool = nil
 		}
 		for _, a := range e.Media {

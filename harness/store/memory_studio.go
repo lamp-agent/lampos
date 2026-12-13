@@ -53,17 +53,17 @@ type coreBlockKey struct {
 }
 
 type memoryStudioState struct {
-	cores      map[coreBlockKey]MemoryCoreBlock
-	salience   map[string]int
-	superseded map[string]struct{}
+	cores     map[coreBlockKey]MemoryCoreBlock
+	salience  map[string]int
+	forgotten map[string]struct{}
 }
 
 func (m *Memory) studioStateLocked() *memoryStudioState {
 	if m.studio == nil {
 		m.studio = &memoryStudioState{
-			cores:      make(map[coreBlockKey]MemoryCoreBlock),
-			salience:   make(map[string]int),
-			superseded: make(map[string]struct{}),
+			cores:     make(map[coreBlockKey]MemoryCoreBlock),
+			salience:  make(map[string]int),
+			forgotten: make(map[string]struct{}),
 		}
 	}
 	return m.studio
@@ -173,6 +173,15 @@ func storedStudioKind(kind string) string {
 
 // ListFacts returns active memories belonging solely to owner, filtered by query and kind.
 func (m *Memory) ListFacts(ctx context.Context, owner api.Scope, query, kind string, limit int) ([]StudioMemoryRecord, error) {
+	return m.ListFactsRange(ctx, owner, query, kind, limit, false, nil)
+}
+
+// ListFactsRange includes superseded records only on explicit request.
+// Forgotten records are removed from facts and fenced against re-insertion.
+func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kind string, limit int, history bool, window *harness.MemoryRange) ([]StudioMemoryRecord, error) {
+	if !window.Valid() {
+		return nil, api.ErrInvalid
+	}
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
@@ -192,7 +201,7 @@ func (m *Memory) ListFacts(ctx context.Context, owner api.Scope, query, kind str
 	defer m.mu.RUnlock()
 	out := make([]StudioMemoryRecord, 0)
 	for _, f := range m.facts {
-		if f.Owner != owner || f.SupersededAt != nil {
+		if f.Owner != owner || (!history && f.SupersededAt != nil) || !matchMemoryTime(f, window) {
 			continue
 		}
 		f.Kind = storedStudioKind(f.Kind)
@@ -278,7 +287,8 @@ func (m *Memory) PutFactStudio(ctx context.Context, f harness.Memory, salience i
 	return StudioMemoryRecord{Memory: f, Salience: salience}, nil
 }
 
-// DeleteFact soft-retires an active memory only if owned by owner.
+// DeleteFact drops the owner's fact and merged copies, fencing stable IDs
+// against replay. Corrections retain their independently queryable history.
 func (m *Memory) DeleteFact(ctx context.Context, owner api.Scope, id string) error {
 	if err := owner.Validate(); err != nil {
 		return err
@@ -295,15 +305,28 @@ func (m *Memory) DeleteFact(ctx context.Context, owner api.Scope, id string) err
 	if !ok || f.Owner != owner || f.SupersededAt != nil {
 		return ErrNotFound
 	}
-	m.deleteStudioFactLocked(m.studioStateLocked(), id)
+	st := m.studioStateLocked()
+	copies := make(map[string][]string)
+	for _, other := range m.facts {
+		if other.Owner == owner && other.DotID == f.DotID && other.Scope == f.Scope && other.AgentID == f.AgentID &&
+			other.RetractionReason == "duplicate" && other.SupersededByID != "" {
+			copies[other.SupersededByID] = append(copies[other.SupersededByID], other.ID)
+		}
+	}
+	pending := []string{id}
+	for len(pending) != 0 {
+		next := pending[0]
+		pending = pending[1:]
+		if _, seen := st.forgotten[next]; seen {
+			continue
+		}
+		delete(m.facts, next)
+		delete(st.salience, next)
+		st.forgotten[next] = struct{}{}
+		pending = append(pending, copies[next]...)
+	}
 	m.bumpMemoryGenerationLocked(owner)
 	return nil
-}
-
-func (m *Memory) deleteStudioFactLocked(st *memoryStudioState, id string) {
-	delete(m.facts, id)
-	delete(st.salience, id)
-	st.superseded[id] = struct{}{}
 }
 
 // MemoryGraphSnapshot returns owner-scoped knowledge graph entities and edges.
@@ -450,16 +473,18 @@ func (m *Memory) ConsolidateStudio(ctx context.Context, owner api.Scope) (int, e
 		return owned[i].ID > owned[j].ID
 	})
 	type factKey struct{ text, scope, agent, kind string }
-	seen := make(map[factKey]bool)
+	seen := make(map[factKey]string)
+	now := time.Now().UTC()
 	consolidated := 0
 	for _, f := range owned {
 		key := factKey{text: strings.ToLower(strings.TrimSpace(f.Fact)), scope: f.Scope, agent: f.AgentID, kind: storedStudioKind(f.Kind)}
-		if seen[key] {
-			m.deleteStudioFactLocked(m.studioStateLocked(), f.ID)
+		if winner := seen[key]; winner != "" {
+			f.SupersededAt, f.SupersededByID, f.RetractionReason = &now, winner, "duplicate"
+			m.facts[f.ID] = f
 			consolidated++
 			continue
 		}
-		seen[key] = true
+		seen[key] = f.ID
 	}
 	if consolidated > 0 {
 		m.bumpMemoryGenerationLocked(owner)

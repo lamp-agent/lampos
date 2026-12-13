@@ -41,6 +41,7 @@ func (p Policy) Normalized() (Policy, error) {
 	if len(p.AllowedTargets) == 0 || len(p.AllowedTargets) > 3 ||
 		p.CanaryTrafficPct < 1 || p.CanaryTrafficPct > 99 ||
 		p.MinCanaryRuns < 1 || p.MinCanaryRuns > 1_000_000 ||
+		p.MaxCanaryDays < 0 || p.MaxCanaryDays > 365 ||
 		p.SignalThreshold < 1 || p.SignalThreshold > 64 ||
 		p.CandidateCount < 2 || p.CandidateCount > 3 || p.MaxGenerations < 0 || p.MaxGenerations > 3 {
 		return Policy{}, fmt.Errorf("%w: evolution policy limit", api.ErrInvalid)

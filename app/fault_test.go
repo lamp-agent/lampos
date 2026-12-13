@@ -20,6 +20,9 @@ func TestBFFUpstreamFailureOmitsPrivateDetails(t *testing.T) {
 		{500, `{"code":"private_sql_code","message":"secret query on private.internal"}`, "internal_error"},
 		{403, `private.internal denied the request`, "forbidden"},
 		{409, `{"code":"agent_revision_changed","message":"private message"}`, "agent_revision_changed"},
+		{409, `{"code":"trigger_pending_events","message":"private event"}`, "trigger_pending_events"},
+		{412, `{"code":"app_revision_changed","message":"private app"}`, "app_revision_changed"},
+		{428, `{"code":"app_revision_required","message":"private app"}`, "app_revision_required"},
 		{503, `{"code":"runtime_unavailable","detail":"private stack"}`, "runtime_unavailable"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

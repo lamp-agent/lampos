@@ -5,8 +5,75 @@ permissions:
   contents: read
 
 jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --prefix sdk/typescript
+      - run: python -m pip install -r sdk/requirements-test.txt
+      - run: python sdk/test_contracts.py
+
+  delivery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.18.6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyYAML==6.0.3' 'websockets==15.0.1'
+      - name: Validate production templates against actual release artifacts
+        run: |
+          helm lint deploy/helm/lampos --strict
+          helm template lamp deploy/helm/lampos -f deploy/helm/lampos/values-production.yaml > "$RUNNER_TEMP/rendered.yaml"
+          python deploy/tests/delivery_contracts.py "$RUNNER_TEMP/rendered.yaml"
+          helm template lamp deploy/helm/lampos -f deploy/helm/lampos/values-production.yaml \
+            --set-string 'ingress.mcpOAuthServers[0]=project-hub,ingress.host=work.example.org' \
+            --set services.web.port=3351,services.app.port=6789,services.gateway.port=8123 > "$RUNNER_TEMP/oauth.yaml"
+          python deploy/tests/delivery_contracts.py "$RUNNER_TEMP/oauth.yaml" --mcp-server project-hub
+          if helm template lamp deploy/helm/lampos --set-string 'ingress.mcpOAuthServers[0]=mcp.invalid' > /dev/null; then
+            echo 'The MCP callback route accepted an invalid server name.' >&2
+            exit 1
+          fi
+          if helm template lamp deploy/helm/lampos -f deploy/helm/lampos/values-production.yaml \
+              --set database.lockPool.peakReplicas=1 > /dev/null; then
+            echo 'An undersized lock pool replica budget was accepted.' >&2
+            exit 1
+          fi
+      - name: Sign in, run and recover through the Compose web origin
+        run: python deploy/tests/compose_workbench.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Exercise Personal launch, Chrome, profile upgrades and persisted edits
+        run: |
+          npm ci --prefix web --ignore-scripts
+          python deploy/tests/personal_launcher.py --pwsh --browser
+      - name: Rehearse populated upgrades, briefing reviews and rollback guards
+        run: python deploy/tests/upgrade_schema.py
+      - name: Start all seven split images on the configured ports
+        run: python deploy/tests/split_delivery.py "$RUNNER_TEMP/oauth.yaml"
+
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: web
@@ -19,7 +86,32 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: node --experimental-strip-types --test tests/connectors-callback.cjs tests/lumi-im.cjs tests/creator-followups.mjs tests/creator-signals.mjs tests/creator-tools.mjs
       - run: npm run build
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify the production workbench with a local Runtime and Chrome
+        env:
+          HOSTNAME: 127.0.0.1
+          PORT: "3000"
+          LAMP_APP_URL: http://127.0.0.1:8080
+          LAMP_WORKBENCH_ORIGIN: http://127.0.0.1:3000
+          LAMP_WORKBENCH_TEST_URL: http://127.0.0.1:3000
+        run: |
+          go build -o "$RUNNER_TEMP/lampd" ../cmd/lampd
+          cp -r public .next/standalone/
+          cp -r .next/static .next/standalone/.next/
+          "$RUNNER_TEMP/lampd" --config ../deploy/configs/lamp.loopback.yaml --roles=all > "$RUNNER_TEMP/loopback.log" 2>&1 &
+          backend=$!
+          node .next/standalone/server.js &
+          web=$!
+          trap 'kill "$backend" "$web" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 8 --max-time 15 "$LAMP_APP_URL/readyz" >/dev/null
+          curl --fail --silent --show-error --retry-connrefused --retry 8 --max-time 15 "$LAMP_WORKBENCH_TEST_URL/" >/dev/null
+          for suite in lumi lumi-im interactive timeline timeline-live canvas prewarm memory-live automations-live pwa plugins evolution creator eval; do
+            node "tests/$suite-browser.cjs"
+          done
 
   go:
     runs-on: ubuntu-latest
@@ -79,28 +171,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Check the PostgreSQL migration manifest against Compose
-        env:
-          LAMP_POSTGRES_PASSWORD: manifest-validation
-          LAMP_MINIO_USER: manifest-validation
-          LAMP_MINIO_PASSWORD: manifest-validation
+      - name: Check both Compose initializers and boot a fresh infrastructure database
         run: |
-          docker compose -f deploy/docker-compose.infra.yml config --format json > "$RUNNER_TEMP/lamp-compose.json"
-          python3 - "$RUNNER_TEMP/lamp-compose.json" <<'PY'
-          import json, pathlib, sys
-          root = pathlib.Path("deploy/postgres/migrations").resolve()
-          ups = sorted(root.glob("*.up.sql"))
-          assert ups and all(p.is_file() and p.name.startswith(f"{i:04}_") for i, p in enumerate(ups, 1))
-          downs = sorted(root.glob("*.down.sql"))
-          assert all(p.is_file() for p in downs)
-          assert [p.name.replace(".up.sql", ".down.sql") for p in ups] == [p.name for p in downs]
-          config = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          mounts = [v for v in config["services"]["postgres"]["volumes"] if v["target"].startswith("/docker-entrypoint-initdb.d/")]
-          assert [pathlib.Path(v["source"]).resolve() for v in mounts] == ups
-          for v, p in zip(mounts, ups):
-              assert v["target"] == "/docker-entrypoint-initdb.d/" + p.name.replace(".up.sql", ".sql")
-              assert v["read_only"] and v["type"] == "bind" and not v["bind"].get("create_host_path", False)
-          PY
+          go test -count=1 ./pkg/lifecycle ./internal/archtest -run '^Test(SchemaPinsFollowDeploymentMigrations|PostgresMigrationSafety|PostgresComposeInitializesEveryMigration|PostgresDDLGuard)$'
+          python3 deploy/tests/infra_migrations.py
       - name: Apply, roll back and reapply PostgreSQL migrations
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -126,6 +200,23 @@ jobs:
           go test -race -count=1 -v ./computer/edge/routing
           go test -race -count=1 -v ./pkg/crypto/envelope
           go test -race -count=1 -v ./pkg/outbox ./gateway -run '^(TestPostgresScopedEnvelopeCredentials|TestPostgresEnvelopeRotationPreservesPushGeneration|TestPostgresA2APushAtomicSignedDelivery|TestTenantAppPostgresEncryptedWebhook|TestTenantAppPostgresRevisionRotation)$'
+      - name: Check creator workflows, personal tools and replicated dispatch with real storage
+        timeout-minutes: 8
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_DISPATCH_SCALE: '1'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/platform-storage.log"
+          go test -p 1 -count=1 -race -v ./app ./gateway ./harness/store ./evolution/storage \
+            -run '^Test(LumiIM|DeveloperAppPublicAPI|Creator|BusinessCanary|RunCheckpointClaimCompatibility|Connector(AccountAuthorization|GitHubSignedIssues|PulseSnapshot)|MCPHubActivates|MCPOAuthPinned|MemoryStudio|PersonalPulse|RunReadyAcrossReplicas|PostgresDispatchScale)' | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then
+            echo 'A storage or replica integration test was skipped.' >&2
+            exit 1
+          fi
+          grep -q '^--- PASS: TestPostgresDispatchScale ' "$log"
+          grep -q '^--- PASS: TestBusinessCanaryBoundRoomsAndRevocation ' "$log"
       - name: Replay and repair a five-step workflow in an isolated Chromium profile
         env:
           LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
@@ -149,13 +240,39 @@ jobs:
           docker exec "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U lamp_ci -d lamp_arena_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
           go test -race -count=1 ./harness/registry -run '^(TestSessionCanaryPinAndRollback|TestAgentPublicationInstallationAndIsolation)$/^postgres$'
           go test -race -count=1 ./gateway -run '^TestArena(DatabaseIsolation|ReapsDeadGuardOnly)$'
-      - name: Verify skill evolution, owner approval, canary routing and automatic rollback across five services
-        timeout-minutes: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - run: npm ci --prefix sdk/typescript
+      - name: Verify creator SDKs, revision comparison and bounded offline evolution
+        timeout-minutes: 15
         env:
           LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
           LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
           LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: make evolution-e2e
+        run: |
+          PYTHONPATH=sdk/python python3 -m unittest discover -s examples/business-sdk -p 'test_*.py'
+          python3 sdk/test_creator_stack.py
+          make evolution-e2e
+      - name: Verify tool isolation, signed business calls, canary promotion and rollback across five services
+        timeout-minutes: 15
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: make platform-e2e
+      - name: Verify the business inbox example through restart, replay and revocation
+        timeout-minutes: 15
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+          python3 -B examples/business-server/test_server.py -v
+          python3 -B examples/business-server/check_stack.py
       - name: Check PaaS, proactive output, paired workspaces and Mission Control across service processes
         timeout-minutes: 8
         env:

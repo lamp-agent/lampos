@@ -46,6 +46,19 @@ func registryTenant(owner api.Scope) []byte {
 
 const ownerQuery = `SELECT id FROM users WHERE tenant_id=$1 AND subject=$2`
 const visibleDefinition = `d.status='ACTIVE' AND (d.visibility IN ('SYSTEM','PUBLIC_PLATFORM') OR (u.tenant_id=$1 AND (d.visibility='PUBLIC' OR u.subject=$2)))`
+
+// A managed business tenant can execute only its creator's delegated Agent.
+// Catalog reads, explicit installs and publishing still use visibleDefinition.
+func executionDefinition(owner api.Scope, args []any) (string, []any) {
+	app, ok := strings.CutPrefix(owner.TenantID, "app.")
+	if !ok || app == "" {
+		return visibleDefinition, args
+	}
+	// Bind the exact app key from authenticated scope. The SQL function
+	// can use the primary key even for Agents with many applications.
+	return fmt.Sprintf(`(`+visibleDefinition+` OR lamp_business_agent_authorized($%d,d.id,d.owner_user_id))`, len(args)+1), append(args, app)
+}
+
 const definitionColumns = `d.id, CASE WHEN d.visibility='PUBLIC_PLATFORM' THEN 'SYSTEM' ELSE COALESCE(u.subject,'') END, d.visibility, d.archetype, d.latest_version, d.status, d.created_at, d.updated_at`
 const definitionFrom = ` FROM agent_definitions d LEFT JOIN users u ON u.id=d.owner_user_id `
 const versionColumns = `agent_id, version, system_prompt, model_role_overrides, harness_defaults, tool_policy, mounted_skills, sandbox_policy, memory_policy, handoff_agent_ids, remote_tools, ifc_policy, block_unaligned, allowed_egress_domains,delegation_contract`
@@ -116,12 +129,16 @@ func querySnapshot(ctx context.Context, q queryRower, owner api.Scope, id string
 		return s, api.ErrInvalid
 	}
 	var rawVersion, rawBinding []byte
+	visibility := visibleDefinition
+	args := []any{registryTenant(owner), owner.UserID, id, requireBinding}
+	if requireBinding {
+		visibility, args = executionDefinition(owner, args)
+	}
 	// The version choice, binding override and visibility check share one MVCC snapshot.
 	row := q.QueryRowContext(ctx, `SELECT `+definitionColumns+`, to_jsonb(v), to_jsonb(b)`+definitionFrom+`
         LEFT JOIN user_agent_bindings b ON b.user_id=(`+ownerQuery+`) AND b.agent_id=d.id AND b.enabled
         JOIN agent_versions v ON v.agent_id=d.id AND v.version=d.latest_version
-        WHERE d.id=$3 AND `+visibleDefinition+` AND (NOT $4 OR b.user_id IS NOT NULL)`,
-		registryTenant(owner), owner.UserID, id, requireBinding)
+        WHERE d.id=$3 AND `+visibility+` AND (NOT $4 OR b.user_id IS NOT NULL)`, args...)
 	if err := row.Scan(append(definitionFields(&s.Definition), &rawVersion, &rawBinding)...); err != nil {
 		return Snapshot{}, registryPGError(err)
 	}
@@ -305,7 +322,12 @@ func (p *Postgres) install(ctx context.Context, owner api.Scope, id string, o In
 	// Serialize the optimistic revision check with publication, including
 	// retries that must preserve the user's existing persona and primary.
 	var current int
-	err = tx.QueryRowContext(ctx, `SELECT d.latest_version`+definitionFrom+` WHERE d.id=$3 AND `+visibleDefinition+` FOR SHARE OF d`, registryTenant(owner), owner.UserID, id).Scan(&current)
+	visibility := visibleDefinition
+	args := []any{registryTenant(owner), owner.UserID, id}
+	if onlyNew {
+		visibility, args = executionDefinition(owner, args)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT d.latest_version`+definitionFrom+` WHERE d.id=$3 AND `+visibility+` FOR SHARE OF d`, args...).Scan(&current)
 	if err != nil {
 		return Binding{}, registryPGError(err)
 	}

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, isActive, type HistoryEvent, type Session } from "../../lib/gateway";
+import { api, errorMessage, isActive, type HistoryEvent, type Me, type Session } from "../../lib/gateway";
+import { feedbackRun, joinMessages, joinReceipts } from "../../lib/im";
 import { agentName, agentPath, defaultAgent, edgeWorkspaceTools, type AgentSnapshot } from "../../lib/agents";
 import { RunStatus } from "./RunStatus";
 import { RichResponse } from "./RichResponse";
@@ -13,51 +14,33 @@ import { ComputerDrawer } from "../computer-viewport/ComputerDrawer";
 import { EdgeDevices } from "../computer-viewport/EdgeDevices";
 import { TimelineDialog, BranchSwitcher, recentOperation, type TimelineChoice } from "./Timeline";
 import { Composer } from "./Composer";
-import { Icon, Orb } from "./Symbol";
+import { PulseInbox } from "./PulseInbox";
+import { ReplyFeedback } from "./ReplyFeedback";
+import { LumiField } from "../lumi/LumiField";
+import { Icon } from "./Symbol";
 import { useConversation } from "./useConversation";
 import { CanvasDrawer } from "./CanvasDrawer";
 import type { CanvasLink } from "../../lib/canvas";
 
 const starterPrompts = [
-  {
-    icon: "sparkles",
-    title: "Plan a zero-downtime migration",
-    summary: "Create a structured multi-step rollout checklist with verification gates.",
-    prompt: "Create a concise 4-step rollout plan for upgrading PostgreSQL 17 with pgvector HNSW indexing and zero downtime.",
-  },
-  {
-    icon: "wave",
-    title: "Delegate to specialist swarm",
-    summary: "Run parallel deep research & independent cross-verification.",
-    prompt: "Compare Firecracker microVMs vs gVisor runsc for multi-tenant AI code execution and cross-verify latency trade-offs.",
-  },
-  {
-    icon: "terminal",
-    title: "Co-edit architecture in Canvas",
-    summary: "Draft a live Markdown or Mermaid architecture spec side-by-side.",
-    prompt: "Draft an interactive architecture note comparing 4-layer bi-temporal Knowledge Graph memory with standard vector RAG.",
-  },
-  {
-    icon: "shield",
-    title: "Audit security & IFC boundaries",
-    summary: "Review prompt-injection defenses, OAuth token vaults, and egress rules.",
-    prompt: "Outline a zero-trust checklist for agent tool execution covering IFC taint tracking, OAuth token leases, and filtered egress.",
-  },
+  { icon: "clock", title: "Plan my day", prompt: "Help me plan my day. Ask what is on my schedule and what needs to get done, then suggest a realistic timeline." },
+  { icon: "stack", title: "Compare options", prompt: "Help me make a decision. Ask about the options and my priorities, then compare the trade-offs in a table." },
+  { icon: "sparkles", title: "Start a draft", prompt: "Help me turn rough notes into a first draft. Ask who I am writing for and what I want them to take away." },
+  { icon: "terminal", title: "Build a prototype", prompt: "Help me prototype an idea. Ask about the user and the key interaction, then sketch the simplest working version." },
 ];
 
 function HistoryLine({
   event,
   session,
   agent,
-  projectedTools,
+  calls = [],
 }: {
   event: HistoryEvent;
   session: string;
   agent: string;
-  projectedTools: Set<string>;
+  calls?: { ID: string; Name: string }[];
 }) {
   if (event.modality === "TOOL") {
-    const calls = event.tool?.ToolCalls?.filter((c) => !projectedTools.has(c.ID)) || [];
     return (
       <>
         {calls.map((call) => (
@@ -80,6 +63,7 @@ function HistoryLine({
           </span>
         )}
         <strong>{event.role === "user" ? "You" : agent}</strong>
+        {event.personal_pulse && <span className="turn-source"><Icon name="clock" size={12} /> Pulse</span>}
         {call && (
           <span className="turn-source">
             <Icon name={event.modality === "VIDEO_CALL" ? "video" : "phone"} size={11} />
@@ -103,6 +87,8 @@ function HistoryLine({
 }
 
 export function Thread({
+  loopback = false,
+  viewer,
   session,
   branches,
   onSession,
@@ -112,7 +98,10 @@ export function Thread({
   onCanvasDirty,
   onOpenVoiceStudio,
   onOpenComputerWorkspace,
+  onOpenAutomations,
 }: {
+  loopback?: boolean;
+  viewer: Pick<Me, "user" | "dot">;
   session: Session;
   branches: Session[];
   onSession: (s: Session) => void;
@@ -122,8 +111,9 @@ export function Thread({
   onCanvasDirty: (value: boolean) => void;
   onOpenVoiceStudio?: () => void;
   onOpenComputerWorkspace?: () => void;
+  onOpenAutomations: () => void;
 }) {
-  const thread = useConversation(session.id, onRefresh, session.lineage_revision, onSession);
+  const thread = useConversation(session.id, onRefresh, session.lineage_revision, onSession, session.active_head_seq_no);
   const [computer, setComputer] = useState(false);
   const [canvas, setCanvas] = useState<CanvasLink | null>(null);
   const [canvasDirty, setCanvasDirty] = useState(false);
@@ -171,6 +161,9 @@ export function Thread({
   }, [agent, session.agent_version]);
 
   const allowComputer = blueprint?.version.sandbox_policy === "PERSONAL_COMPUTER";
+  const demoReady = loopback && ["canvas_create", "plan_write", "plan_update"].every(
+    name => blueprint?.version.tool_policy?.allowed_tools?.includes(name),
+  );
   const edgePolicy =
     blueprint?.version.sandbox_policy === "CLIENT_EDGE" || blueprint?.version.sandbox_policy === "HYBRID_EDGE_CLOUD";
   const allowEdge =
@@ -199,42 +192,27 @@ export function Thread({
       : active?.status === "WAITING_USER_INPUT" && pending?.kind === "ask_user"
         ? pending
         : undefined;
-  const events = thread.events.filter((e) => e.role === "user" || e.role === "assistant");
-  const canonical = new Set(events.map((e) => e.id));
   const revised =
     (session.lineage_revision ?? 0) > 0 ||
     !!session.forked_from_session_id ||
     (session.active_head_seq_no ?? 0) < (session.last_seq_no ?? 0);
   const activeRuns = new Set(thread.runs.filter(isActive).map((run) => run.id));
-  const visibleTurns = Array.from(thread.turns.values()).filter(
-    (turn) => !revised || (turn.eventId && canonical.has(turn.eventId)) || activeRuns.has(turn.id),
-  );
-  const visibleRuns = new Set(visibleTurns.map((turn) => turn.id));
-  const visibleActivity = thread.activity.filter((action) => action.runID && visibleRuns.has(action.runID));
-  const completedTools = new Set(thread.events.flatMap((event) => (event.tool?.ToolCallID ? [event.tool.ToolCallID] : [])));
-  const projectedTools = new Set(visibleActivity.map((action) => action.id.split("/").at(-1)!));
-  const historicalActions = thread.events.flatMap((event) =>
-    (event.tool?.ToolCalls || [])
-      .filter((call) => !projectedTools.has(call.ID) && /computer|terminal|browser|sandbox|desktop/i.test(call.Name))
-      .map((call) => ({
-        id: event.id + "/" + call.ID,
-        label: call.Name.replace(/[_.]/g, " ") + (completedTools.has(call.ID) ? " · finished" : " · requested"),
-        computer: true,
-      })),
-  );
-  const liveActions = visibleActivity.filter((action) => action.computer);
+  const { anchored, unanchored } = joinMessages(thread.events, thread.turns, revised, activeRuns);
+  const { receipts, logs } = joinReceipts(session.id, thread.events, anchored, unanchored);
+  const events = thread.events.filter(e => e.modality === "TOOL"
+    ? receipts.has(e.id)
+    : e.role === "user" || (e.role === "assistant" && (anchored.has(e.id) || e.call || e.text || e.media?.length)));
   const shown = events.slice(-count);
-  const anchored = new Map(visibleTurns.filter((t) => t.eventId).map((t) => [t.eventId, t]));
-  const unanchored = visibleTurns.filter(
-    (t) =>
-      (!t.eventId || !canonical.has(t.eventId)) &&
-      (t.plan ||
-        t.swarms?.length ||
-        t.previews?.length ||
-        t.checkpoints?.length ||
-        t.expiredSteers?.length ||
-        t.steps.some((s) => s.blocks.length)),
-  );
+  const updates = events.filter(e => e.personal_pulse && e.role === "assistant" && e.text).reverse();
+  const [located, setLocated] = useState("");
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!located) return;
+    target.current?.scrollIntoView({ block: "center", behavior: "instant" });
+    target.current?.focus({ preventScroll: true });
+    const timer = setTimeout(() => setLocated(""), 2400);
+    return () => clearTimeout(timer);
+  }, [located]);
   const hasMessages = shown.length > 0 || unanchored.length > 0 || !!prompt;
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -257,6 +235,20 @@ export function Thread({
     }
   }
 
+  if (thread.blocked) return (
+    <div className="workspace-body">
+      <main className="stage">
+        <header className="stage-header">
+          <button className="icon-btn mobile-only" aria-label="Open sessions" onClick={onDock}><Icon name="panes" /></button>
+          <h1>Conversation unavailable</h1>
+        </header>
+        <div className="empty-conversation">
+          <p role="alert">{thread.error}</p>
+          <button className="secondary" onClick={thread.retry}>Try again</button>
+        </div>
+      </main>
+    </div>
+  );
   return (
     <div className="workspace-body">
       <main className="stage">
@@ -267,7 +259,7 @@ export function Thread({
           <Icon name={primary ? "dot" : "folder"} size={17} />
           <div className="stage-title">
             <h1>{primary ? agentName(agent) : session.title || "Task session"}</h1>
-            <span className={"connection" + (thread.connection === "Live" ? " online" : "")}>{thread.connection}</span>
+            <span title={thread.connection} role="status" className={"connection" + (thread.connection === "Live" ? " online" : "")}>{thread.connection}</span>
             {!dot && (
               <span className="agent-identity">
                 {assistant} · v{blueprint?.version.version || session.agent_version}
@@ -275,6 +267,11 @@ export function Thread({
             )}
           </div>
           <div className="spacer" />
+          {!session.app_id && <PulseInbox items={updates} onLocate={id => {
+            follow.current = false;
+            setCount(n => Math.max(n, events.length - events.findIndex(event => event.id === id)));
+            setLocated(id);
+          }} onManage={onOpenAutomations} />}
           {!primary && !archived && (
             <button
               className="icon-btn"
@@ -317,6 +314,7 @@ export function Thread({
           {allowComputer && (
             <button
               className={"tool-button" + (computer ? " enabled" : "")}
+              aria-label="Computer"
               aria-expanded={computer}
               onClick={() => {
                 if (canvas && canvasDirty && !window.confirm("Discard unsaved canvas changes?")) return;
@@ -340,24 +338,42 @@ export function Thread({
         >
           {!hasMessages ? (
             <div className="empty-conversation">
-              <Orb />
-              <h2>{primary ? "What shall we build today?" : "Start this task"}</h2>
-              <p>
-                {primary && dot
-                  ? "Chat with Lumi, jump into a live full-duplex voice or video call, or dispatch isolated specialists."
-                  : "Send the first instruction to launch this durable workspace."}
-              </p>
-              {primary && dot && (
+              <LumiField compact />
+              <h2>{demoReady && dot && primary ? <>Try a <em>launch plan.</em></> : primary ? <>What’s on your <em>mind?</em></> : "Start this task"}</h2>
+              {loopback ? (
+                <div className="demo-guide">
+                  <p>{dot && primary && demoReady
+                    ? "Choose an audience and edit a launch brief in Canvas. The demo runs locally and publishes nothing."
+                    : "This workspace uses a local test model that echoes your messages."}</p>
+                  <div className="starter-actions">
+                    {dot && primary && demoReady && (
+                      <button type="button" className="primary" onClick={() => setDraftSeed("/demo launch")}>
+                        <Icon name="sparkles" size={15} /> Prepare demo
+                      </button>
+                    )}
+                    {dot && primary && onOpenVoiceStudio && (
+                      <button type="button" className="starter-pill" onClick={onOpenVoiceStudio}>
+                        <Icon name="headphones" size={14} /> Voice &amp; video
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p>{primary && dot
+                  ? "Talk it through with Lumi or start with an idea."
+                  : "Tell your agent what you want to accomplish."}</p>
+              )}
+              {!loopback && primary && dot && (
                 <>
                   <div className="starter-actions">
                     {onOpenVoiceStudio && (
                       <button type="button" className="starter-pill" onClick={onOpenVoiceStudio}>
-                        <Icon name="headphones" size={14} /> Open Voice &amp; Video Studio
+                        <Icon name="headphones" size={14} /> Voice &amp; video
                       </button>
                     )}
                     {onOpenComputerWorkspace && (
                       <button type="button" className="starter-pill" onClick={onOpenComputerWorkspace}>
-                        <Icon name="desktop" size={14} /> Open Cloud Computer
+                        <Icon name="desktop" size={14} /> Cloud computer
                       </button>
                     )}
                   </div>
@@ -373,7 +389,7 @@ export function Thread({
                           <Icon name={item.icon} size={15} />
                           {item.title}
                         </div>
-                        <span>{item.summary}</span>
+                        <Icon name="arrow" size={14} />
                       </button>
                     ))}
                   </div>
@@ -395,8 +411,7 @@ export function Thread({
               )}
               {shown.map((event) => {
                 const turn = anchored.get(event.id);
-                if (!turn && event.role === "assistant" && !event.call && event.modality !== "TOOL" && !event.source_session_id)
-                  return null;
+                const reportRun = feedbackRun(viewer, session, event);
                 const control =
                   !archived &&
                   session.lineage_revision != null &&
@@ -404,20 +419,24 @@ export function Thread({
                   event.modality !== "TOOL" &&
                   event.modality !== "COMPACTION_SUMMARY";
                 return (
-                  <div className="turn-block" key={event.id}>
+                  <div className={"turn-block" + (event.id === located ? " located" : "")} key={event.message_id ?? event.id}
+                    ref={event.id === located ? target : undefined} tabIndex={event.personal_pulse ? -1 : undefined}>
                     {turn ? (
-                      <RichResponse turn={turn} session={session.id} agent={assistant} onCanvas={changeCanvas} />
+                      <RichResponse turn={turn} fallbackText={event.text} session={session.id} agent={assistant} onCanvas={changeCanvas} />
                     ) : (
-                      <HistoryLine event={event} session={session.id} agent={assistant} projectedTools={projectedTools} />
+                      <HistoryLine event={event} session={session.id} agent={assistant} calls={receipts.get(event.id)} />
                     )}
-                    {control && (
-                      <div className="turn-controls">
-                        <button className="text-btn" onClick={() => setTimeline({ seq: event.seq_no, kind: "fork" })}>
-                          Fork from here
-                        </button>
-                        <button className="text-btn" onClick={() => setTimeline({ seq: event.seq_no, kind: "rewind" })}>
-                          Rewind to here
-                        </button>
+                    {(control || reportRun) && (
+                      <div className={"turn-controls" + (reportRun ? " with-feedback" : "")}>
+                        {reportRun && <ReplyFeedback key={reportRun} run={reportRun} />}
+                        {control && <>
+                          <button className="text-btn" onClick={() => setTimeline({ seq: event.seq_no, kind: "fork" })}>
+                            Fork from here
+                          </button>
+                          <button className="text-btn" onClick={() => setTimeline({ seq: event.seq_no, kind: "rewind" })}>
+                            Rewind to here
+                          </button>
+                        </>}
                       </div>
                     )}
                   </div>
@@ -464,6 +483,7 @@ export function Thread({
             <p className="muted">Archived session</p>
           ) : (
             <Composer
+              loopback={loopback}
               session={session.id}
               agent={agent}
               primary={primary}
@@ -533,7 +553,7 @@ export function Thread({
         <ComputerDrawer
           sessionId={session.id}
           onClose={() => setComputer(false)}
-          logs={[...historicalActions, ...liveActions].slice(-64)}
+          logs={logs}
         />
       )}
     </div>

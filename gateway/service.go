@@ -49,6 +49,7 @@ import (
 type service struct {
 	oidc                  *oidcService
 	connectorVault        *connectorVault
+	githubIssueHooks      map[string]githubIssueHook
 	channels              *channelService
 	drills                *drillRouter
 	shadowOnly            bool
@@ -57,6 +58,7 @@ type service struct {
 	plugins               *plugin.Registry
 	extensions            extstore.Store
 	standaloneMCP         extstore.MemoryMCPHub
+	outboundMCP           *mcpComposite
 	pulseHost             *scheduler.Host
 	interopLedger         quota.Ledger
 	interopPolicy         interopPolicyStore
@@ -87,6 +89,8 @@ type service struct {
 	skillCatalog          *skills.Registry
 	importedSkills        importedSkillStore
 	evalReports           evalstorage.Repository
+	evalJobs              *agentEvalWorker
+	toolContinuationMode  string
 	evalRedactions        []*regexp.Regexp
 	callRooms             realtime.Rooms
 	roomSigner            *liveKitSigner
@@ -110,6 +114,7 @@ type service struct {
 	media                 mediaVolume
 	db                    *sql.DB
 	lockDB                *sql.DB
+	stopLockMetrics       func()
 	cache                 *redis.Client
 	stopSkillWatch        context.CancelFunc
 }
@@ -208,8 +213,14 @@ func (s *service) close() {
 	if s.brain != nil {
 		s.brain.client.CloseIdleConnections()
 	}
+	if s.evalJobs != nil && s.evalJobs.stop != nil {
+		s.evalJobs.stop()
+	}
 	if s.kernel != nil {
 		s.kernel.Close()
+	}
+	if s.outboundMCP != nil {
+		s.outboundMCP.remote.Close()
 	}
 	if s.plugins != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -221,6 +232,9 @@ func (s *service) close() {
 	}
 	if s.cache != nil {
 		_ = s.cache.Close()
+	}
+	if s.stopLockMetrics != nil {
+		s.stopLockMetrics()
 	}
 	if s.lockDB != nil {
 		_ = s.lockDB.Close()
@@ -267,8 +281,9 @@ func (s *service) storage(ctx context.Context, getenv func(string) string) error
 	if err != nil {
 		return errors.New("invalid database admission settings")
 	}
-	s.lockDB.SetMaxOpenConns(32)
-	s.lockDB.SetMaxIdleConns(4)
+	if err := s.configureSessionLocks(ctx, getenv); err != nil {
+		return err
+	}
 	if lockDSN != dsn {
 		if err := lifecycle.CheckSchema(probe, s.lockDB, driver); err != nil {
 			return err
@@ -304,7 +319,6 @@ func (s *service) storage(ctx context.Context, getenv func(string) string) error
 	pg := store.NewPostgres(db)
 	s.agents = agentreg.NewPostgres(db)
 	s.runs, s.workbenchHistory = pg, pg
-	s.admission = store.NewPostgresAdmission(s.lockDB)
 	if s.objects == nil {
 		return errors.New("postgres storage requires object_storage for durable artifacts")
 	}
@@ -601,10 +615,11 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		worker.ToolNames = append(worker.ToolNames, web.names()...)
 		worker.ToolNames = append(worker.ToolNames, connectors.names()...)
 	}
-	operational, err := configuredMCP(cfg, operationalTools{hands: s.hands, web: web, connectors: connectors})
+	operational, err := configureMCP(cfg, operationalTools{hands: s.hands, web: web, connectors: connectors}, s)
 	if err != nil {
 		return nil, err
 	}
+	s.outboundMCP, _ = operational.(*mcpComposite)
 	var projected store.Repository = s.repo
 	var spawn func(context.Context, harness.Session, harness.SessionEvent, engine.SpawnRequest) (harness.Session, error)
 	var callBrain *brainClient
@@ -645,6 +660,7 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		MaxCrashTakeovers: cfg.Durable.MaxCrashTakeovers,
 		SpawnRemote:       spawn, Artifacts: s.artifacts,
 		MaxWorkers: cfg.Dispatch.MaxWorkers, QueueCapacity: cfg.Dispatch.QueueCapacity,
+		TenantMaxWorkers: cfg.Dispatch.TenantMaxWorkers, ClusterMaxWorkers: cfg.Dispatch.ClusterMaxWorkers,
 		ActiveToolThreshold: cfg.ContextPolicy.ActiveToolThreshold, MaxInlineToolBytes: cfg.ContextPolicy.MaxInlineToolBytes,
 		KeepFullToolTurns: cfg.ContextPolicy.KeepFullToolTurns, LeaseTTLTurns: cfg.ContextPolicy.LeaseTTLTurns,
 		Store: projected, Memory: s.repo, Admission: s.admission,
@@ -654,8 +670,25 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 			return store.Compact(ctx, s.repo, session, p.WindowPolicy(), engine.MeteredCompactor(compactor))
 		},
 	}
+	if roles.Harness {
+		s.toolContinuationMode, err = cfg.runtimeCheckpoints(&options, os.Getenv)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var ready *scheduler.ReadyBus
 	if s.cache != nil && runStore != nil {
 		options.Liveness = store.NewRedisCache(s.cache)
+		if cfg.Storage.Driver == "postgres" {
+			ready, err = scheduler.NewReadyBus(s.cache, cfg.Scheduler)
+			if err != nil {
+				return nil, err
+			}
+			options.NotifyReady = ready.Enqueue
+			if ready.Streams() && options.RunPollInterval == 0 {
+				options.RunPollInterval = time.Second
+			}
+		}
 	}
 	if callBrain != nil {
 		options.Agents = remoteAgentRegistry{callBrain}
@@ -725,7 +758,8 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		return nil, err
 	}
 	s.budget.SetWorkerLoad(s.kernel.WorkerLoad)
-	s.subscribeReady(ctx)
+	s.subscribeReady(ctx, ready)
+	s.startAgentEvalJobs(ctx, c)
 	if cfg.Storage.Driver == "postgres" {
 		role := "lamp-runtime"
 		if !roles.Harness {

@@ -30,6 +30,11 @@ type responsesToolStream struct {
 }
 
 type responsesStream struct {
+	req              model.ChatRequest
+	summaries        bool
+	completed        map[int]responsesOutput
+	completedBytes   int
+	incompleteLayout bool
 	calls            map[int]*responsesToolStream
 	order            []int
 	argumentBytes    int
@@ -45,14 +50,19 @@ func (p *ResponsesClient) Stream(ctx context.Context, req model.ChatRequest, emi
 	}
 	ctx, observation := model.ObserveChat(ctx, req, "openai", p.client.endpoint.Model)
 	defer func() { observation.End(err) }()
+	client, err := p.turn(ctx, &req)
+	if err != nil {
+		return err
+	}
 	body, err := p.body(req, true)
 	if err != nil {
 		return err
 	}
 	return p.client.endpoint.FirstTokenStream(ctx, emit, func(ctx context.Context, callback func(model.ChatDelta) error) error {
-		return p.client.request(ctx, "openai-responses", "/responses", body, func(ctx context.Context, b io.Reader) error {
-			state := responsesStream{calls: make(map[int]*responsesToolStream)}
+		return client.request(ctx, "openai-responses", "/responses", body, func(ctx context.Context, b io.Reader) error {
+			state := responsesStream{calls: make(map[int]*responsesToolStream), req: req}
 			if p.client.endpoint.ExposeReasoningSummary {
+				state.summaries = true
 				state.summaryRemaining = maxPublicSummaryBytes
 			}
 			err := readSSE(b, func(data []byte) error {
@@ -62,6 +72,9 @@ func (p *ResponsesClient) Stream(ctx context.Context, req model.ChatRequest, emi
 				var event responsesEvent
 				if err := json.Unmarshal(data, &event); err != nil {
 					return fault.New(fault.InternalInvariant, err)
+				}
+				if event.Type == "response.output_item.done" && event.Item.Type != "function_call" {
+					state.rememberCompleted(event, len(data))
 				}
 				d, terminal, err := state.event(event, p.client.endpoint.Pricing)
 				if d.Text != "" || d.PublicSummary != "" || len(d.Tools) != 0 || d.Usage != nil || d.FinishReason != "" {
@@ -193,6 +206,9 @@ func (s *responsesStream) finish(e responsesEvent, pricing *model.TokenPricing) 
 			item.Arguments = call.args.String()
 			r.Output = append(r.Output, item)
 		}
+		if merged := s.mergeCompleted(r.Output); merged != nil {
+			r.Output = merged
+		}
 	} else if finish == "stop" {
 		for index, call := range s.calls {
 			if index >= len(r.Output) || !call.matches(r.Output[index]) {
@@ -211,6 +227,7 @@ func (s *responsesStream) finish(e responsesEvent, pricing *model.TokenPricing) 
 	if len(calls) != 0 {
 		d.ToolCalls = calls
 		d.FinishReason = "tool_calls"
+		d.Continuation = r.continuation(s.req, text, calls, s.summaries)
 	}
 	return d, nil
 }

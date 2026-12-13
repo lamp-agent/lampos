@@ -1,4 +1,5 @@
 import { api, errorMessage, GatewayError } from "../../lib/gateway";
+import type { Snapshot } from "../../lib/connectorSnapshots";
 
 export const triggerKinds = {
   CRON: "Schedule",
@@ -8,6 +9,10 @@ export const triggerKinds = {
 
 export type TriggerKind = keyof typeof triggerKinds;
 type MisfirePolicy = "FIRE_ONCE_NOW" | "SKIP_MISSED";
+export type PulseMode = "scheduled" | "configuration" | "unverified";
+
+export const configurationNotice = "Configuration only. These triggers never run, cannot receive events and disappear on restart.";
+export const personalNotice = "Personal subscriptions analyze your instruction, an optional snapshot or an event. They cannot send email or write to connected apps.";
 
 export interface TriggerSpec {
   agent_id: string;
@@ -15,6 +20,7 @@ export interface TriggerSpec {
   kind: TriggerKind;
   instruction: string;
   cron?: string;
+  snapshot?: Snapshot;
   timezone?: string;
   misfire_policy?: MisfirePolicy;
   max_catchup_seconds?: number;
@@ -44,7 +50,9 @@ export function pulseError(error: unknown) {
       case 400: return "Review the trigger settings and try again.";
       case 403: return "The workspace denied this request.";
       case 404: return "The trigger or target session could not be found.";
-      case 409: return "The trigger could not accept this change. Refresh its status before trying again.";
+      case 409: return error.message === "trigger_pending_events"
+        ? "This stream has pending events. Wait for processing to finish or cancel the trigger before changing its instructions or signing key."
+        : "The trigger could not accept this change. Refresh its status before trying again.";
       case 412: return "This trigger changed. Load the latest revision before trying again.";
       case 413: return "The request must fit within 64 KiB.";
       case 429: return "The event queue is full. Try again shortly.";

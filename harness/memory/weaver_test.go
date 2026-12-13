@@ -417,12 +417,12 @@ func checkFactIntervals(t *testing.T, db *sql.DB, repo *store.Postgres) {
 		t.Fatal(err)
 	}
 	before := lookup(false)
-	weave(2, memory.Operation{Type: "SUPERSEDE_FACT", TargetMemoryID: before["compass north"].ID, Content: "compass northeast"},
+	weave(2, memory.Operation{Type: "SUPERSEDE_FACT", TargetMemoryID: before["compass north"].ID, Content: "compass northeast", Reason: "duplicate"},
 		memory.Operation{Type: "SUPERSEDE_FACT", TargetMemoryID: before["compass south"].ID, Content: " COMPASS EAST "},
 		memory.Operation{Type: "RETRACT_FACT", TargetMemoryID: before["compass west"].ID, Reason: "user correction"})
 	history, active := lookup(true), lookup(false)
 	former, latest := history["compass north"], active["compass northeast"]
-	if len(history) != 5 || len(active) != 2 || former.SupersededByID != latest.ID || former.SupersededAt == nil ||
+	if len(history) != 5 || len(active) != 2 || former.SupersededByID != latest.ID || former.SupersededAt == nil || former.RetractionReason != "" ||
 		former.SupersededAt.Before(former.ValidFrom) || !former.SupersededAt.Equal(latest.ValidFrom) {
 		t.Fatalf("invalid replacement interval: %+v -> %+v", former, latest)
 	}

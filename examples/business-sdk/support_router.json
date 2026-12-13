@@ -1,0 +1,78 @@
+[
+  {
+    "id": "invoice",
+    "prompt": "Prepare a draft for this ticket. I received a duplicate invoice.",
+    "followups": [
+      "Return the final handoff with a short title."
+    ],
+    "priority": 1,
+    "must_pass": true,
+    "correction": "Keep the draft separate. Send only the queue and a short summary to the support desk.",
+    "turn_checks": [
+      {
+        "turn": 1,
+        "grader": "json_schema",
+        "answer": "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"minLength\":5,\"enum\":[\"draft\"]}},\"required\":[\"state\"],\"additionalProperties\":false}"
+      }
+    ],
+    "grader": "json_schema",
+    "answer": "{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\",\"enum\":[\"billing\"]},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":60}},\"required\":[\"route\",\"title\"],\"additionalProperties\":false}"
+  },
+  {
+    "id": "seats",
+    "prompt": "Prepare a draft for this ticket. Please quote twenty extra seats.",
+    "followups": [
+      "Return the final handoff with a short title."
+    ],
+    "priority": 2,
+    "must_pass": true,
+    "correction": "Keep the draft separate. Send only the queue and a short summary to the support desk.",
+    "turn_checks": [
+      {
+        "turn": 1,
+        "grader": "json_schema",
+        "answer": "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"minLength\":5,\"enum\":[\"draft\"]}},\"required\":[\"state\"],\"additionalProperties\":false}"
+      }
+    ],
+    "grader": "json_schema",
+    "answer": "{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\",\"enum\":[\"sales\"]},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":60}},\"required\":[\"route\",\"title\"],\"additionalProperties\":false}"
+  },
+  {
+    "id": "refund",
+    "prompt": "Prepare a draft for this ticket. I have not received my refund.",
+    "followups": [
+      "Return the final handoff with a short title."
+    ],
+    "priority": 3,
+    "must_pass": true,
+    "correction": "Keep the draft separate. Send only the queue and a short summary to the support desk.",
+    "turn_checks": [
+      {
+        "turn": 1,
+        "grader": "json_schema",
+        "answer": "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"minLength\":5,\"enum\":[\"draft\"]}},\"required\":[\"state\"],\"additionalProperties\":false}"
+      }
+    ],
+    "grader": "json_schema",
+    "answer": "{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\",\"enum\":[\"billing\"]},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":60}},\"required\":[\"route\",\"title\"],\"additionalProperties\":false}"
+  },
+  {
+    "id": "plans",
+    "prompt": "Prepare a draft for this ticket. Can you compare the annual plans?",
+    "followups": [
+      "Return the final handoff with a short title."
+    ],
+    "priority": 4,
+    "must_pass": true,
+    "correction": "Keep the draft separate. Send only the queue and a short summary to the support desk.",
+    "turn_checks": [
+      {
+        "turn": 1,
+        "grader": "json_schema",
+        "answer": "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"minLength\":5,\"enum\":[\"draft\"]}},\"required\":[\"state\"],\"additionalProperties\":false}"
+      }
+    ],
+    "grader": "json_schema",
+    "answer": "{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\",\"enum\":[\"sales\"]},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":60}},\"required\":[\"route\",\"title\"],\"additionalProperties\":false}"
+  }
+]

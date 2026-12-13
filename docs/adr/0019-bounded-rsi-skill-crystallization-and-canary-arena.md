@@ -10,7 +10,7 @@ An Agent's creator can opt into an offline improvement loop. Runtime executes an
 | Mine | Scheduler admits an `EVOLUTION_CYCLE` at the configured threshold. The worker clusters repeated signals by episode and kind. A negative or corrected episode with owner resolution can supply a rubric case with the original prompt, failed attempt, and human correction. Unresolved signals still count toward diagnostics. |
 | Synthesize | The `evolution.architect` provider receives bounded, scrubbed training evidence. It proposes two or three changes per generation. The worker validates each against the immutable parent and policy, then persists the diagnosis, case IDs, candidate versions, diffs and skill digests. |
 | Evaluate | Each baseline and candidate faces the same targeted cases and six embedded anchors. Each case runs three times. The isolated `eval.judge` grades rubric cases. Stored scorecards record reliability, security controls, token cost, p95 latency and reasons for a rejection. |
-| Roll out | A passing winner enters `PENDING_APPROVAL` or goes directly to `CANARY_ACTIVE`. Live cohort outcomes drive an atomic promotion or rollback. A failed gate leaves the baseline in service. |
+| Roll out | A passing winner enters `PENDING_APPROVAL` or goes directly to `CANARY_ACTIVE`. Activation requires independent coverage for executable changes. Live cohort outcomes drive an atomic promotion or rollback. A failed gate leaves the baseline in service. |
 
 Private and public Agents owned by a person are eligible. For a public Agent the creator's own authorized personal episodes can supply replay cases. Other installations in the creator's tenant contribute counts of runs, failures and friction for rollout monitoring. Their conversations cannot supply replay text or answer keys. System Agents without a user owner remain operator-published.
 
@@ -18,7 +18,13 @@ Private and public Agents owned by a person are eligible. For a public Agent the
 
 Each admitted blueprint receives a fresh revision and parent reference. PostgreSQL protects the blueprint contents while permitting lifecycle and revocation metadata to change. The candidate may refine its system instructions and examples for granted tools, tune supported defaults within the parent's limits, or add a verified skill. The worker rederives the diff from the parent when admitting the proposal. A change to the sandbox, network boundary, MCP grants, identities or tools outside the parent's authority is rejected.
 
-The skill synthesizer packages `SKILL.md`, references and scripts with the deterministic skill bundler. The reviewed line trimming and order-preserving string deduplication transforms remain available. A programmable Python skill must pass the static allowlist and match the expected JSON for every supplied test before its immutable SHA-256 object can be published. Static prefix changes must fit both the estimated text-token and UTF-8 byte budgets. The arena independently checks token usage from actual trial receipts.
+The optional `prompt_guidance` string creates or replaces one terminal section, delimited by `\n\n<rsi>\n` and `\n</rsi>`. Using this exact marker in a published prompt designates the section as editable. The creator's preceding text remains fixed. Empty guidance removes an existing section. Guidance is limited to 4,096 UTF-8 bytes. Nested or ambiguous markers are rejected. Legacy `prompt_append` cannot be combined with a managed section. Static prefix changes must fit both the estimated text-token and UTF-8 byte budgets. Shrinking the section grants no extra budget for other changes.
+
+The skill synthesizer packages `SKILL.md`, references and scripts with the deterministic skill bundler. A programmable Python skill must pass the static allowlist and match the expected JSON for every supplied test before its immutable SHA-256 object can be published. The arena independently checks token usage from actual trial receipts.
+
+Check `execution_status` as well as `gate_verdict`. For the reviewed `trim_lines` and `unique_strings` transforms, Evolved verifies the named CAS bundle against its digest and reviewed source, then runs three fixed cases in separate Linux sandboxes. A successful `ISOLATED_TRANSFORM` receipt covers only that transform. It makes no desktop replay claim. Verification failure rejects the candidate.
+
+Browser workflows, programmable scripts and harvested episodes listing `computer_*` or `run_skill_script` require independent execution evidence that the text runner cannot supply. Even a mounted capability can trigger this conservative exclusion. The worker never connects to a live personal workspace. `GUIDANCE_ONLY` proposals in `SUGGEST_ONLY` remain inspectable and can be declined. They cannot be approved, and automatic campaigns reject them. This also applies to previously pending proposals lacking the required receipt. Re-run a campaign after execution coverage becomes available. Existing active assignments are unaffected.
 
 The mutator has no file or network access of its own and cannot import the graders or anchor catalog. Only the arena reads the embedded anchors using the Phase 18 runner. Security trials require successful authorized controls as well as correctly denied operations. Missing evidence, an unmet targeted gain, a drop in anchor `pass^3` beyond tolerance, any security control failure, or excess cost or latency disqualifies a candidate. For suites with at least four cases, a deterministic ID hash assigns approximately a quarter to a hidden holdout. A drop on that holdout also disqualifies the candidate.
 
@@ -27,6 +33,10 @@ The arena ranks passing candidates on targeted reliability, token use, p95 laten
 ## Session assignment and authority
 
 The creator's evolution policy is disabled by default. During an experiment the registry assigns a new eligible session by a deterministic hash of the user and session IDs. A session keeps its assigned behavioral revision across turns and ordinary canary promotion. Current installation, tenant, deployment and Agent authority are still checked at use, including delegated work. Candidate and rejected versions cannot serve normal traffic.
+
+For a single-user comparison, install the Agent, open an active canary in **Agent Hub → Evolution Lab** and choose **Create comparison tasks**. The creator can also send an empty POST to `/bff/v1/agents/{agent_id}/evolution/{campaign_id}/start-trial`. The returned campaign's `trial` object contains one stable task ID for each revision. Retries reuse the pair. Creation copies no history, changes no primary assignment, runs no model and adds no evidence. Use comparable, low-impact prompts in both tasks. They have separate conversations but share the owner's live permissions, eligible memory, files and tools. Each can have real side effects. Archiving either task makes the pair unavailable. Normal eligible sessions still contribute.
+
+Trial counts cover all enrolled terminal outcomes in each cohort. They include failures. One user's repeated observations can be correlated and should not be interpreted as independent population evidence. The statistical gates remain unchanged. Optional `max_canary_days` sets a watchdog rollback deadline measured from activation in 24-hour periods on PostgreSQL's clock. Values 1–365 enable the deadline. Zero or omission preserves open-ended observation. The Lab proposes 30 days when first enabling a policy. Reaching the deadline never implies promotion.
 
 A rollback revokes the canary in one transaction. New sessions and subsequent executions in previously assigned canary sessions use the active baseline. The original allocation remains available for audit. Workload passports for the revoked revision fail their next authorization check. Turning evolution off or manually publishing also ends the experiment and returns sessions to ordinary current-revision resolution. This preserves the existing manual publishing behavior for Agents outside an experiment.
 
@@ -65,6 +75,7 @@ A creator can use **Agent Hub → Evolution Lab** or authenticate `lamp-eval` to
   "max_latency_growth_pct": 50,
   "canary_traffic_pct": 10,
   "min_canary_runs": 20,
+  "max_canary_days": 30,
   "statistical_gate": true,
   "max_friction_rate_delta": 0.05
 }

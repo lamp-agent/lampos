@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lib/pq"
@@ -16,20 +17,63 @@ const (
 	maxGraphEdges = 512
 )
 
+// A graph fact can be recalled without appearing in the top-ranked documents.
+// Check the source before expanding either hop, including in history mode.
+const edgeEvidence = `m.forgotten_at IS NULL AND (m.source_memory_id IS NULL OR EXISTS (
+ SELECT 1 FROM memories f WHERE f.id=m.source_memory_id AND f.dot_id=m.dot_id
+ AND f.scope=m.scope AND f.agent_id IS NOT DISTINCT FROM m.agent_id
+ AND f.forgotten_at IS NULL AND ($9 OR f.superseded_at IS NULL)))`
+
+// Older nodes do not record separate provenance for their summary or
+// aliases. A shared endpoint may still have other good edges. Preserve
+// its identity but wait for fresh evidence before using derived metadata.
+const entityMetadataCurrent = `NOT EXISTS (SELECT FROM memory_edges gone
+ WHERE gone.dot_id=m.dot_id AND gone.forgotten_at>=m.updated_at
+ AND (gone.source_entity_id=m.id OR gone.target_entity_id=m.id))`
+
+const retainedEntity = `(` + entityMetadataCurrent + ` OR EXISTS (SELECT FROM memory_edges kept
+ WHERE kept.dot_id=m.dot_id AND kept.forgotten_at IS NULL
+ AND (kept.source_entity_id=m.id OR kept.target_entity_id=m.id)))`
+
+const edgeRange = `($11::text='' OR
+ ($11='valid' AND m.valid_from<$13::timestamptz AND (m.valid_to IS NULL OR m.valid_to>$12::timestamptz)) OR
+ ($11='recorded' AND m.ingested_at>=$12 AND m.ingested_at<$13) OR
+ ($11='evidence' AND EXISTS (SELECT 1 FROM memories f JOIN sessions ss ON ss.id=f.source_session_id AND ss.dot_id=f.dot_id
+   JOIN session_events ev ON ev.session_id=ss.id AND ev.seq_no BETWEEN f.source_start_seq AND f.source_end_seq
+   WHERE f.id=m.source_memory_id AND f.dot_id=m.dot_id AND ev.created_at>=$12 AND ev.created_at<$13)))`
+
 // Apply the same visibility expression to edges and both endpoints before
 // expanding either direction. A visible edge cannot bridge a hidden entity.
 const graphNeighborhood = `WITH owner AS (` + authorized + ` AND s.dot_id=$10),
  terms AS (SELECT string_agg(q, ' | ')::tsquery AS q FROM
    (SELECT DISTINCT plainto_tsquery('simple', t)::text AS q FROM unnest($8::text[]) t) words WHERE q<>''),
- seed_matches AS (
-   SELECT m.id, m.normalized_name=ANY($7::text[]) AS exact,
-     ts_rank_cd(to_tsvector('simple', m.canonical_name || ' ' || m.summary), terms.q) AS rank
+ seed_entities AS NOT MATERIALIZED (
+   SELECT m.id,m.canonical_name,m.normalized_name,
+     CASE WHEN ` + entityMetadataCurrent + ` THEN m.summary ELSE '' END AS summary,
+     CASE WHEN ` + entityMetadataCurrent + ` THEN m.normalized_aliases ELSE '{}'::text[] END AS normalized_aliases
    FROM owner JOIN memory_entities m ON m.dot_id=owner.dot_id CROSS JOIN terms
-   WHERE ` + memoryVisibility + ` AND
-     (m.normalized_name=ANY($7::text[]) OR to_tsvector('simple', m.canonical_name || ' ' || m.summary) @@ terms.q)
+   WHERE ` + memoryVisibility + ` AND ` + retainedEntity + `
+     AND (m.normalized_name=ANY($7::text[]) OR m.normalized_aliases && $7::text[] OR to_tsvector('simple', m.canonical_name || ' ' || m.summary) @@ terms.q)
+ ),
+ seed_matches AS (
+   SELECT m.id, (m.normalized_name=ANY($7::text[]) OR m.normalized_aliases && $7::text[]) AS exact,
+     ts_rank_cd(to_tsvector('simple', m.canonical_name || ' ' || m.summary), terms.q) AS rank
+   FROM seed_entities m CROSS JOIN terms
+   WHERE
+     (m.normalized_name=ANY($7::text[]) OR m.normalized_aliases && $7::text[] OR to_tsvector('simple', m.canonical_name || ' ' || m.summary) @@ terms.q)
    ORDER BY exact DESC, rank DESC NULLS LAST, m.id LIMIT 16
  ),
- seeds AS (SELECT id FROM seed_matches WHERE exact OR NOT EXISTS (SELECT 1 FROM seed_matches WHERE exact)),
+ -- Never expand weak semantic neighbors when a name or alias matched.
+ semantic_seeds AS (
+   SELECT candidate.id FROM owner CROSS JOIN LATERAL (
+     SELECT m.id, v.embedding <=> l2_normalize($14::vector)::halfvec AS distance
+     FROM memory_entities m JOIN memory_entity_vectors v ON v.entity_id=m.id
+     WHERE m.dot_id=owner.dot_id AND ` + memoryVisibility + ` AND ` + retainedEntity + ` AND $14::vector IS NOT NULL
+     ORDER BY distance LIMIT 4
+   ) candidate WHERE candidate.distance<0.3 AND NOT EXISTS (SELECT FROM seed_matches WHERE exact)
+ ),
+ seeds AS (SELECT id FROM seed_matches WHERE exact OR NOT EXISTS (SELECT 1 FROM seed_matches WHERE exact)
+    UNION SELECT id FROM semantic_seeds),
  visible_entities AS NOT MATERIALIZED (
    SELECT m.id,m.dot_id,m.salience FROM owner JOIN memory_entities m ON m.dot_id=owner.dot_id WHERE ` + memoryVisibility + `
  ),
@@ -38,7 +82,7 @@ const graphNeighborhood = `WITH owner AS (` + authorized + ` AND s.dot_id=$10),
    FROM owner JOIN memory_edges m ON m.dot_id=owner.dot_id
    JOIN visible_entities a ON a.id=m.source_entity_id AND a.dot_id=m.dot_id
    JOIN visible_entities b ON b.id=m.target_entity_id AND b.dot_id=m.dot_id
-   WHERE ` + memoryVisibility + ` AND ($9 OR (m.invalidated_at IS NULL
+   WHERE ` + memoryVisibility + ` AND ` + edgeEvidence + ` AND ` + edgeRange + ` AND ($9 OR (m.invalidated_at IS NULL
      AND m.valid_from<=statement_timestamp() AND (m.valid_to IS NULL OR m.valid_to>statement_timestamp())))
  ),
  hop1 AS (
@@ -96,6 +140,25 @@ func graphSeedNames(text string) []string {
 			names = append(names, strings.Join(words[i:end], " "))
 		}
 	}
+	// Han aliases can occur inside an unsegmented sentence. Keep the
+	// n-gram expansion bounded independently of the input length.
+	for _, word := range words {
+		chars := []rune(word)
+		for i, c := range chars {
+			if !unicode.Is(unicode.Han, c) {
+				continue
+			}
+			for j := i + 2; j <= min(i+8, len(chars)); j++ {
+				if !unicode.Is(unicode.Han, chars[j-1]) {
+					break
+				}
+				if len(names) >= 512 {
+					return names
+				}
+				names = append(names, string(chars[i:j]))
+			}
+		}
+	}
 	return names
 }
 
@@ -106,11 +169,20 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 	}
 	text = text[:min(len(text), 8192)]
 	names := graphSeedNames(text)
-	if len(names) == 0 {
+	var embedding any
+	if len(q.Embedding) == 1536 {
+		var err error
+		embedding, err = vectorParam(q.Embedding)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(names) == 0 && embedding == nil {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, graphNeighborhood,
-		append(scopeArgs(s, global), pq.Array(names), pq.Array(boundedTerms(text)), q.IncludeSupersededHistory, s.DotID)...)
+	args := append(scopeArgs(s, global), pq.Array(names), pq.Array(boundedTerms(text)), q.IncludeSupersededHistory, s.DotID)
+	args = append(args, rangeArgs(q.Range)...)
+	rows, err := tx.QueryContext(ctx, graphNeighborhood, append(args, embedding)...)
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
@@ -54,10 +55,17 @@ func connectorAAD(owner api.Scope, provider, id, purpose string) []byte {
 	return envelope.Context("user_oauth_connections/"+purpose, owner.TenantID, owner.UserID, provider, id)
 }
 
+func (s *connectorStore) tokenAAD(owner api.Scope, provider, id, purpose string) []byte {
+	if binding := s.providers[provider].binding; binding != "" {
+		purpose += "/" + binding
+	}
+	return connectorAAD(owner, provider, id, purpose)
+}
+
 func (s *connectorStore) seal(ctx context.Context, owner api.Scope, provider, id, purpose, token string) ([]byte, error) {
 	plaintext := []byte(token)
 	defer clear(plaintext)
-	return envelope.Seal(ctx, s.keys, connectorAAD(owner, provider, id, purpose), plaintext)
+	return envelope.Seal(ctx, s.keys, s.tokenAAD(owner, provider, id, purpose), plaintext)
 }
 
 type connectorRow struct {
@@ -66,14 +74,14 @@ type connectorRow struct {
 	refresh []byte
 }
 
-const connectorMetadataColumns = "c.id::text,c.provider,c.account_label,c.scopes,c.expires_at,c.status"
+const connectorMetadataColumns = "c.id::text,c.provider,c.account_label,c.scopes,c.expires_at,c.status,COALESCE(c.mcp_binding,'')"
 
 type connectorScanner interface{ Scan(...any) error }
 
 func scanConnector(scanner connectorScanner, tokens bool) (connectorRow, error) {
 	var row connectorRow
 	var scopeJSON []byte
-	args := []any{&row.ID, &row.Provider, &row.AccountLabel, &scopeJSON, &row.ExpiresAt, &row.Status}
+	args := []any{&row.ID, &row.Provider, &row.AccountLabel, &scopeJSON, &row.ExpiresAt, &row.Status, &row.mcpBinding}
 	if tokens {
 		args = append(args, &row.access, &row.refresh)
 	}
@@ -128,7 +136,15 @@ func connectorExpiry(tokens connectorTokens) *time.Time {
 	return &expiry
 }
 
-func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, label string, scopes []string, tokens connectorTokens) (connectorMetadata, error) {
+type connectorGrant struct {
+	active  string
+	revoked string
+}
+
+// Each successful authorization gets a new connection ID and fresh envelopes.
+// Refreshes preserve that identity. The owner lock makes the comparison and
+// replacement indivisible even with concurrent callbacks from other replicas.
+func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, label string, expected connectorGrant, scopes []string, tokens connectorTokens) (connectorMetadata, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return connectorMetadata{}, connectorDBError(err)
@@ -138,9 +154,16 @@ func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, lab
 	if err != nil {
 		return connectorMetadata{}, err
 	}
-	var id string
-	err = tx.QueryRowContext(ctx, `SELECT id::text FROM user_oauth_connections
-		WHERE user_id=$1 AND provider=$2 AND account_label=$3`, userID, provider, label).Scan(&id)
+	var current connectorGrant
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN status='ACTIVE' THEN id::text ELSE '' END,
+		CASE WHEN status='REVOKED' THEN id::text ELSE '' END FROM user_oauth_connections
+		WHERE user_id=$1 AND provider=$2 AND account_label=$3 FOR UPDATE`, userID, provider, label).Scan(&current.active, &current.revoked)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return connectorMetadata{}, connectorDBError(err)
+	}
+	if current != expected {
+		return connectorMetadata{}, api.ErrConflict
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM user_oauth_connections WHERE user_id=$1`, userID).Scan(&count); err != nil {
@@ -149,11 +172,9 @@ func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, lab
 		if count >= maxConnectorConnections {
 			return connectorMetadata{}, api.ErrQuotaExceeded
 		}
-		id = newUUID()
-	} else if err != nil {
-		return connectorMetadata{}, connectorDBError(err)
 	}
 
+	id := newUUID()
 	access, err := s.seal(ctx, owner, provider, id, "access", tokens.Access)
 	if err != nil {
 		return connectorMetadata{}, err
@@ -170,22 +191,76 @@ func (s *connectorStore) put(ctx context.Context, owner api.Scope, provider, lab
 	if err != nil {
 		return connectorMetadata{}, err
 	}
+	binding := s.providers[provider].binding
 	_, err = tx.ExecContext(ctx, `INSERT INTO user_oauth_connections
-		(id,user_id,provider,account_label,scopes,encrypted_access_token,encrypted_refresh_token,key_version,expires_at)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,NULLIF($7::bytea,''::bytea),$8,$9)
-		ON CONFLICT (id) DO UPDATE SET scopes=EXCLUDED.scopes, status='ACTIVE',
+		(id,user_id,provider,account_label,scopes,encrypted_access_token,encrypted_refresh_token,key_version,expires_at,mcp_binding)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,NULLIF($7::bytea,''::bytea),$8,$9,NULLIF($10::text,''))
+		ON CONFLICT (user_id,provider,account_label) DO UPDATE SET id=EXCLUDED.id, created_at=EXCLUDED.created_at,
+		scopes=EXCLUDED.scopes, status='ACTIVE', mcp_binding=EXCLUDED.mcp_binding,
 		encrypted_access_token=EXCLUDED.encrypted_access_token, encrypted_refresh_token=EXCLUDED.encrypted_refresh_token,
-		key_version=EXCLUDED.key_version, expires_at=EXCLUDED.expires_at, updated_at=clock_timestamp()
-		WHERE user_oauth_connections.user_id=EXCLUDED.user_id AND user_oauth_connections.provider=EXCLUDED.provider
-		  AND user_oauth_connections.account_label=EXCLUDED.account_label`,
-		id, userID, provider, label, string(scopeData), access, refresh, s.keys.ActiveKeyID(), expires)
+		key_version=EXCLUDED.key_version, expires_at=EXCLUDED.expires_at, updated_at=clock_timestamp()`,
+		id, userID, provider, label, string(scopeData), access, refresh, s.keys.ActiveKeyID(), expires, binding)
 	if err != nil {
 		return connectorMetadata{}, connectorDBError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return connectorMetadata{}, connectorDBError(err)
 	}
-	return connectorMetadata{id, provider, label, scopes, expires, "ACTIVE"}, nil
+	return connectorMetadata{id, provider, label, scopes, expires, "ACTIVE", binding}, nil
+}
+
+// The store returns a deterministic created_at,id order. Include all active
+// grants for the provider: removing a default can otherwise change the target
+// even if the remaining grant is untouched. Routine refreshes may update
+// expiry and ciphertext, neither of which identifies the account.
+func connectorBinding(owner api.Scope, provider string, rows []connectorMetadata) string {
+	fields := []string{"connector-bindings:v1", owner.TenantID, owner.UserID, provider}
+	for _, row := range rows {
+		if row.Provider == provider && row.Status == "ACTIVE" {
+			scopes, _ := json.Marshal(row.Scopes)
+			fields = append(fields, row.ID, row.AccountLabel, string(scopes))
+		}
+	}
+	return sha256Hex(envelope.Context(fields...))
+}
+
+func (s *connectorStore) captureBindings(ctx context.Context, owner api.Scope, names []string) (map[string]string, error) {
+	var bindings map[string]string
+	var rows []connectorMetadata
+	for _, tool := range connectorCatalog {
+		if _, enabled := s.providers[tool.provider]; !enabled || bindings[tool.provider] != "" || !slices.Contains(names, tool.definition.Name) {
+			continue
+		}
+		if bindings == nil {
+			var err error
+			rows, err = s.list(ctx, owner)
+			if err != nil {
+				return nil, err
+			}
+			bindings = make(map[string]string)
+		}
+		bindings[tool.provider] = connectorBinding(owner, tool.provider, rows)
+	}
+	return bindings, nil
+}
+
+func (s *connectorStore) checkRunGrant(ctx context.Context, req vault.Request, checkpoint json.RawMessage) error {
+	var state struct {
+		Bindings map[string]string `json:"connector_bindings"`
+	}
+	// Legacy proposals carry no account binding. Never grant them a newly
+	// connected account, even when its label and scopes are identical.
+	if json.Unmarshal(checkpoint, &state) != nil || state.Bindings[req.Provider] == "" {
+		return api.ErrForbidden
+	}
+	rows, err := s.list(ctx, req.Owner)
+	if err != nil {
+		return err
+	}
+	if state.Bindings[req.Provider] != connectorBinding(req.Owner, req.Provider, rows) {
+		return api.ErrForbidden
+	}
+	return nil
 }
 
 func (s *connectorStore) revoke(ctx context.Context, owner api.Scope, id string) error {
@@ -220,7 +295,7 @@ func (s *connectorStore) Current(ctx context.Context, req vault.Request) (vault.
 	if err != nil {
 		return vault.Connection{}, err
 	}
-	if !scopesContain(provider.Scopes, row.Scopes) {
+	if row.mcpBinding != provider.binding || !scopesContain(provider.Scopes, row.Scopes) {
 		return vault.Connection{}, api.ErrForbidden
 	}
 	conn := vault.Connection{Scopes: row.Scopes, Revision: row.access}
@@ -239,7 +314,7 @@ func (s *connectorStore) Open(ctx context.Context, req vault.Request, revision [
 	if err != nil {
 		return nil, connectorDBError(err)
 	}
-	return envelope.Open(ctx, s.keys, connectorAAD(req.Owner, req.Provider, req.ConnectionID, "access"), access)
+	return envelope.Open(ctx, s.keys, s.tokenAAD(req.Owner, req.Provider, req.ConnectionID, "access"), access)
 }
 
 func (s *connectorStore) Refresh(ctx context.Context, req vault.Request, before time.Time) error {
@@ -265,6 +340,9 @@ func (s *connectorStore) Refresh(ctx context.Context, req vault.Request, before 
 	if err != nil {
 		return err
 	}
+	if row.mcpBinding != p.binding {
+		return api.ErrForbidden
+	}
 	if row.ExpiresAt == nil || row.ExpiresAt.After(before) {
 		return nil
 	}
@@ -277,7 +355,7 @@ func (s *connectorStore) Refresh(ctx context.Context, req vault.Request, before 
 	if !scopesContain(p.Scopes, row.Scopes) || !scopesContain(row.Scopes, req.Scopes) {
 		return api.ErrForbidden
 	}
-	plain, err := envelope.Open(ctx, s.keys, connectorAAD(req.Owner, req.Provider, row.ID, "refresh"), row.refresh)
+	plain, err := envelope.Open(ctx, s.keys, s.tokenAAD(req.Owner, req.Provider, row.ID, "refresh"), row.refresh)
 	if err != nil {
 		return err
 	}

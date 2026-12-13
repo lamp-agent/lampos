@@ -1,0 +1,138 @@
+# LampOS on Kubernetes
+
+Use a chart from the same release as the images. The six backend images each
+contain their own binary. The Web image resolves its BFF origin at runtime.
+Computer hosts and Edge devices run separately.
+
+## Before installation
+
+1. Prepare an empty PostgreSQL 17 database with pgvector, or back up the
+   existing database. Apply pending `deploy/postgres/migrations/*.up.sql` in
+   lexical order using a migration administrator. See the
+   [0040 upgrade guide](../../../docs/UPGRADE_0040.md) and the
+   [checkpoint upgrade procedure](../../../docs/RUN_CHECKPOINTS.md) before
+   mixing worker versions. The chart never changes the database.
+   For [business event briefings](../../../docs/RUN_CHECKPOINTS.md#business-event-briefings)
+   on a compatible schema, roll out v2-capable Runtime pods first, then
+   Scheduler, then Gateway. A single Helm upgrade does not enforce that order.
+2. Provide Valkey, an S3-compatible object store with an existing bucket,
+   a TLS ingress controller and a private service network. Use the actual TLS
+   host in `interop_public_origin`. Remove the example `realtime_public_url`
+   to use the Gateway call proxy unless a dedicated public WSS route exists.
+3. Create the namespace and `lampos-config` ConfigMap. Its `config.yaml` key
+   is the shared Gateway, Runtime, Realtime and Evolved configuration based on
+   [the production example](../../configs/lamp.production.example.yaml).
+   Its separate `scheduler.yaml` key uses the
+   [Scheduler schema](../../configs/lamp.scheduler.yaml). Configure model
+   endpoints, tool policies and regions. Store only environment references
+   for secrets. Service URLs are injected for the deployed release name.
+4. Follow [workload provisioning](../../identity/README.md). Put the public
+   `jwks.json` in ConfigMap `lampos-jwks`. Store the five private JSON keys
+   named `gateway.json`, `runtime.json`, `realtime.json`, `scheduler.json`
+   and `evolved.json` in Secret `lampos-signing-keys`. Pods mount only their
+   own signing file. The BFF receives public keys only. Do not inject the
+   equivalent signing environment variables as well.
+5. Configure the six environment Secrets below. Use a secret manager and
+   override the names through `secrets.byRole` if needed. Scope each principal
+   and credential to its operations. Supply any additional environment
+   references required by enabled features.
+
+| Secret | Required configuration |
+| --- | --- |
+| `lampos-gateway-env` | Shared Valkey, call signing key, configured personal identity and object storage references, and PostgreSQL where required by enabled features |
+| `lampos-runtime-env` | Shared PostgreSQL, Valkey, object storage, model credentials and a dedicated `LAMP_REASONING_KEYS` ring when using encrypted replay |
+| `lampos-realtime-env` | Shared PostgreSQL, Valkey, object storage, matching call signing key, realtime provider and optional LiveKit credentials |
+| `lampos-scheduler-env` | Shared PostgreSQL and Valkey, any stream signing or webhook delivery key references |
+| `lampos-evolved-env` | Shared PostgreSQL, matching object storage and evaluation provider credentials |
+| `lampos-app-env` | `LAMP_APP_POSTGRES_DSN` for the shared BFF journal, with permission to initialize the application schema |
+
+PostgreSQL services use `LAMP_POSTGRES_DSN`. When using transaction pooling,
+point `LAMP_POSTGRES_DIRECT_DSN` to the same writable primary for session
+locks and listeners. Valkey uses `LAMP_VALKEY_URL`. Gateway and Realtime
+share `LAMP_CALL_SIGNING_KEY`. Use separate credential-wrapping and private
+replay keys. Choose database pool budgets for the maximum replica count.
+
+For evolution on suites with tool fixtures, set
+`durable.tool_continuation_mode` in the shared `lampos-config` ConfigMap's
+`config.yaml`. Use `checkpoint` with the v1 writer and a valid
+`LAMP_REASONING_KEYS` ring in `lampos-runtime-env` only. Use `disabled` for
+v0 writes or a deployment without that ring. Runtime rejects a mismatch.
+Omitting the declaration leaves Runtime's automatic selection in place,
+but `lamp-evolved` fails tool-suite campaigns with
+`tool_replay_not_configured`. Drain those campaigns before changing modes
+and restart both deployments with the same declaration.
+See [the configuration matrix](../../../docs/RUN_CHECKPOINTS.md#align-tool-trials-with-runtime).
+
+The production example reserves 720 direct **lock connections only** across
+120 peak Runtime and Realtime pods, or six per pod. Size this for your own
+primary after reserving capacity for transaction clients, listeners,
+maintenance and failover. Include terminating pods and concurrent rollouts
+when setting `database.lockPool.peakReplicas`. The template rejects budgets
+below the configured autoscaling maxima plus default rolling surges. A
+database can still have insufficient capacity even if the chart renders.
+
+## Routing and observability
+
+Set `ingress.host`, `ingress.tls.secretName` and `ingress.controllerNamespace`
+for your cluster. The TLS ingress host sets Gateway's public A2A and MCP
+origin, and the browser origin on Gateway and Realtime when Web is enabled.
+When TLS terminates outside the chart, configure `interop_public_origin` and
+`workbench_origin` in `config.yaml` to match the actual HTTPS origins.
+Remove `ingress.previewWildcardHost` when preview routing
+is disabled. Set `config.edgeAdvertiseURL` only behind a real TLS endpoint
+that identifies the individual gateway replica. Direct HTTPS to the plain
+HTTP pod listener will fail.
+
+The workbench and its OAuth redirects must share one HTTPS origin. Register
+`/sso/v1/auth/oidc/<provider>/callback` for web SSO and
+`/v1/connectors/<provider>/callback` for web connectors. Only the exact
+connector callback paths go to Web, which forwards the flow proof to App
+over `/bff/v1`. Native authorization, revocation, GitHub webhooks and channel
+events continue to reach Gateway. A separate native callback client expecting
+JSON should use a dedicated Gateway origin. Preserve cookies end to end.
+The bundled NGINX annotation disables access logs on this ingress. Also
+exclude query strings from any upstream load balancer and proxy logs.
+
+The chart includes the five built-in connectors and the HTTP catalog servers
+GitHub, Linear, Notion and Sentry. For each additional OAuth MCP deployment,
+copy its `name` from the external ConfigMap into your override file. An entry
+named `project-hub` routes `/v1/connectors/mcp.project-hub/callback` to Web.
+Keep this list in sync with the ConfigMap during upgrades. This setting
+does not install a server or grant access.
+
+```yaml
+ingress:
+  mcpOAuthServers: [project-hub]
+```
+
+The production values require the Prometheus Operator ServiceMonitor CRD
+and a NetworkPolicy-capable CNI. Set `monitoring.namespace` to the actual
+scraper namespace and configure `monitoring.serviceMonitor.labels` for the
+operator selector. Only backend pods expose the named `metrics` port.
+The policies permit same-release service traffic, HTTP ingress to Gateway
+and App from the ingress namespace and metrics scrapes from the monitoring
+namespace. Add explicit rules for separate trusted consumers such as an
+external computer fleet. Audit other additive policies in the namespace.
+Disabling ServiceMonitor also disables these bundled network policies.
+
+The default monitoring exporter is metrics-only. To send traces, choose
+`monitoring.exporter=otlp_grpc` or `otlp_http` and configure the collector.
+Keep capture disabled unless authorized. The dashboard's release selector
+uses the `lamp_release` target label added by ServiceMonitor.
+The writable `/app/var` volume is ephemeral. Collect audit segments to an
+authorized retention store before recycling a pod.
+
+## Install and check
+
+```sh
+helm upgrade --install lamp ./lampos-VERSION.tgz --namespace lampos \
+  -f deploy/helm/lampos/values-production.yaml -f cluster-values.yaml \
+  --wait --timeout 10m
+kubectl get pods,svc,hpa,pdb -n lampos -l app.kubernetes.io/instance=lamp
+```
+
+Check the browser login and SSE path and inspect the Prometheus targets.
+Import [the dashboard](dashboards/lampos-overview.json) and choose the
+namespace/release. Histograms appear after the first corresponding event.
+Validate the installation against the
+[production checklist](../../../docs/PRODUCTION_READINESS_CHECKLIST.md).

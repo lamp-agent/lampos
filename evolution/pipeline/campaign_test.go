@@ -84,6 +84,9 @@ func (f *editingFixture) Complete(ctx context.Context, q providers.ChatRequest) 
 			answer = m[1]
 		}
 	case strings.Contains(all, "requested document format"):
+		if strings.Contains(all, "additionalProperties") {
+			return providers.ChatResult{}, api.ErrInvalid
+		}
 		if strings.Contains(all, "use its full lowercase name") {
 			answer = "markdown"
 			f.reads.Add(1)
@@ -93,6 +96,10 @@ func (f *editingFixture) Complete(ctx context.Context, q providers.ChatRequest) 
 			calls = []providers.ToolCall{{ID: "read-convention", Name: "load_skills", Arguments: `{"skills":[{"skill_name":"format-guide","reference_paths":["references/notes.md"]}]}`}}
 		} else {
 			answer = "md"
+		}
+		if strings.Contains(text, "JSON format field") {
+			output, _ := json.Marshal(map[string]string{"format": answer})
+			answer = string(output)
 		}
 	}
 	usage := providers.Usage{InputTokens: 120, OutputTokens: 10, TotalTokens: 130}
@@ -124,7 +131,7 @@ func (s versionedCheckpoints) SaveProposals(ctx context.Context, l wire.Lease, d
 		if err := json.Unmarshal(p.Blueprint, &v); err != nil {
 			return nil, err
 		}
-		v.Version = l.Campaign.BaselineVersion + i + 1
+		v.Version = l.Campaign.BaselineVersion + len(l.Campaign.Candidates) + i + 1
 		ps[i].Blueprint, _ = json.Marshal(v)
 	}
 	return s.checkpointStore.SaveProposals(ctx, l, diagnosis, ps)

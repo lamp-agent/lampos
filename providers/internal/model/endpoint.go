@@ -31,6 +31,8 @@ type Endpoint struct {
 	CacheControl           bool          `yaml:"cache_control"`
 	Pricing                *TokenPricing `yaml:"pricing,omitempty"`
 	ThinkingBudgetTokens   int64         `yaml:"thinking_budget_tokens,omitempty"`
+	ReasoningEffort        string        `yaml:"reasoning_effort,omitempty"`
+	AdaptiveThinking       bool          `yaml:"adaptive_thinking,omitempty"`
 	ExposeReasoningSummary bool          `yaml:"expose_reasoning_summary,omitempty"`
 	EmbeddingDimensions    int           `yaml:"embedding_dimensions,omitempty"`
 	// A composed endpoint references separately configured ASR, chat and TTS
@@ -77,6 +79,19 @@ func (e Endpoint) Validate() error {
 	}
 	if e.ThinkingBudgetTokens != 0 && (!anthropic || e.ThinkingBudgetTokens < 1024) {
 		return errors.New("thinking_budget_tokens requires Anthropic and a budget of at least 1024")
+	}
+	if e.AdaptiveThinking && (!anthropic || e.ThinkingBudgetTokens != 0) {
+		return errors.New("adaptive_thinking requires Anthropic without a manual token budget")
+	}
+	if e.ReasoningEffort != "" {
+		if !compatible && e.Protocol != "openai-responses" {
+			return errors.New("reasoning_effort requires openai-chat, openai-responses or ollama")
+		}
+		switch e.ReasoningEffort {
+		case "none", "minimal", "low", "medium", "high", "xhigh":
+		default:
+			return errors.New("reasoning_effort must be none, minimal, low, medium, high or xhigh")
+		}
 	}
 	if e.ExposeReasoningSummary && !httpChat {
 		return errors.New("expose_reasoning_summary requires a native HTTP chat endpoint")

@@ -6,7 +6,7 @@ Run the generator on a trusted Linux provisioning host with Go 1.24 or later. Us
 go run ./deploy/identity -out /secure/lamp-identity
 ```
 
-Deliver `jwks.json` to each service listed below. Set `LAMP_IDENTITY_JWKS_FILE` to its readable local path on each host. Use the deployment secret manager to inject the two variables in the matching role file into each process.
+Deliver `jwks.json` to each service listed below. Set `LAMP_IDENTITY_JWKS_FILE` to its readable local path on each host. Use the deployment secret manager to inject the two variables in the matching role file into each process. For a projected volume, use the matching private `<role>.json` file instead and set `LAMP_<ROLE>_SIGNING_KEY_FILE`. Never inject both sources.
 
 | Binary | Private env file |
 | --- | --- |

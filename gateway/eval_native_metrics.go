@@ -119,6 +119,9 @@ func (m *meteredEvalChat) record(step int, r providers.ChatRequest, calls []prov
 	if u != nil {
 		e.mu.Lock()
 		e.stepsWithUsage++
+		if ok && e.opts.trialCost != nil {
+			e.opts.trialCost.add(*u)
+		}
 		addEvalCount(&e.metrics.PromptTokens, u.InputTokens)
 		addEvalCount(&e.metrics.CompletionTokens, u.OutputTokens)
 		if u.CachedPromptTokens > 0 || u.ReportedZeroCacheHits {

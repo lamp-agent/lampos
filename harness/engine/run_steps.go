@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/plan"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/resilience/chaos"
@@ -48,6 +48,8 @@ type RunInput struct {
 	BotHopCount         int                `json:"bot_hop_count,omitempty"`
 	ExternalOrigin      *externalRunOrigin `json:"external_origin,omitempty"`
 	Events              json.RawMessage    `json:"events,omitempty"`
+	AnalysisOnly        bool               `json:"analysis_only,omitempty"`
+	SnapshotRevision    int64              `json:"snapshot_revision,omitempty"`
 	WeaveStart          uint64             `json:"weave_start_seq,omitempty"`
 	WeaveEnd            uint64             `json:"weave_end_seq,omitempty"`
 	ConsolidateMemory   bool               `json:"consolidate_memory,omitempty"`
@@ -63,6 +65,9 @@ type externalRunOrigin struct {
 type externalOriginKey struct{}
 
 type runCheckpoint struct {
+	Version             uint32          `json:"checkpoint_version,omitempty"`
+	OpaqueReasoning     json.RawMessage `json:"opaque_reasoning,omitempty"`
+	additions           map[string]json.RawMessage
 	ToolFailures        boundary.ToolFailureStreak `json:"tool_failures,omitzero"`
 	ModelRoute          providers.RoutingDecision  `json:"model_route,omitzero"`
 	InnerFailureCursor  int                        `json:"inner_failure_cursor,omitempty"`
@@ -85,16 +90,17 @@ type runCheckpoint struct {
 	InnerEffectClass    api.SideEffectClass        `json:"inner_effect_class,omitempty"`
 	ArgumentCorrection  string                     `json:"argument_correction,omitempty"`
 
-	AgentVersion           int             `json:"agent_version,omitempty"`
-	ExtensionDigest        string          `json:"extension_digest,omitempty"`
-	EvalSystemPrompt       string          `json:"eval_system_prompt,omitempty"`
-	Phase                  string          `json:"phase,omitempty"`
-	ToolIntent             *dispatchIntent `json:"tool_intent,omitempty"`
-	UncertainInnerIndex    *int            `json:"uncertain_inner_index,omitempty"`
-	UncertainInnerArgsHash string          `json:"uncertain_inner_args_hash,omitempty"`
-	UncertainInnerHash     string          `json:"uncertain_inner_hash,omitempty"`
-	CodeJobIndex           int             `json:"code_job_index,omitempty"`
-	RemoteFailures         uint8           `json:"remote_failures,omitempty"`
+	AgentVersion           int               `json:"agent_version,omitempty"`
+	ExtensionDigest        string            `json:"extension_digest,omitempty"`
+	ConnectorBindings      map[string]string `json:"connector_bindings,omitempty"`
+	EvalSystemPrompt       string            `json:"eval_system_prompt,omitempty"`
+	Phase                  string            `json:"phase,omitempty"`
+	ToolIntent             *dispatchIntent   `json:"tool_intent,omitempty"`
+	UncertainInnerIndex    *int              `json:"uncertain_inner_index,omitempty"`
+	UncertainInnerArgsHash string            `json:"uncertain_inner_args_hash,omitempty"`
+	UncertainInnerHash     string            `json:"uncertain_inner_hash,omitempty"`
+	CodeJobIndex           int               `json:"code_job_index,omitempty"`
+	RemoteFailures         uint8             `json:"remote_failures,omitempty"`
 	SummarySeq             uint64
 	WindowSeqs             []uint64
 	OriginSeq              uint64
@@ -204,7 +210,7 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 		}
 	}
 	if err == nil {
-		h.scheduler.Wake()
+		h.NotifyRunReady(ctx, owner)
 	}
 	return r, err
 }
@@ -237,20 +243,22 @@ func (h *DynamicHarness) submittedRun(ctx context.Context, s harness.Session, id
 }
 
 type runStep struct {
-	toolFailed     bool
-	analysisSource string
-	outputArtifact string
-	browser        browserEvidence
-	claimCtx       context.Context
-	toolSpan       trace.Span
-	pendingPlan    *plan.Ledger
-	definitions    []providers.ToolDefinition
-	h              *DynamicHarness
-	run            store.Run
-	session        harness.Session
-	in             RunInput
-	c              runCheckpoint
-	profile        HarnessProfile
+	replayGeneration uint64
+	replayAllowed    bool
+	toolFailed       bool
+	analysisSource   string
+	outputArtifact   string
+	browser          browserEvidence
+	claimCtx         context.Context
+	toolSpan         trace.Span
+	pendingPlan      *plan.Ledger
+	definitions      []providers.ToolDefinition
+	h                *DynamicHarness
+	run              store.Run
+	session          harness.Session
+	in               RunInput
+	c                runCheckpoint
+	profile          HarnessProfile
 }
 
 func (h *DynamicHarness) ExecuteRunStep(ctx context.Context, r store.Run) (result store.Run, runErr error) {
@@ -414,14 +422,26 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	if err := json.Unmarshal(s.run.Overrides, &overrides); err != nil {
 		return err
 	}
+	version := uint32(checkpointVersion)
+	if s.in.AnalysisOnly {
+		if err := s.validateBriefing(); err != nil {
+			return err
+		}
+		version = api.BriefingCheckpointVersion
+	}
 	if len(s.run.Checkpoint) != 0 {
-		d := json.NewDecoder(bytes.NewReader(s.run.Checkpoint))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&s.c); err != nil || d.Decode(new(json.RawMessage)) != io.EOF || s.c.validatePhase(s.run.ID) != nil {
-			return errInvalidCheckpoint
+		if err := s.c.decodeVersion(s.run.Checkpoint, s.run.ID, version); err != nil {
+			return err
 		}
 	} else if s.run.CheckpointStep != 0 {
 		return errInvalidCheckpoint
+	}
+	if s.in.AnalysisOnly {
+		if s.c.Version != api.BriefingCheckpointVersion || len(s.c.OpaqueReasoning) != 0 {
+			return errInvalidCheckpoint
+		}
+	} else if !s.h.cfg.LegacyCheckpointWrites {
+		s.c.Version = checkpointVersion
 	}
 	if (s.c.PulseStarted || len(s.c.PrivateEvents) > 0) && !s.proactive() {
 		return errInvalidCheckpoint
@@ -441,6 +461,22 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return err
 		}
 	}
+	// Retain only an authorization ceiling for the fixed read. The personal
+	// analysis profile and its passport still grant no tools to the model.
+	var snapshotTools []string
+	if s.in.SnapshotRevision != 0 {
+		if s.in.SnapshotRevision < 1 || !s.personalPulse() || s.run.Origin != store.OriginProactiveCron ||
+			s.session.ParentSessionID != "" || s.in.UntrustedInterop || len(s.in.Events) != 0 || s.h.cfg.PulseSnapshot == nil {
+			return api.ErrForbidden
+		}
+		snapshotTools = p.ToolNames
+	}
+	if s.analysisPulse() {
+		p, err = s.analysisProfile(p)
+		if err != nil {
+			return err
+		}
+	}
 	digest, err := p.extensionDigest(s.c.Calls, s.c.Offered)
 	if err != nil {
 		return err
@@ -456,7 +492,15 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	s.c.AgentVersion = p.AgentVersion
 	if !s.c.started() && s.run.Origin == store.OriginUserTurn {
 		s.c.EvalSystemPrompt = p.SystemPrompt
+		if capture := s.h.cfg.CaptureConnectorBindings; capture != nil && s.c.Version != 0 &&
+			s.session.AppID == "" && !s.in.UntrustedInterop && !s.c.InteropRestricted {
+			s.c.ConnectorBindings, err = capture(ctx, s.session.Owner, p.ToolNames)
+			if err != nil {
+				return err
+			}
+		}
 	}
+	ctx = tools.WithMCPBindings(ctx, s.c.ConnectorBindings)
 	s.session.AgentVersion = p.AgentVersion
 	s.profile = p
 	if p.routingEnabled {
@@ -574,14 +618,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return s.waitRemoteRetry(ctx, s.c.JobID)
 		}
 	}
-	window, err := s.h.recallWindow(ctx, s.run.Owner, s.run.SessionID, s.session.AgentID)
-	if err != nil {
-		return err
-	}
-	if window.Head != s.session.LastSeq || window.LineageRevision != s.session.LineageRevision {
-		return api.ErrConflict
-	}
-	window, err = s.window(ctx, window)
+	window, err := s.executionWindow(ctx)
 	if err != nil {
 		return err
 	}
@@ -592,6 +629,11 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		if !s.c.PulseStarted {
 			s.c.PulseStarted, s.c.ModelStep = true, 1
 			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
+		}
+		if s.in.SnapshotRevision != 0 {
+			if err := s.readPulseSnapshot(ctx, snapshotTools); err != nil {
+				return err
+			}
 		}
 		window, err = s.pulseWindow(window)
 		if err != nil {
@@ -649,12 +691,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		s.c.ModelStep = 1
 		return s.commit(ctx, store.RunStep{Status: store.RunRunning, Events: []harness.SessionEvent{e}}, []RuntimeEvent{{Type: "turn.started"}})
 	}
-	stepCtx, defs, err := s.h.plan(ctx, s.session, p, state, false)
+	stepCtx, defs, err := s.toolPlan(ctx, p, state)
 	if err != nil {
 		return err
-	}
-	if s.proactive() {
-		defs = proactiveDefinitions(defs)
 	}
 	if len(s.c.Calls) > 0 {
 		// Restore the scope of the original prediction after the model checkpoint.
@@ -707,7 +746,10 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		}
 		s.session.LastSeq = max(s.session.LastSeq, e.Seq)
 	}
-	history, err := s.h.history(ctx, s.session, window)
+	if !s.analysisPulse() && s.h.cfg.Continuations != nil && s.c.Version == checkpointVersion {
+		s.replayGeneration, s.replayAllowed = s.h.replayMemoryGeneration(ctx, s.session)
+	}
+	history, err := s.h.historyWithContinuations(ctx, s.session, window, s.openContinuations(ctx))
 	if err != nil {
 		return err
 	}
@@ -744,7 +786,14 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
 		}
 	}
-	messages, err := s.h.prepareModelInput(ctx, s.session, history, state, p, defs, &stepCtx, s)
+	var messages []providers.Message
+	if s.analysisPulse() {
+		// Keep the bounded projection and provenance checks, but never attach
+		// optional memory, middleware notes, or a speculative read scope.
+		messages, err = s.h.projectInput(ctx, s.session, history, state, p, defs, nil)
+	} else {
+		messages, err = s.h.prepareModelInput(ctx, s.session, history, state, p, defs, &stepCtx, s)
+	}
 	if err != nil {
 		return err
 	}
@@ -786,8 +835,23 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		return err
 	}
 	if s.proactive() {
+		// Only a single local suppression call can conclude an isolated
+		// analysis. A mixed batch is not evidence of a valid decision.
+		if s.analysisPulse() && len(reply.ToolCalls) > 1 {
+			return api.ErrForbidden
+		}
 		if handled, err := s.suppressPulse(ctx, reply, usage); handled {
 			return err
+		}
+		// Providers may return calls that were never offered. Reject those
+		// before recording any tool proposal that could later be resumed.
+		if s.analysisPulse() && len(reply.ToolCalls) != 0 {
+			return api.ErrForbidden
+		}
+		if len(reply.ToolCalls) == 0 && (len(reply.Parts) == 0 || strings.TrimSpace(reply.Parts[0].Text) == "") {
+			// An empty response is neither an explicit suppression nor a
+			// storage failure that another worker should retry.
+			return errors.New("empty proactive response")
 		}
 	}
 	s.c.PlanVerify = false
@@ -799,7 +863,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	ev := harness.SessionEvent{Role: api.Assistant, Modality: api.Text}
 	if len(reply.ToolCalls) == 0 {
 		ev.Text = reply.Parts[0].Text
-		ev.Tool = evalReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.reflexion(ctx, window.Events))
+		ev.Tool = answerReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.personalPulse(), s.reflexion(ctx, window.Events), s.feedbackRunID())
 		ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
 		ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
 		delta := store.RunStep{Status: store.RunCompleted}
@@ -816,8 +880,8 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			}
 		}
 		delta.Events = []harness.SessionEvent{ev}
-		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text}})
-		if err == nil {
+		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text, PersonalPulse: s.personalPulse()}})
+		if err == nil && !s.analysisPulse() {
 			s.h.compactCommitted(context.WithValue(ctx, postTurnMaintenanceKey{}, true), s.session)
 		}
 		return err
@@ -829,6 +893,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
 	ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
 	s.c.Calls = reply.ToolCalls
+	s.rememberContinuation(ctx, reply.Continuation)
 	s.c.Offered = nil
 	for _, d := range defs {
 		s.c.Offered = append(s.c.Offered, d.Name)
@@ -898,6 +963,21 @@ func (s *runStep) commit(ctx context.Context, delta store.RunStep, stream []Runt
 	return nil
 }
 
+// Link a direct personal answer to its producing run in the same commit.
+// Business applications already hold their own authenticated ingress receipts.
+// A replay of a projected or delegated answer must not gain feedback authority.
+func (s *runStep) feedbackRunID() string {
+	r, session := s.run, s.session
+	if r.Origin != store.OriginUserTurn || s.c.OriginSeq == 0 || r.ParentRunID != "" ||
+		r.Owner != session.Owner || r.SessionID != session.ID || r.DotID != session.DotID ||
+		session.AppID != "" || session.ParentSessionID != "" || api.IsSystemAgentID(session.AgentID) ||
+		(session.Kind != harness.Primary && session.Kind != harness.Task) || strings.HasPrefix(r.Owner.TenantID, "app.") ||
+		s.in.DrillBinding != "" || s.in.Participant != nil || s.c.InteropRestricted || s.delegatedInput() || s.inputSource() != "" {
+		return ""
+	}
+	return r.ID
+}
+
 // Bind predicted sequence numbers only when attempting the database commit.
 // If a human saved a canvas during inference, the caller can recalculate all
 // affected receipts at the new head without dispatching the model or tool again.
@@ -916,7 +996,7 @@ func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream 
 	for i := range delta.Events {
 		e := &delta.Events[i]
 		e.Owner, e.SessionID, e.DotID = s.run.Owner, s.session.ID, s.session.DotID
-		e.ID = dispatchID("run-event", s.run.ID, fmt.Sprint(s.run.CheckpointStep+1), fmt.Sprint(i))
+		e.ID = harness.RunEventID(s.run.ID, s.run.CheckpointStep+1, i)
 		if s.session.AppID != "" && e.Role == api.Assistant && (s.run.OriginEventSeq != 0 || s.proactive()) {
 			e.Participant = &api.Participant{ActorID: s.session.AgentID, ActorType: "AGENT", DisplayName: s.session.AgentID, ReplyToExternalMessageID: s.run.TriggerExternalMessageID}
 			e.ExternalMessageID = "lamp:event:" + e.ID
@@ -943,7 +1023,11 @@ func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream 
 	default:
 		checkpoint.Phase = phaseCommitted
 	}
-	raw, err := json.Marshal(checkpoint)
+	switch delta.Status {
+	case store.RunCompleted, store.RunCompletedSuppressed, store.RunFailed, store.RunCanceled:
+		checkpoint.OpaqueReasoning = nil
+	}
+	raw, err := checkpoint.encode()
 	if err != nil {
 		return err
 	}

@@ -22,11 +22,14 @@ const MaxResponse = 16 << 20
 var ErrUnavailable = errors.New("evolution service unavailable")
 
 type request struct {
-	Action string            `json:"action"`
-	Owner  api.Scope         `json:"owner"`
-	Agent  string            `json:"agent_id"`
-	ID     string            `json:"id,omitempty"`
-	Policy *evolution.Policy `json:"policy,omitempty"`
+	Action  string                     `json:"action"`
+	Owner   api.Scope                  `json:"owner"`
+	Agent   string                     `json:"agent_id"`
+	ID      string                     `json:"id,omitempty"`
+	Policy  *evolution.Policy          `json:"policy,omitempty"`
+	Suite   *evolution.AgentSuiteInput `json:"suite,omitempty"`
+	Version int                        `json:"suite_version,omitempty"`
+	Digest  string                     `json:"suite_sha256,omitempty"`
 }
 
 // NewHandler accepts a verifier for the gateway workload, scoped to the evolved audience.
@@ -45,7 +48,7 @@ func NewHandler(control evolution.Control, verify func(string) error) http.Handl
 			return
 		}
 		var in request
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&in) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || !api.ValidExternalID(in.Owner.TenantID) || !api.ValidExternalID(in.Owner.UserID) || !api.ValidAgentID(in.Agent) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -57,16 +60,25 @@ func NewHandler(control evolution.Control, verify func(string) error) http.Handl
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(value)
+		if err := json.NewEncoder(w).Encode(value); errors.Is(err, api.ErrInvalid) {
+			// A rejected response is a service failure, not a bad client input.
+			// The encoder validates the entire value before writing its body.
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 	})
 	return mux
 }
 
 func dispatch(ctx context.Context, c evolution.Control, in request) (any, error) {
-	if (in.Action == "set-policy") != (in.Policy != nil) {
+	if (in.Action == "set-policy") != (in.Policy != nil) ||
+		(in.Action == "publish-suite") != (in.Suite != nil) ||
+		(in.Action != "get-suite" && in.Action != "trigger-suite" && in.Version != 0) ||
+		(in.Action != "trigger-suite" && in.Digest != "") {
 		return nil, api.ErrInvalid
 	}
 	switch in.Action {
+	case "publish-suite", "get-suite", "list-suites", "trigger-suite":
+		return dispatchSuite(ctx, c, in)
 	case "list", "list-browser-workflows", "get-policy", "set-policy":
 		if in.ID != "" {
 			return nil, api.ErrInvalid
@@ -93,7 +105,7 @@ func dispatch(ctx context.Context, c evolution.Control, in request) (any, error)
 			return nil, err
 		}
 		return p.ConfigurePolicy(ctx, in.Owner, in.Agent, policy)
-	case "trigger", "approve", "reject", "rollback":
+	case "trigger", "approve", "reject", "rollback", "start-trial":
 		if !ValidUUID(in.ID) {
 			return nil, api.ErrInvalid
 		}
@@ -198,6 +210,10 @@ func (c *Client) call(ctx context.Context, in request, out any) error {
 
 func (c *Client) List(ctx context.Context, o api.Scope, a string) (rows []evolution.Campaign, err error) {
 	err = c.call(ctx, request{Action: "list", Owner: o, Agent: a}, &rows)
+	if err != nil {
+		// A malformed aggregate on a later row invalidates the entire page.
+		return nil, err
+	}
 	return
 }
 func (c *Client) ListBrowserWorkflows(ctx context.Context, o api.Scope, a string) (rows []evolution.BrowserWorkflowStats, err error) {
@@ -209,7 +225,7 @@ func (c *Client) Trigger(ctx context.Context, o api.Scope, a, id string) (row ev
 	return
 }
 func (c *Client) Decide(ctx context.Context, o api.Scope, a, id, action string) (row evolution.Campaign, err error) {
-	if action != "approve" && action != "reject" && action != "rollback" {
+	if action != "approve" && action != "reject" && action != "rollback" && action != "start-trial" {
 		return row, api.ErrInvalid
 	}
 	err = c.call(ctx, request{Action: action, Owner: o, Agent: a, ID: id}, &row)

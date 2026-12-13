@@ -141,6 +141,11 @@ func TestPostgresWeaveEdgeSupersession(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT id FROM memory_edges WHERE dot_id=$1 AND invalidated_at IS NULL`, s.DotID).Scan(&oldID); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate ingestion on a primary whose wall clock preceded a correction
+	// on a less advanced clock. The transaction still needs a single boundary.
+	if _, err := db.ExecContext(ctx, `UPDATE memory_edges SET ingested_at=clock_timestamp()+interval '1 hour' WHERE id=$1`, oldID); err != nil {
+		t.Fatal(err)
+	}
 	lease = evidence("I relocated to Busan in January 2025", "")
 	m.output = `{"operations":[
 		{"type":"ADD_FACT","content":"Yuna now resides in Busan"},

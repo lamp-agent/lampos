@@ -7,9 +7,12 @@ export async function readStream(session: string, after: number, signal: AbortSi
   });
   let cursor = after;
   await readFrames(response, onOpen, (id, name, payload) => {
+    signal.throwIfAborted();
     const parsed = JSON.parse(payload) as StreamEvent;
     const seq = Number(id || parsed.seq_no);
-    if (!Number.isSafeInteger(seq) || seq <= 0) throw new Error("Invalid event cursor.");
+    if (!Number.isSafeInteger(seq) || seq <= 0 || (parsed.seq_no != null && parsed.seq_no !== seq)) {
+      throw new Error("Invalid event cursor.");
+    }
     if (seq <= cursor) return;
     if (parsed.session_id !== session) throw new Error("Unexpected session in event stream.");
     if (seq !== cursor + 1) throw new Error("Event gap. Reconnecting.");

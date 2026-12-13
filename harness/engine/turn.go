@@ -196,6 +196,7 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 	if err != nil {
 		return err
 	}
+	replayGen, replayAllowed := h.replayMemoryGeneration(ctx, s)
 	input, err := h.prepareModelInput(ctx, s, messages, state, p, defs, &stepCtx, nil)
 	if err != nil {
 		return err
@@ -226,6 +227,13 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 			return err
 		}
 		if step > 1 {
+			generation, ok := h.replayMemoryGeneration(ctx, s)
+			if !ok || !replayAllowed || replayGen != generation {
+				for i := range messages {
+					messages[i].Continuation = nil
+				}
+			}
+			replayGen, replayAllowed = generation, ok
 			stepCtx, defs, err = h.plan(ctx, s, p, state, false)
 			if err != nil {
 				return err
@@ -337,6 +345,7 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 func streamModelStep(ctx context.Context, model providers.ChatProvider, req providers.ChatRequest, step int, emit func(RuntimeEvent) error, hint func(providers.ToolCall)) (providers.Message, providers.Usage, error) {
 	var text strings.Builder
 	var calls []providers.ToolCall
+	var continuation *providers.Continuation
 	var finish string
 	var usage providers.Usage
 	err := MeteredCompactor(model).Stream(ctx, req, func(delta providers.ChatDelta) error {
@@ -345,6 +354,7 @@ func streamModelStep(ctx context.Context, model providers.ChatProvider, req prov
 		}
 		if len(delta.ToolCalls) > 0 {
 			calls = append([]providers.ToolCall(nil), delta.ToolCalls...)
+			continuation = delta.Continuation
 		}
 		if delta.Usage != nil {
 			next := *delta.Usage
@@ -406,6 +416,7 @@ func streamModelStep(ctx context.Context, model providers.ChatProvider, req prov
 		if err := validateCalls(calls); err != nil {
 			return providers.Message{}, usage, err
 		}
+		reply.Continuation = continuation
 	}
 	return reply, usage, nil
 }
@@ -455,6 +466,10 @@ func (h *DynamicHarness) content(ctx context.Context, owner api.Scope, e harness
 }
 
 func (h *DynamicHarness) history(ctx context.Context, session harness.Session, w harness.Window) ([]providers.Message, error) {
+	return h.historyWithContinuations(ctx, session, w, nil)
+}
+
+func (h *DynamicHarness) historyWithContinuations(ctx context.Context, session harness.Session, w harness.Window, continuations map[string]*providers.Continuation) ([]providers.Message, error) {
 	var out []providers.Message
 	var tags = make(map[int]string)
 	if w.Summary != nil {
@@ -473,6 +488,10 @@ func (h *DynamicHarness) history(ctx context.Context, session harness.Session, w
 				return nil, fmt.Errorf("tool event %s: %w", e.ID, err)
 			}
 			msg := payload.Message
+			if msg.Role == api.Assistant && len(msg.ToolCalls) > 0 && e.SourceSessionID == "" {
+				// Call IDs can be reused. Only this run's committed batch is eligible.
+				msg.Continuation = continuations[payload.BatchID]
+			}
 			msg.UntrustedSource = payload.Activity.UntrustedSource
 			// Sessions created before artifact storage may contain large inline
 			// responses. The store derives a stable URI from the scope and bytes.

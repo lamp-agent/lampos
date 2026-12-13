@@ -92,7 +92,16 @@
 .evolution-policy button { justify-self: start; }
 .evolution-limits, .evolution-scores { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap: 12px; }
 .evolution-limits input { min-width: 0; width: 100%; }
-.evolution-campaign>header time,.evolution-scores dt { color: var(--muted); font-size: 12px; }
+.trial-progress { display: grid; gap: 12px; padding: 16px; background: linear-gradient(130deg, var(--accent-bg), var(--soft)); border: 1px solid var(--line); border-radius: 14px; }
+.trial-progress p { margin: 0; font-size: 13px; line-height: 1.55; }
+.trial-progress small { color: var(--sub); }
+.trial-progress > button { justify-self: start; }
+.trial-arms { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: 16px; }
+.trial-arms > div { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; font-size: 13px; }
+.trial-arms strong, .trial-arms button { grid-column: 1 / -1; }
+.trial-arms span { font-variant-numeric: tabular-nums; }
+.trial-arms progress { width: 100%; min-width: 0; height: 8px; border: 0; border-radius: 4px; overflow: hidden; accent-color: var(--accent); }
+.evolution-campaign>header time,.evolution-scores dt { color: var(--sub); font-size: 12px; }
 .evolution-candidate { border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
 .evolution-lineage { justify-content: start; }
 .evolution-scores dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }

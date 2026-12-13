@@ -51,6 +51,19 @@ const trimLines = `if not isinstance(value, str):
 print(json.dumps([line.strip() for line in value.splitlines() if line.strip()]))
 `
 
+// ReviewedTransform returns the exact source allowed in the offline transform
+// lane. The worker compares it with the digest-bound CAS bytes before testing.
+func ReviewedTransform(name string) (string, bool) {
+	switch name {
+	case "unique_strings":
+		return transformPreamble + uniqueStrings, true
+	case "trim_lines":
+		return transformPreamble + trimLines, true
+	default:
+		return "", false
+	}
+}
+
 func normalizeDocument(v string) string {
 	return strings.ReplaceAll(strings.TrimSpace(v), "\r\n", "\n") + "\n"
 }
@@ -72,16 +85,11 @@ func buildSkill(ctx context.Context, b blueprint, spec skillSpec) (bundler.Bundl
 		if !canScript(b) {
 			return zero, "skill_script_outside_parent_grant", nil
 		}
-		var source string
-		switch spec.Transform {
-		case "unique_strings":
-			source = uniqueStrings
-		case "trim_lines":
-			source = trimLines
-		default:
+		source, ok := ReviewedTransform(spec.Transform)
+		if !ok {
 			return zero, "unknown_local_transform", nil
 		}
-		files["scripts/transform.py"] = transformPreamble + source
+		files["scripts/transform.py"] = source
 		files["SKILL.md"] += "\nRun scripts/transform.py with the JSON input on stdin.\n"
 	}
 	if spec.Script != "" {

@@ -22,6 +22,7 @@ const (
 var (
 	ErrNotFound         = errors.New("trigger not found")
 	ErrRevisionConflict = errors.New("trigger revision changed")
+	ErrPendingEvents    = fmt.Errorf("trigger has unconsumed events: %w", api.ErrConflict)
 	ErrBufferFull       = fmt.Errorf("trigger event buffer full: %w", api.ErrQuotaExceeded)
 )
 
@@ -34,10 +35,14 @@ type LeaseFence struct {
 }
 
 type Caller struct {
-	Owner     api.Scope   `json:"owner"`
-	ActorID   string      `json:"actor_id"`
-	ActorType string      `json:"actor_type"`
-	Fence     *LeaseFence `json:"fence,omitempty"`
+	// The Gateway requests the restricted event contract for creator apps.
+	// Older Scheduler RPC readers reject this field instead of treating a
+	// newly admitted app as an operator-managed integration.
+	AnalysisOnly bool        `json:"analysis_only,omitempty"`
+	Owner        api.Scope   `json:"owner"`
+	ActorID      string      `json:"actor_id"`
+	ActorType    string      `json:"actor_type"`
+	Fence        *LeaseFence `json:"fence,omitempty"`
 }
 
 type Spec struct {
@@ -54,6 +59,7 @@ type Spec struct {
 	MaxBatchSize      int        `json:"max_batch_size,omitempty"`
 	HMACSecretRef     string     `json:"hmac_secret_ref,omitempty"`
 	OperationID       string     `json:"operation_id,omitempty"`
+	Snapshot          *Snapshot  `json:"snapshot,omitempty"`
 }
 
 type Trigger struct {
@@ -76,7 +82,9 @@ type Filter struct {
 }
 
 type Event struct {
-	ExternalEventID string          `json:"external_event_id"`
+	ExternalEventID string `json:"external_event_id"`
+	// Optional compare-and-set for a producer pinned to a specific trigger.
+	TriggerRevision int64           `json:"trigger_revision,omitempty"`
 	Adapter         string          `json:"adapter,omitempty"`
 	Payload         json.RawMessage `json:"payload"`
 }

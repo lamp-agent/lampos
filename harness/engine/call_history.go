@@ -253,6 +253,11 @@ type toolObservation struct {
 }
 
 func (o toolObservation) project(leases map[string]SkillLease, currentTurn, keepTurns int) (string, bool) {
+	// Memory results are revocable. Historical tool receipts must not
+	// re-inject their inline payload or an old artifact link into a new turn.
+	if (o.call.Name == "search_memory" || o.call.Name == "memory_search") && o.turn < currentTurn {
+		return expiredMemory, true
+	}
 	if o.call.Name != "load_skills" && currentTurn-o.turn < keepTurns {
 		return o.text, false
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,6 +28,19 @@ type mcpHubEntry struct {
 	Scopes       []string `json:"scopes"`
 	EndpointHint string   `json:"endpoint_hint"`
 	Installed    bool     `json:"installed"`
+	mcpAccess
+}
+
+// A saved preference, extension package and active deployment are independent.
+// No catalog response claims network availability without an actual call.
+type mcpAccess struct {
+	Registered      bool     `json:"registered"`
+	CanActivate     bool     `json:"can_activate"`
+	Status          string   `json:"status"`
+	AgentIDs        []string `json:"agent_ids,omitempty"`
+	OAuthProvider   string   `json:"oauth_provider,omitempty"`
+	OAuthConnection string   `json:"oauth_connection_id,omitempty"`
+	OAuthScopes     []string `json:"oauth_scopes,omitempty"`
 }
 
 // Only these public hints are serialized. Configured endpoints and credentials
@@ -45,8 +59,27 @@ var mcpHubCatalog = []mcpHubEntry{
 }
 
 type mcpInstallOptions struct {
+	Activate bool     `json:"activate,omitempty"`
 	Endpoint string   `json:"endpoint,omitempty"`
 	AgentIDs []string `json:"agent_ids,omitempty"`
+}
+
+// Runtime determines which private deployments this owner can see. The
+// gateway projects only their safe IDs, including across the split RPC.
+func mcpCatalogFor(names []string) []mcpHubEntry {
+	catalog := slices.Clone(mcpHubCatalog)
+	slices.Sort(names)
+	for _, id := range slices.Compact(names) {
+		if !personalServerName.MatchString(id) || slices.ContainsFunc(mcpHubCatalog, func(e mcpHubEntry) bool { return id == e.ID }) {
+			continue
+		}
+		catalog = append(catalog, mcpHubEntry{
+			ID: id, Name: id, Transport: "streamable_http", Category: "Workspace",
+			Description: "An MCP service approved for this workspace.", EndpointHint: "Deployment-managed HTTPS service",
+			RequiredEnv: []string{}, Scopes: []string{"Workspace tools"},
+		})
+	}
+	return catalog
 }
 
 func (s *service) mountMCPHub(mux *http.ServeMux) {
@@ -54,6 +87,7 @@ func (s *service) mountMCPHub(mux *http.ServeMux) {
 		const path = agentAPIPrefix + "/mcp/catalog"
 		mux.HandleFunc("GET "+path, s.authenticated(s.mcpHubHTTP))
 		mux.HandleFunc("POST "+path+"/{server_id}/install", s.authenticated(s.mcpHubHTTP))
+		mux.HandleFunc("DELETE "+path+"/{server_id}/install", s.authenticated(s.mcpHubHTTP))
 	}
 }
 
@@ -64,6 +98,9 @@ func (s *service) mcpHubHTTP(w http.ResponseWriter, r *http.Request, owner api.S
 		return
 	}
 	q := pluginRequest{Owner: owner, Action: "mcp.list"}
+	if r.Method == http.MethodDelete {
+		q.Action, q.PackageID = "mcp.remove", r.PathValue("server_id")
+	}
 	if r.Method == http.MethodPost {
 		q.Action, q.PackageID = "mcp.install", r.PathValue("server_id")
 		var options *mcpInstallOptions
@@ -88,9 +125,17 @@ func (s *service) mcpHubHTTP(w http.ResponseWriter, r *http.Request, owner api.S
 		workbenchError(w, err)
 		return
 	}
-	servers := slices.Clone(mcpHubCatalog)
+	if q.Action == "mcp.remove" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	servers := mcpCatalogFor(slices.Collect(maps.Keys(out.MCPAccess)))
 	for i := range servers {
 		servers[i].Installed = slices.Contains(out.MCPServers, servers[i].ID)
+		servers[i].mcpAccess = out.MCPAccess[servers[i].ID]
+		if servers[i].OAuthProvider != "" {
+			servers[i].RequiredEnv = []string{}
+		}
 		if q.PackageID == servers[i].ID {
 			writeJSON(w, http.StatusOK, servers[i])
 			return
@@ -99,8 +144,8 @@ func (s *service) mcpHubHTTP(w http.ResponseWriter, r *http.Request, owner api.S
 	writeJSON(w, http.StatusOK, map[string]any{"servers": servers})
 }
 
-// Registers owner preferences only. Actual outbound connections still require
-// a deployment-approved transport and grants from the current Agent.
+// A registration can only narrow a pre-approved deployment. User-supplied
+// endpoints are never used for dialing or credential resolution.
 func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply, error) {
 	var out pluginReply
 	if err := q.Owner.Validate(); err != nil {
@@ -110,7 +155,7 @@ func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply
 		return out, api.ErrForbidden
 	}
 	role := "viewer"
-	if q.Action == "mcp.install" {
+	if q.Action == "mcp.install" || q.Action == "mcp.remove" {
 		role = "member"
 	}
 	bound, err := s.checkOrgRole(ctx, q.Owner, role)
@@ -129,35 +174,76 @@ func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply
 		}
 		hub = &s.standaloneMCP
 	}
-	if q.Action == "mcp.install" {
-		index := slices.IndexFunc(mcpHubCatalog, func(e mcpHubEntry) bool { return e.ID == q.PackageID })
-		if index < 0 {
-			return out, store.ErrNotFound
+	configured := map[string]MCPConfig{}
+	var private []string
+	for _, server := range s.config.MCP {
+		if slices.ContainsFunc(server.Grants, func(g MCPGrant) bool {
+			return g.TenantID == q.Owner.TenantID && g.UserID == q.Owner.UserID && len(g.Tools) > 0
+		}) {
+			configured[server.Name] = server
+			if server.OAuth != nil && activationTransport(server) {
+				private = append(private, server.Name)
+			}
 		}
-		if err := s.validateMCPInstall(ctx, q.Owner, mcpHubCatalog[index], q.MCPInstall); err != nil {
+	}
+	catalog := mcpCatalogFor(private)
+	if q.Action == "mcp.install" || q.Action == "mcp.remove" {
+		index := slices.IndexFunc(catalog, func(e mcpHubEntry) bool { return e.ID == q.PackageID })
+		if index < 0 {
+			// Removing a deployment cannot strand the owner's saved registration.
+			if q.Action != "mcp.remove" || !personalServerName.MatchString(q.PackageID) {
+				return out, store.ErrNotFound
+			}
+		}
+		if q.Action == "mcp.remove" {
+			if err := hub.RemoveMCP(ctx, q.Owner, q.PackageID); err != nil {
+				return out, err
+			}
+			if s.outboundMCP != nil {
+				s.outboundMCP.remote.Revoke(q.Owner, q.PackageID)
+			}
+			return out, nil
+		}
+		if err := s.validateMCPInstall(ctx, q.Owner, catalog[index], q.MCPInstall); err != nil {
 			return out, err
+		}
+		record := extstore.MCPRegistration{ServerID: q.PackageID, Endpoint: q.MCPInstall.Endpoint, AgentIDs: q.MCPInstall.AgentIDs}
+		if q.MCPInstall.Activate {
+			entry, allowed := configured[q.PackageID]
+			if !allowed || !entry.RequireInstall || s.outboundMCP == nil || !activationTransport(entry) ||
+				record.Endpoint != "" && record.Endpoint != entry.URL {
+				return out, api.ErrForbidden
+			}
+			if len(record.AgentIDs) == 0 {
+				record.AgentIDs = []string{api.DefaultAgentID}
+			}
+			slices.Sort(record.AgentIDs)
+			record.Endpoint = entry.URL
+			record.Generation = newUUID()
 		}
 		if s.db != nil && !bound {
 			if _, _, err := s.repo.EnsureDot(ctx, q.Owner); err != nil {
 				return out, err
 			}
 		}
-		err := hub.RegisterMCP(ctx, q.Owner, extstore.MCPRegistration{ServerID: q.PackageID, Endpoint: q.MCPInstall.Endpoint, AgentIDs: q.MCPInstall.AgentIDs})
-		out.MCPServers = []string{q.PackageID}
-		return out, err
+		if err := hub.RegisterMCP(ctx, q.Owner, record); err != nil {
+			return out, err
+		}
 	}
 	records, err := hub.ListMCP(ctx, q.Owner)
 	if err != nil {
 		return out, err
 	}
 	installed := make(map[string]bool)
+	saved := map[string]extstore.MCPRegistration{}
 	for _, record := range records {
+		saved[record.ServerID] = record
 		installed[record.ServerID] = true
+		private = append(private, record.ServerID)
 	}
-	for _, server := range s.config.MCP {
-		if slices.ContainsFunc(server.Grants, func(g MCPGrant) bool {
-			return g.TenantID == q.Owner.TenantID && g.UserID == q.Owner.UserID && len(g.Tools) > 0
-		}) {
+	catalog = mcpCatalogFor(private)
+	for _, server := range configured {
+		if !server.RequireInstall {
 			installed[server.Name] = true
 		}
 	}
@@ -183,10 +269,57 @@ func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply
 			installed[strings.TrimPrefix(strings.TrimPrefix(id, "mcp."), "mcp-")] = true
 		}
 	}
-	for _, e := range mcpHubCatalog {
+	out.MCPAccess = make(map[string]mcpAccess)
+	var accounts []connectorMetadata
+	for _, e := range catalog {
 		if installed[e.ID] {
 			out.MCPServers = append(out.MCPServers, e.ID)
 		}
+		cfg, managed := configured[e.ID]
+		record, registered := saved[e.ID]
+		state := mcpAccess{Registered: registered, AgentIDs: record.AgentIDs, Status: "available",
+			CanActivate: cfg.RequireInstall && s.outboundMCP != nil && activationTransport(cfg)}
+		switch {
+		case managed && !cfg.RequireInstall:
+			state.Status = "managed"
+		case state.CanActivate && record.Generation != "" && record.Endpoint == cfg.URL:
+			state.Status = "needs_agent"
+			for _, id := range record.AgentIDs {
+				if s.agents == nil {
+					break
+				}
+				snap, err := s.agents.Resolve(ctx, q.Owner, id, 0)
+				if err == nil && snap.Definition.Status == registry.Active && slices.Contains(snap.Version.ToolPolicy.AllowedMCPServers, e.ID) {
+					state.Status = "policy_ready"
+					break
+				}
+			}
+		case registered:
+			state.Status = "registered"
+		case installed[e.ID]:
+			state.Status = "extension_only"
+		}
+		if cfg.OAuth != nil && state.CanActivate && s.connectorVault != nil && s.connectorVault.storage != nil {
+			if accounts == nil {
+				accounts, err = s.connectorVault.storage.list(ctx, q.Owner)
+				if err != nil {
+					return out, err
+				}
+			}
+			p := s.connectorVault.providers[mcpProviderID(cfg.Name)]
+			state.OAuthProvider, state.OAuthScopes = p.Provider, p.Scopes
+			current := false
+			for _, row := range accounts {
+				if row.Provider == p.Provider && row.Status == "ACTIVE" {
+					state.OAuthConnection = row.ID
+					current = p.matchesMCP(row)
+				}
+			}
+			if !current {
+				state.Status = "needs_oauth"
+			}
+		}
+		out.MCPAccess[e.ID] = state
 	}
 	return out, nil
 }

@@ -21,7 +21,9 @@ func (p planProjection) message() []providers.Message {
 	if p.ledger == nil {
 		return nil
 	}
-	return []providers.Message{{Role: api.User, Parts: []providers.Part{{Text: p.ledger.Reminder(p.verify)}}}}
+	// Preserve the provider's user-role rendering without attributing a
+	// server-generated reminder to the owner.
+	return []providers.Message{{Role: api.User, TrustLevel: api.TrustedSystem, Parts: []providers.Part{{Text: p.ledger.Reminder(p.verify)}}}}
 }
 
 const planFields = `"item_id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"status":{"type":"string","enum":["pending","in_progress","completed","blocked","skipped"]},"outcome_note":{"type":"string","maxLength":1024}`

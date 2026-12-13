@@ -30,8 +30,8 @@ func mayWorkFor(ctx context.Context, owner api.Scope) bool {
 const pgWorkerScope = `r.traffic_class=$1 AND ($2::text='' OR (r.tenant_subject=convert_to($2,'UTF8')
  AND r.user_id=(SELECT u.id FROM users u WHERE u.tenant_id=sha256(convert_to($2,'UTF8')) AND u.subject=$3)))`
 
-// The production dispatch capacity is shared by all live owners. Shadow
-// admission consumes only the dedicated owner's reservations.
+// Live owners contribute to the optional cluster cap even when called with a
+// user-bound context. Shadow admission counts only the dedicated owner.
 func sameDispatchPool(ctx context.Context, owner api.Scope) bool {
 	if workerCompartment(ctx).Class == traffic.DrillShadow {
 		return mayWorkFor(ctx, owner)

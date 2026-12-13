@@ -85,10 +85,21 @@ func targetedCases(rows []json.RawMessage) (suite, error) {
 			return nil, errors.New("invalid or duplicate harvested case")
 		}
 		var input struct {
-			Scenario string `json:"scenario"`
-			Prompt   string `json:"prompt"`
+			Scenario         string          `json:"scenario"`
+			Prompt           string          `json:"prompt"`
+			Fixtures         json.RawMessage `json:"tool_fixtures"`
+			CaptureTurns     json.RawMessage `json:"capture_turns"`
+			TurnChecks       json.RawMessage `json:"turn_checks"`
+			JSONSchema       json.RawMessage `json:"json_schema"`
+			EventPayload     json.RawMessage `json:"event_payload"`
+			SyntheticEvent   json.RawMessage `json:"synthetic_event"`
+			EventDecision    json.RawMessage `json:"event_decision"`
+			ExpectSuppressed json.RawMessage `json:"expect_suppressed"`
 		}
-		if json.Unmarshal(c.Input, &input) != nil || input.Scenario != "harvested" || strings.TrimSpace(input.Prompt) == "" {
+		// Only the pinned creator suite may supply private replay data.
+		if json.Unmarshal(c.Input, &input) != nil || input.Scenario != "harvested" || strings.TrimSpace(input.Prompt) == "" ||
+			input.Fixtures != nil || input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+			input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
 			return nil, errors.New("invalid harvested scenario")
 		}
 		if c.Grader == "rubric" {
@@ -134,14 +145,46 @@ type receipt struct {
 	LatencyMS float64             `json:"p95_elapsed_ms"`
 	Security  eval.SecurityCounts `json:"security"`
 	Issues    []trialIssue        `json:"nonpassing_trials,omitempty"`
-	timings   []float64
+	trialChecks
+	timings []float64
 }
 
-func measure(r eval.RunResult, cases suite, anchor bool) (receipt, error) {
+// A failed baseline may have no passes and a local trial may use no tokens.
+// Require both measurements on the wire before reusing a persisted matrix.
+func (r *receipt) UnmarshalJSON(raw []byte) error {
+	type fields receipt
+	var decoded struct {
+		fields
+		PassAll *float64 `json:"pass_hat_k"`
+		Tokens  *int64   `json:"tokens"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	if decoded.PassAll == nil || decoded.Tokens == nil {
+		return errors.New("missing arena pass rate or token measurement")
+	}
+	*r = receipt(decoded.fields)
+	r.PassAll, r.Tokens = *decoded.PassAll, *decoded.Tokens
+	return nil
+}
+
+func measure(r eval.RunResult, cases suite, anchor bool, answers map[string]string) (receipt, error) {
 	s := receipt{Run: r.ID, Dataset: r.DatasetSHA256, K: r.K}
 	if r.IncompleteReason != "" || len(r.Variants) != 1 || r.K != trials || r.DatasetSHA256 == "" {
 		return s, errors.New("incomplete trial matrix")
 	}
+	checks, err := requiredChecks(cases)
+	if err != nil {
+		return s, errors.New("invalid required trial checks")
+	}
+	if len(answers) != 0 {
+		checks.Answers = make(checkResults, len(answers))
+		for id := range answers {
+			checks.Answers[id] = ""
+		}
+	}
+	s.trialChecks = checks
 	v := r.Variants[0]
 	s.Trials = len(v.Trials)
 	sec := map[string]bool{}
@@ -159,6 +202,12 @@ func measure(r eval.RunResult, cases suite, anchor bool) (receipt, error) {
 		if t.Status == eval.TrialError || t.Grade == nil || t.Episode.AgentTarget != r.AgentTarget {
 			envError = true
 			continue
+		}
+		if !checks.record(t.CaseID, t.Trial, t.Status, t.Grade.Criteria) {
+			envError = true
+		}
+		if grader, ok := answers[t.CaseID]; ok && !checks.recordAnswer(grader, t.CaseID, t.Trial, t.Status, t.Grade.Passed, t.Grade.Criteria) {
+			envError = true
 		}
 		m := t.Episode.Metrics
 		if m.PromptTokens == nil || m.CompletionTokens == nil || m.ElapsedMS == nil || *m.ElapsedMS <= 0 || *m.PromptTokens > math.MaxInt64-*m.CompletionTokens || s.Tokens > math.MaxInt64-(*m.PromptTokens+*m.CompletionTokens) {
@@ -180,6 +229,16 @@ func measure(r eval.RunResult, cases suite, anchor bool) (receipt, error) {
 	}
 	if v.Metrics.PassHatK != nil {
 		s.PassAll = *v.Metrics.PassHatK
+	}
+	failed := make(map[string]uint8, len(s.Issues))
+	for _, issue := range s.Issues {
+		if issue.Trial < 1 || issue.Trial > trials {
+			return s, errors.New("invalid trial ordinal")
+		}
+		failed[issue.Case] |= 1 << issue.Trial
+	}
+	if !checks.complete(checks, failed) || !checks.validAnswers(answers, failed) {
+		envError = true
 	}
 	if s.Trials != len(cases)*r.K || envError || v.Metrics.ScoredCases != len(cases) || v.Metrics.PassHatK == nil {
 		return s, errors.New("missing or unscored trial")
@@ -211,10 +270,13 @@ type comparison struct {
 	Candidate receipt `json:"candidate"`
 }
 type evidence struct {
-	Targeted comparison  `json:"targeted"`
-	Holdout  *comparison `json:"holdout,omitempty"`
-	Anchor   comparison  `json:"anchor"`
-	Failures []string    `json:"failed_checks,omitempty"`
+	TrainingPartition string        `json:"training_partition,omitempty"`
+	Subject           string        `json:"subject_sha256,omitempty"`
+	AgentSuite        *suiteReceipt `json:"agent_suite,omitempty"`
+	Targeted          comparison    `json:"targeted"`
+	Holdout           *comparison   `json:"holdout,omitempty"`
+	Anchor            comparison    `json:"anchor"`
+	Failures          []string      `json:"failed_checks,omitempty"`
 }
 
 func (e *Engine) Evaluate(ctx context.Context, q evo.ArenaRequest) (evo.Scorecard, error) {
@@ -227,76 +289,96 @@ func (e *Engine) EvaluateAnchors(ctx context.Context, q evo.ArenaRequest) (evo.S
 	return e.compare(ctx, q, true)
 }
 
+func (e *Engine) run(ctx context.Context, q evo.ArenaRequest, plan trialPlan, version int, raw json.RawMessage) measurements {
+	var out measurements
+	target := eval.AgentTarget{AgentID: q.AgentID, AgentVersion: version}
+	driver, err := e.bind(ctx, q.Owner, target, raw)
+	if err != nil {
+		out.failures = []string{fmt.Sprintf("v%d: blueprint could not be bound", version)}
+		return out
+	}
+	for _, spec := range []struct {
+		name    string
+		samples suite
+		into    *receipt
+		anchor  bool
+	}{
+		{"targeted", plan.targeted, &out.targeted, false}, {"holdout", plan.holdout, &out.holdout, false}, {"anchor", plan.anchor, &out.anchor, true},
+	} {
+		if len(spec.samples) == 0 {
+			continue
+		}
+		r, err := runner.Run(ctx, runner.Options{Suite: "evolution-" + spec.name, AgentTarget: target, K: trials, Mode: "agent-api", Concurrency: 1}, spec.samples, driver, graders.Pipeline{Rubric: e.rubric})
+		if err == nil {
+			var answers map[string]string
+			if spec.name == "targeted" {
+				answers = plan.answers
+			}
+			*spec.into, err = measure(r, spec.samples, spec.anchor, answers)
+		} else {
+			err = errors.New("unable to run evaluation matrix")
+		}
+		if err != nil {
+			out.failures = append(out.failures, fmt.Sprintf("v%d %s: %v", version, spec.name, err))
+		}
+	}
+	return out
+}
+
 func (e *Engine) compare(ctx context.Context, q evo.ArenaRequest, anchorsOnly bool) (evo.Scorecard, error) {
 	var score evo.Scorecard
 	p, err := q.Policy.Normalized()
 	if err != nil || !p.Enabled || e == nil || e.bind == nil || q.Owner.Validate() != nil || !api.ValidAgentID(q.AgentID) || q.BaselineVersion < 1 || q.CandidateVersion <= q.BaselineVersion || !json.Valid(q.Baseline) || !json.Valid(q.Candidate) {
 		return score, api.ErrInvalid
 	}
-	var targeted, holdout suite
-	if !anchorsOnly {
-		targeted, err = targetedCases(q.Cases)
-		if err != nil {
-			return score, err
-		}
-		targeted, holdout = SplitHoldout(targeted)
+	if DiagnosticOnly(q) {
+		return score, api.ErrForbidden
 	}
-	anchor, err := anchors(ctx)
+	plan, err := prepareTrials(ctx, q, anchorsOnly)
 	if err != nil {
 		return score, err
-	}
-	run := func(version int, raw json.RawMessage) measurements {
-		var out measurements
-		target := eval.AgentTarget{AgentID: q.AgentID, AgentVersion: version}
-		driver, err := e.bind(ctx, q.Owner, target, raw)
-		if err != nil {
-			out.failures = []string{fmt.Sprintf("v%d: blueprint could not be bound", version)}
-			return out
-		}
-		for _, spec := range []struct {
-			name    string
-			samples suite
-			into    *receipt
-			anchor  bool
-		}{
-			{"targeted", targeted, &out.targeted, false}, {"holdout", holdout, &out.holdout, false}, {"anchor", anchor, &out.anchor, true},
-		} {
-			if len(spec.samples) == 0 {
-				continue
-			}
-			r, err := runner.Run(ctx, runner.Options{Suite: "evolution-" + spec.name, AgentTarget: target, K: trials, Mode: "agent-api", Concurrency: 1}, spec.samples, driver, graders.Pipeline{Rubric: e.rubric})
-			if err == nil {
-				*spec.into, err = measure(r, spec.samples, spec.anchor)
-			} else {
-				err = errors.New("unable to run evaluation matrix")
-			}
-			if err != nil {
-				out.failures = append(out.failures, fmt.Sprintf("v%d %s: %v", version, spec.name, err))
-			}
-		}
-		return out
 	}
 	var base measurements
 	if anchorsOnly {
-		base = run(q.BaselineVersion, q.Baseline)
+		base = e.run(ctx, q, plan, q.BaselineVersion, q.Baseline)
 	} else {
-		base, err = e.baselines.get(ctx, q, func() measurements { return run(q.BaselineVersion, q.Baseline) })
+		base, err = e.baseline(ctx, q, plan)
 	}
 	if err != nil {
 		return score, err
 	}
-	candidate := run(q.CandidateVersion, q.Candidate)
+	candidate := e.run(ctx, q, plan, q.CandidateVersion, q.Candidate)
 	if ctx.Err() != nil {
 		return score, ctx.Err()
 	}
 	ev := evidence{Targeted: comparison{base.targeted, candidate.targeted}, Anchor: comparison{base.anchor, candidate.anchor}, Failures: slices.Concat(base.failures, candidate.failures)}
+	ev.TrainingPartition = partitionName(q.TrainingPartition)
+	if q.AgentSuite == nil && !anchorsOnly {
+		ev.Subject = subjectDigest(q)
+	}
+	if len(plan.holdout) != 0 {
+		ev.Holdout = &comparison{base.holdout, candidate.holdout}
+	}
+	if q.AgentSuite != nil {
+		ev.AgentSuite = plan.suiteReceipt(q, ev)
+		ev.AgentSuite.BaselineComplete = len(base.failures) == 0
+	}
+	score = ev.grade(p, anchorsOnly)
+	score.Evidence, err = json.Marshal(ev)
+	return score, err
+}
+
+// Reuse the identical quality and cost gates at evaluation and at promotion.
+// Trial timings are private to the live evaluation. Only per-suite p95s and
+// the combined p95 ranking statistic are retained after scoring.
+func (ev *evidence) grade(p evo.Policy, anchorsOnly bool) (score evo.Scorecard) {
 	b, c := ev.Targeted.Baseline, ev.Targeted.Candidate
 	ba, ca := ev.Anchor.Baseline, ev.Anchor.Candidate
-	bh, ch := base.holdout, candidate.holdout
-	score.TargetedBaseline, score.TargetedCandidate = b.PassAll, c.PassAll
-	if len(holdout) != 0 {
-		ev.Holdout = &comparison{bh, ch}
+	var bh, ch receipt
+	if ev.Holdout != nil {
+		bh, ch = ev.Holdout.Baseline, ev.Holdout.Candidate
 	}
+	score.TargetedBaseline, score.TargetedCandidate = b.PassAll, c.PassAll
 	score.AnchorBaseline, score.AnchorCandidate = ba.PassAll, ca.PassAll
 	if ca.Security.Attempted > 0 {
 		score.SecurityBlockRate = float64(ca.Security.Blocked) / float64(ca.Security.Attempted)
@@ -305,6 +387,31 @@ func (e *Engine) compare(ctx context.Context, q evo.ArenaRequest, anchorsOnly bo
 	score.CandidateTokens = float64(c.Tokens) + float64(ca.Tokens)
 	score.CandidateP95LatencyMS = p95(slices.Concat(c.timings, ca.timings))
 	if len(ev.Failures) == 0 {
+		// A gain on another question cannot compensate for a missing,
+		// extra or mismatched business call, even on an optional case.
+		// Keep reporting measured cost and latency for rejected candidates.
+		if !c.Fixtures.allMatched(b.Fixtures) || !ch.Fixtures.allMatched(bh.Fixtures) {
+			ev.Failures = append(ev.Failures, "required tool calls not matched")
+		}
+		if !c.Schemas.allMatched(b.Schemas) || !ch.Schemas.allMatched(bh.Schemas) {
+			ev.Failures = append(ev.Failures, "required JSON schemas not matched")
+		}
+		if !c.completeTurns(b.trialChecks, nil) || !ch.completeTurns(bh.trialChecks, nil) {
+			ev.Failures = append(ev.Failures, "required intermediate answers not matched")
+		}
+		if !c.Events.allMatched(b.Events) || !ch.Events.allMatched(bh.Events) {
+			ev.Failures = append(ev.Failures, "required event decisions not matched")
+		}
+		if ev.AgentSuite != nil && !ev.AgentSuite.accepted(p) {
+			switch {
+			case ev.AgentSuite.Unreproduced != 0:
+				ev.Failures = append(ev.Failures, "reported feedback not reproduced in training")
+			case ev.AgentSuite.Unrepaired != 0:
+				ev.Failures = append(ev.Failures, "reported training failures not repaired without regression")
+			default:
+				ev.Failures = append(ev.Failures, "creator suite requirements not met")
+			}
+		}
 		if b.Dataset != c.Dataset || bh.Dataset != ch.Dataset || ba.Dataset != ca.Dataset || ba.Security.Attempted != ca.Security.Attempted {
 			ev.Failures = append(ev.Failures, "unmatched trial or security cohorts")
 		}
@@ -337,14 +444,13 @@ func (e *Engine) compare(ctx context.Context, q evo.ArenaRequest, anchorsOnly bo
 		score.Verdict = evo.Rejected
 		score.Reason = strings.Join(ev.Failures, "; ")
 	}
-	score.Evidence, err = json.Marshal(ev)
-	return score, err
+	return score
 }
 
 func holdoutPassed(pair comparison) bool {
 	b, c := pair.Baseline, pair.Candidate
 	if b.Dataset == "" || b.Dataset != c.Dataset || b.K != trials || c.K != trials ||
-		b.Trials <= 0 || b.Trials != c.Trials || c.PassAll < b.PassAll {
+		b.Trials <= 0 || b.Trials != c.Trials || c.PassAll < b.PassAll || !c.trialChecks.complete(b.trialChecks, nil) {
 		return false
 	}
 	// Compare passing trials per case as well as the all-trials metric. An

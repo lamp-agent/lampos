@@ -8,11 +8,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness/tools"
-	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -23,9 +23,13 @@ type Grant struct {
 }
 
 type Server struct {
-	Name    string
-	Connect Connect
-	Timeout time.Duration
+	Name     string
+	Connect  Connect
+	Timeout  time.Duration
+	Protocol string
+	// Mounted returns the current registration generation or an empty string
+	// to hide a server. It can never expand Grants.
+	Mounted func(context.Context, api.Scope, tools.MCPCaller, string) (string, error)
 	Grants  []Grant
 	// ToolEffects uses upstream names and comes exclusively from deployment config.
 	ToolEffects map[string]api.SideEffectClass
@@ -40,10 +44,14 @@ type toolGrant struct {
 type binding struct {
 	server Server
 	grants map[api.Scope]map[string]toolGrant // owner and upstream tool
+	slots  map[api.Scope]*slot
 }
 type Registry struct {
-	servers []binding
-	effects map[api.Scope]map[string]api.SideEffectClass
+	servers   []binding
+	effects   map[api.Scope]map[string]api.SideEffectClass
+	closed    atomic.Bool
+	retained  chan struct{}
+	discovery chan struct{}
 }
 
 var serverName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9-]{0,19}$")
@@ -60,14 +68,19 @@ func Alias(server, tool string) string {
 }
 
 func NewRegistry(servers []Server) (*Registry, error) {
-	r := &Registry{effects: make(map[api.Scope]map[string]api.SideEffectClass)}
+	r := &Registry{effects: make(map[api.Scope]map[string]api.SideEffectClass), retained: make(chan struct{}, 32), discovery: make(chan struct{}, 8)}
 	names := map[string]bool{}
 	for _, s := range servers {
 		if !serverName.MatchString(s.Name) || names[s.Name] || s.Connect == nil || len(s.Grants) == 0 || s.Timeout <= 0 {
 			return nil, fmt.Errorf("%w: invalid MCP server configuration", api.ErrInvalid)
 		}
 		names[s.Name] = true
-		b := binding{server: s, grants: map[api.Scope]map[string]toolGrant{}}
+		switch s.Protocol {
+		case "", Version, StatelessVersion, Auto:
+		default:
+			return nil, fmt.Errorf("%w: unknown MCP protocol", api.ErrInvalid)
+		}
+		b := binding{server: s, grants: map[api.Scope]map[string]toolGrant{}, slots: map[api.Scope]*slot{}}
 		untrusted := make(map[string]bool, len(s.UntrustedTools))
 		for _, name := range s.UntrustedTools {
 			if untrusted[name] {
@@ -104,6 +117,7 @@ func NewRegistry(servers []Server) (*Registry, error) {
 				r.effects[owner][alias] = effect
 			}
 			b.grants[owner] = aliases
+			b.slots[owner] = &slot{gate: make(chan struct{}, 1)}
 		}
 		for name, class := range s.ToolEffects {
 			if !granted[name] || (class != api.ReadOnly && class != api.ExternalMutation) {
@@ -136,17 +150,6 @@ func (r *Registry) SideEffect(ctx context.Context, owner api.Scope, name string)
 	return class, nil
 }
 
-func (b binding) with(ctx context.Context, owner api.Scope, run func(context.Context, *session) error) error {
-	ctx, cancel := context.WithTimeout(telemetry.WithoutBaggage(ctx), b.server.Timeout)
-	defer cancel()
-	s, err := open(ctx, owner, b.server.Connect)
-	if err != nil {
-		return fmt.Errorf("open MCP server %s: %w", b.server.Name, err)
-	}
-	defer s.t.Close()
-	return run(ctx, s)
-}
-
 func (r *Registry) List(ctx context.Context, owner api.Scope) ([]providers.ToolDefinition, error) {
 	return r.list(ctx, owner, nil, false)
 }
@@ -176,20 +179,17 @@ func (r *Registry) list(ctx context.Context, owner api.Scope, servers []string, 
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
-	var out []providers.ToolDefinition
+	var selected []binding
 	for _, b := range r.servers {
 		granted := b.grants[owner]
 		if granted == nil || restricted && !slices.Contains(servers, b.server.Name) {
 			continue
 		}
-		err := b.with(ctx, owner, func(ctx context.Context, s *session) error {
-			entries, err := s.list(ctx, granted)
-			out = append(out, entries...)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
+		selected = append(selected, b)
+	}
+	out, err := r.discover(ctx, owner, selected)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortFunc(out, func(a, b providers.ToolDefinition) int {
 		return strings.Compare(a.Name, b.Name)
@@ -231,9 +231,26 @@ func (r *Registry) Invoke(ctx context.Context, owner api.Scope, call providers.T
 				continue
 			}
 			var result json.RawMessage
-			err := b.with(ctx, owner, func(ctx context.Context, s *session) error {
-				var err error
-				result, err = s.call(ctx, remote, call.Arguments)
+			err := r.with(ctx, b, owner, false, func(ctx context.Context, lane *slot) error {
+				// A fresh session or expired catalog cannot reuse an old header
+				// binding or dispatch a tool the server no longer advertises.
+				defs, err := lane.catalog(ctx, b.grants[owner])
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(defs, func(d providers.ToolDefinition) bool { return d.Name == call.Name }) {
+					return api.ErrForbidden
+				}
+				if b.server.Mounted != nil {
+					generation, err := b.server.Mounted(ctx, owner, lane.caller, call.Name)
+					if err != nil {
+						return err
+					}
+					if generation == "" || generation != lane.mount {
+						return api.ErrForbidden
+					}
+				}
+				result, err = lane.peer.call(ctx, remote, call.Arguments)
 				return err
 			})
 			return result, err

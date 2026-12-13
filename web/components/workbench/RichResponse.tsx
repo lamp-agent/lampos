@@ -180,7 +180,9 @@ function Card({ block, session,onCanvas }: { block: Slot; session: string;onCanv
   return <aside className="rich-card muted"><strong>{value(props,"title") || "Card unavailable"}</strong>{value(props,"reason") && <p>{value(props,"reason")}</p>}</aside>;
 }
 
-export function RichResponse({ turn, session, agent,onCanvas }: { turn: AssistantTurn; session: string; agent: string;onCanvas:(link:CanvasLink)=>void }) {
+export function RichResponse({ turn, session, agent, onCanvas, fallbackText }: {
+  turn: AssistantTurn; session: string; agent: string; onCanvas: (link: CanvasLink) => void; fallbackText?: string;
+}) {
   if (!turn.steps.some(s => s.blocks.length) && !turn.expiredSteers?.length && !turn.plan && !turn.swarms?.length && !turn.previews?.length && !turn.checkpoints?.length) return null;
   return <article className="message assistant" aria-label={turn.finished ? "Agent response" : "Streaming response"}>
     <div className="message-header"><span className="assistant-badge" aria-hidden="true"><Icon name="dot" size={12}/></span><strong>{agent}</strong></div>
@@ -193,5 +195,8 @@ export function RichResponse({ turn, session, agent,onCanvas }: { turn: Assistan
       if (b.type === "tool") return <span key={b.id} className="receipt"><Icon name="terminal" size={13}/>{b.name} · {b.status}</span>;
       if (b.type === "summary") return <details key={i} className="summary-block"><summary>Thinking summary</summary><p>{b.text}</p></details>;
       return <Narrative key={i} text={b.text}/>;
-    })}</div>)}{turn.expiredSteers?.map(s => <aside key={s.id} className="rich-card"><strong>Steering instruction expired</strong><p>{s.text}</p><small>The run ended before it could use this instruction.</small></aside>)}</article>;
+    })}</div>)}
+    {fallbackText && !turn.steps.some(step => step.blocks.some(block => block.type === "text" && block.text)) &&
+      <p dir="auto">{fallbackText}</p>}
+    {turn.expiredSteers?.map(s => <aside key={s.id} className="rich-card"><strong>Steering instruction expired</strong><p>{s.text}</p><small>The run ended before it could use this instruction.</small></aside>)}</article>;
 }

@@ -51,12 +51,22 @@ func (Loopback) Stream(ctx context.Context, req ChatRequest, emit func(ChatDelta
 		return err
 	}
 	delta := ChatDelta{Text: result.Message.Parts[0].Text}
+	if demo, ok := launchDemo(req); ok {
+		delta = demo
+		if len(delta.ToolCalls) != 0 {
+			delta.FinishReason = "tool_calls"
+			delta.Usage = &result.Usage
+		}
+	}
 	observation.Delta("loopback", delta)
 	if err := emit(delta); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if delta.FinishReason == "tool_calls" {
+		return nil
 	}
 	observation.Observe("loopback", "stop", nil, 0)
 	return emit(ChatDelta{FinishReason: "stop", Usage: &result.Usage})

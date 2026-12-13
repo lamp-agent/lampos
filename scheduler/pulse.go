@@ -23,6 +23,7 @@ type Pulse struct {
 
 type PulseStats struct {
 	Fired, Thawed, Weaves, MemoryConsolidations, SwarmJoins, EvolutionObservations, EvolutionCycles int
+	ManagedStreamsRetired                                                                           int
 	NotifyFailed                                                                                    bool
 }
 
@@ -77,6 +78,8 @@ func (p Pulse) Tick(ctx context.Context) (PulseStats, error) {
 		{p.consolidate, &stats.MemoryConsolidations, defcon.CoreSurvival, p.MemoryConsolidationInterval == 0},
 		{p.collectEvolution, &stats.EvolutionObservations, defcon.ShedLuxury, false},
 		{p.scheduleEvolution, &stats.EvolutionCycles, defcon.ShedLuxury, false},
+		{p.scheduleBusinessEvolution, &stats.EvolutionCycles, defcon.ShedLuxury, false},
+		{p.retireManagedStream, &stats.ManagedStreamsRetired, defcon.SafeReadonly, false},
 	} {
 		if source.disabled {
 			continue

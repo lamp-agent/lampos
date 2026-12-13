@@ -24,6 +24,8 @@ import (
 const ReadyChannel = "lamp:runs:ready"
 
 type Settings struct {
+	ReadyTransport              string             `yaml:"ready_transport"`
+	ReadyShards                 int                `yaml:"ready_shards"`
 	MediaRuntimeURL             string             `yaml:"media_runtime_url"`
 	Listen                      string             `yaml:"listen"`
 	PollInterval                time.Duration      `yaml:"poll_interval"`
@@ -35,6 +37,9 @@ type Settings struct {
 }
 
 func (s *Settings) defaults() error {
+	if err := s.readyDefaults(); err != nil {
+		return err
+	}
 	if s.Listen == "" {
 		s.Listen = "127.0.0.1:8093"
 	}
@@ -69,6 +74,7 @@ type Host struct {
 	ticks, failures, fired, thawed, weaves, joins, lostHints atomic.Uint64
 	memoryConsolidations                                     atomic.Uint64
 	evolutionObservations, evolutionCycles                   atomic.Uint64
+	managedStreamsRetired                                    atomic.Uint64
 }
 
 func Open(ctx context.Context, db *sql.DB, cache *redis.Client, cfg Settings, logger *slog.Logger) (*Host, error) {
@@ -131,7 +137,12 @@ func OpenWithPlugins(ctx context.Context, db *sql.DB, cache *redis.Client, cfg S
 		return nil, err
 	}
 	p := Pulse{DB: db, BatchSize: cfg.BatchSize, WeaveIdleAfter: cfg.WeaveIdleAfter, MemoryConsolidationInterval: cfg.MemoryConsolidationInterval}
-	p.NotifyReady = func(ctx context.Context) error { return cache.Publish(ctx, ReadyChannel, "1").Err() }
+	ready, err := NewReadyBus(cache, cfg)
+	if err != nil {
+		_ = erasure.close()
+		return nil, err
+	}
+	p.NotifyReady = ready.publish
 	return &Host{erasure: erasure, Control: &Store{DB: db, Keys: key, Adapters: r}, pulse: p, dispatch: dispatcher, interval: cfg.PollInterval, log: logger}, nil
 }
 func (h *Host) Run(ctx context.Context, postgresDSN string) {
@@ -167,6 +178,7 @@ func (h *Host) Run(ctx context.Context, postgresDSN string) {
 		h.joins.Add(uint64(stats.SwarmJoins))
 		h.evolutionObservations.Add(uint64(stats.EvolutionObservations))
 		h.evolutionCycles.Add(uint64(stats.EvolutionCycles))
+		h.managedStreamsRetired.Add(uint64(stats.ManagedStreamsRetired))
 		if stats.NotifyFailed {
 			h.lostHints.Add(1)
 		}
@@ -226,7 +238,13 @@ func (h *Host) Handler(control http.Handler) http.Handler {
 	})
 	stats := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]uint64{"ticks": h.ticks.Load(), "tick_errors": h.failures.Load(), "firings": h.fired.Load(), "timers_thawed": h.thawed.Load(), "memory_weaves": h.weaves.Load(), "memory_consolidations": h.memoryConsolidations.Load(), "swarm_joins": h.joins.Load(), "ready_hint_errors": h.lostHints.Load(), "evolution_observations": h.evolutionObservations.Load(), "evolution_cycles": h.evolutionCycles.Load()})
+		_ = json.NewEncoder(w).Encode(map[string]uint64{
+			"ticks": h.ticks.Load(), "tick_errors": h.failures.Load(), "firings": h.fired.Load(),
+			"timers_thawed": h.thawed.Load(), "memory_weaves": h.weaves.Load(),
+			"memory_consolidations": h.memoryConsolidations.Load(), "swarm_joins": h.joins.Load(),
+			"ready_hint_errors": h.lostHints.Load(), "evolution_observations": h.evolutionObservations.Load(),
+			"evolution_cycles": h.evolutionCycles.Load(), "managed_streams_retired": h.managedStreamsRetired.Load(),
+		})
 	})
 	scrape := telemetry.WithLocalMetrics(stats)
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {

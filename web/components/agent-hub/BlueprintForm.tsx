@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, errorMessage, GatewayError, jsonBody } from "../../lib/gateway";
 import { agentPath, edgeWorkspaceTools, memoryLabels, sandboxLabels, type AgentDefinition, type AgentSnapshot, type Blueprint } from "../../lib/agents";
 import { SpecialistPicker, splitHandoffs, validateHandoffs } from "./SpecialistPicker";
+import { triagePrompt } from "./quality";
 
 function names(input: FormData, key: string) {
   return [...new Set(String(input.get(key) || "").split(/[\s,]+/).filter(Boolean))];
@@ -14,6 +15,7 @@ export function BlueprintForm({ initial, onSaved, onCancel, signal }: {
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const original = initial?.version;
+  const [prompt, setPrompt] = useState(original?.system_prompt || "");
   const [handoffs, setHandoffs] = useState(() => original?.handoff_agent_ids?.join(", ") || "");
   const [sandbox, setSandbox] = useState<Blueprint["sandbox_policy"]>(original?.sandbox_policy || "NONE");
   async function submit(form: HTMLFormElement) {
@@ -73,7 +75,11 @@ export function BlueprintForm({ initial, onSaved, onCancel, signal }: {
       <div className="form-pair"><label>Archetype<select aria-label="Archetype" name="archetype" defaultValue="TASK_SPECIALIST"><option value="TASK_SPECIALIST">Task specialist</option><option value="COMPANION">Companion</option></select></label>
       <label>Visibility<select aria-label="Visibility" name="visibility" defaultValue="PRIVATE"><option value="PRIVATE">Private</option><option value="PUBLIC">Public within tenant</option></select></label></div>
     </>}
-    <label>System prompt<textarea name="prompt" aria-label="System prompt" rows={4} required maxLength={65536} defaultValue={original?.system_prompt} placeholder="Describe this agent’s role and how it should approach tasks."/></label>
+    <label>System prompt<textarea name="prompt" aria-label="System prompt" rows={4} required maxLength={65536} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Describe this agent’s role and how it should approach tasks."/></label>
+    {!initial && (!prompt || prompt === triagePrompt) && <div className="studio-example">
+      {!prompt && <button type="button" className="secondary" onClick={() => setPrompt(triagePrompt)}>Use support triage example</button>}
+      <small>{prompt ? "Once created, open Quality Studio and choose the triage examples to test this agent." : "Try classifying support requests with three matching test cases in Quality Studio."}</small>
+    </div>}
     <div className="form-pair"><label>Sandbox<select aria-label="Sandbox" name="sandbox" value={sandbox} onChange={e => setSandbox(e.target.value as Blueprint["sandbox_policy"])}>{Object.entries(sandboxLabels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
       <label>Memory<select aria-label="Memory" name="memory" defaultValue={original?.memory_policy || "NONE"}>{Object.entries(memoryLabels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label></div>
     <label>Allowed tools<input name="tools" defaultValue={original?.tool_policy.allowed_tools.join(", ")} placeholder="search_memory, web_search"/></label>

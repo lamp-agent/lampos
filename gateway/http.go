@@ -42,6 +42,8 @@ func publicFault(err error) *fault.Fault {
 		return fault.ModelDegeneration(err)
 	case errors.Is(err, store.ErrFallbackLimited):
 		return fault.HTTP(http.StatusTooManyRequests, "cache_fallback_limited", err)
+	case errors.Is(err, store.ErrSessionWriteCapacity):
+		return fault.HTTP(http.StatusTooManyRequests, "session_write_limited", err)
 	case errors.Is(err, store.ErrNotFound):
 		return fault.HTTP(http.StatusNotFound, "not_found", err)
 	case errors.Is(err, engine.ErrContextLimit), errors.Is(err, engine.ErrStepLimit):
@@ -77,7 +79,7 @@ func probes(mux *http.ServeMux, cfg Config, roles Roles, ready func() bool) {
 				available = append(available, "oidc_sso")
 			}
 		}
-		if cfg.Storage.Driver == "postgres" && len(cfg.Connectors) > 0 {
+		if cfg.Storage.Driver == "postgres" && cfg.hasConnectorVault() {
 			available = append(available, "personal_connectors")
 		}
 		if len(cfg.Channels) > 0 {
@@ -131,6 +133,13 @@ func probes(mux *http.ServeMux, cfg Config, roles Roles, ready func() bool) {
 		available = append(available, "versioned_plans")
 		if cfg.Storage.Driver == "postgres" && (roles.Harness || cfg.SchedulerURL != "") {
 			available = append(available, "pulse_triggers", "idle_memory_weave", "swarm_barriers")
+			if cfg.supportsPulseSnapshots() {
+				available = append(available, "pulse_personal_snapshots")
+			}
+		} else if cfg.Storage.Driver == "memory" && roles.Harness && cfg.SchedulerURL == "" {
+			// initPulses installs a process-local configuration editor here.
+			// It never schedules work or accepts event deliveries.
+			available = append(available, "pulse_config_only")
 		}
 		if cfg.Hands.enabled() {
 			available = append(available, "sandbox_port_preview")
@@ -316,6 +325,7 @@ func (s *service) handlerWithApp(ready func() bool, bff http.Handler) http.Handl
 	probes(mux, s.config, s.roles, ready)
 	s.mountEdgeRPC(mux)
 	s.mountBrain(mux)
+	s.mountDeveloperApps(mux)
 	s.mountPhase4Auth(mux)
 	if s.roles.Harness {
 		s.mountConnectorRPC(mux)

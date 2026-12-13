@@ -120,12 +120,10 @@ func (h *DynamicHarness) Spawn(ctx context.Context, parent harness.Session, orig
 		if err != nil {
 			return child, err
 		}
-		admitted, err := h.cfg.Durable.CreateChildRun(store.WithDispatchLimits(ctx, h.cfg.MaxWorkers, h.cfg.QueueCapacity), child, candidate)
+		admitted, err := h.cfg.Durable.CreateChildRun(h.cfg.dispatchContext(ctx), child, candidate)
 		if err == nil {
 			recordDelegation(ctx, admitted.ParentRunID, admitted.ID, child.AgentID, admitted.DelegationKind, admitted.AllocatedTokenBudget)
-			if h.scheduler != nil {
-				h.scheduler.Wake()
-			}
+			h.NotifyRunReady(ctx, child.Owner)
 		}
 		return child, err
 	}

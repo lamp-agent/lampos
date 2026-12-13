@@ -54,6 +54,9 @@ func newMCPCatalogServer(t *testing.T, lists, invocations *atomic.Int32) *httpte
 		}
 		var result string
 		switch req.Method {
+		case "server/discover":
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		case "initialize":
 			result = fmt.Sprintf(`{"protocolVersion":%q,"capabilities":{"tools":{}}}`, mcp.Version)
 		case "notifications/initialized":
@@ -115,7 +118,7 @@ func TestMCPDiscoveryBesideNativeToolsOnRunTurn(t *testing.T) {
 	if err := h.RunTurn(ctx, owner, s.ID, engine.TurnInput{Text: "find a product"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(model.requests) != 3 || lists.Load() != 3 || invocations.Load() != 1 {
+	if len(model.requests) != 3 || lists.Load() != 1 || invocations.Load() != 1 {
 		t.Fatalf("model steps=%d lists=%d tool executions=%d", len(model.requests), lists.Load(), invocations.Load())
 	}
 	for i, q := range model.requests {

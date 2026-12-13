@@ -78,7 +78,11 @@ func (h *DynamicHarness) executionSpec(ctx context.Context, s harness.Session, o
 		return ResolveProfile(base, o)
 	}
 	var spec registry.Snapshot
-	if newSession {
+	if rooms, ok := h.cfg.Agents.(interface {
+		RouteBusinessRoom(context.Context, api.Scope, string, string) (registry.Snapshot, error)
+	}); ok && newSession && s.ParentSessionID == "" && s.AppID != "" && s.ExternalSessionKey != "" {
+		spec, err = rooms.RouteBusinessRoom(ctx, s.Owner, s.AgentReference(), s.ID)
+	} else if newSession {
 		spec, err = registry.RouteNewSession(ctx, h.cfg.Agents, s.Owner, s.AgentReference(), s.ID)
 	} else {
 		spec, err = registry.ResolveSession(ctx, h.cfg.Agents, s.Owner, id, s.ID, 0)

@@ -160,6 +160,11 @@ func (s *service) specialistGrant(ctx context.Context, cfg *engine.Config, paren
 }
 
 func (s *service) configureRunIdentity(cfg *engine.Config) {
+	if s.connectorVault != nil && s.connectorVault.storage != nil {
+		cfg.CaptureConnectorBindings = s.connectorVault.storage.captureBindings
+		cfg.PulseSnapshot = s.readPulseSnapshot
+	}
+	s.captureMCPBindings(cfg)
 	if s.config.Edge.Enabled && s.edgeRegistry != nil {
 		cfg.EdgeBinding = s.edgeRegistry.Binding
 		cfg.EdgeCapabilities = s.edgeRegistry.MountCapabilities
@@ -337,6 +342,37 @@ func (s *service) configureRunIdentity(cfg *engine.Config) {
 		}
 		if r.DotID != session.DotID || session.Owner != r.Owner || r.ParentSessionID != session.ParentSessionID || !profileAgentMatches(p, session) {
 			return nil, nil, api.ErrForbidden
+		}
+		if r.IsProactive() && session.AppID == "" {
+			// A trigger may have been admitted before a membership change.
+			// Recheck each execution step, including a worker takeover,
+			// before binding a passport or releasing input to a model.
+			if err := s.guardOrgRole(ctx, r.Owner, "member"); err != nil {
+				return nil, nil, err
+			}
+		}
+		if r.IsProactive() && session.AppID != "" {
+			// Scheduler and Runtime must agree on the *current* application
+			// grant, including after a lease takeover. A missing marker never
+			// upgrades a creator subscription to operator authority.
+			current, err := s.localAppPolicy(ctx, appLookup{ID: session.AppID})
+			if err != nil {
+				return nil, nil, err
+			}
+			if current.Managed != in.AnalysisOnly || !slices.Contains(current.Allowed, session.AgentID) {
+				return nil, nil, api.ErrForbidden
+			}
+			if current.Managed {
+				actor, ok := api.InitiatingParticipant(ctx)
+				if !ok || in.Participant == nil || actor.ActorType != "HUMAN" ||
+					actor.ActorType != in.Participant.ActorType || actor.ActorID != in.Participant.ActorID ||
+					r.Origin != store.OriginProactiveEventBatch || len(runScopes(p)) != 0 {
+					return nil, nil, api.ErrForbidden
+				}
+				if err := store.AuthorizeSessionParticipant(ctx, s.repo, session); err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 		id, version := p.AgentID, p.AgentVersion
 		parentID := r.ParentSessionID

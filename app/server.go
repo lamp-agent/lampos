@@ -33,6 +33,9 @@ import (
 const responseDirectives = `The client can display rich references when useful. Write ordinary Markdown and fenced code blocks with their language. Refer only to artifacts, tool calls and business entities already available in this conversation. For an existing co-editing canvas use <lamp-canvas id="CANVAS_ID" revision="REVISION_NUMBER" /> with the integer revision from its tool receipt. For an image, video or audio artifact use <lamp-media id="ARTIFACT_ID" kind="image|video|audio" caption="description" />. For a downloadable file use <lamp-file id="ARTIFACT_ID" format="pdf|csv|xlsx|zip" title="description" />. For a business item use <lamp-item-card id="ITEM_ID" />. For a business entity or structured tool result use <lamp-card type="entity-detail|tool_result" ref="ENTITY_OR_CALL_ID" title="description" />. Choose one kind or format, escape attribute values, and output the reference once. The client resolves the data; omit URLs, credentials and embedded payloads from the reference.`
 
 type Config struct {
+	// Lumi selects an ordinary creator-owned companion for this application.
+	// It grants no permissions and does not replace a platform session.
+	Lumi                                             LumiConfig
 	GatewayURL, ViewDir, PostgresDSN, BusinessRPCURL string
 	Client                                           *http.Client
 	Business                                         enrichers.BusinessRPC
@@ -64,6 +67,9 @@ type Server struct {
 // Prepare validates the application configuration before an exporter, journal,
 // or listener is opened. The returned factory uses the validated deployment.
 func Prepare(c Config) (func(context.Context) (*Server, error), error) {
+	if err := c.Lumi.validate(); err != nil {
+		return nil, err
+	}
 	streams, err := admission.ProcessStreams()
 	if err != nil {
 		return nil, err
@@ -177,7 +183,15 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 				r.Out.Header.Set("X-Real-IP", strings.Join(addresses, ","))
 			}
 		}
-	}, Transport: telemetry.Transport(d.proxyTransport), FlushInterval: -1, ModifyResponse: a.adaptPluginResponse, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { problem(w, 502, "gateway_unavailable") }}
+	}, Transport: telemetry.Transport(d.proxyTransport), FlushInterval: -1, ModifyResponse: a.productResponse(c.Lumi), ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		// A login can expire after /me succeeds but before the companion
+		// checks finish. Preserve 401 so the client can renew the same login.
+		if errors.Is(err, errLumiAuthorizationExpired) {
+			problem(w, http.StatusUnauthorized, "authorization_expired")
+			return
+		}
+		problem(w, http.StatusBadGateway, "gateway_unavailable")
+	}}
 	routes := http.NewServeMux()
 	if c.VerifyPluginCaller != nil {
 		routes.HandleFunc("GET "+inventoryPath, a.pluginInventory(c.VerifyPluginCaller))
@@ -198,6 +212,9 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		routes.HandleFunc("/bff/v1"+path, func(w http.ResponseWriter, r *http.Request) { a.serveRelay(proxy, w, r) })
 	}
 	routes.HandleFunc("GET /bff/v1/sessions/{sid}/view", a.view)
+	// The OAuth provider redirects a browser without a bearer. Gateway
+	// verifies the single-use state and proof cookie bound to the owner.
+	routes.Handle("GET /bff/v1/connectors/{provider}/callback", proxy)
 	routes.Handle("POST /bff/v1/sessions/{sid}/runs/{run}/previews/{preview}/open", proxy)
 	ownerProxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !hasBearer(r.Header) && len(r.Header.Values("X-Lamp-App-Key")) != 1 {
@@ -213,12 +230,19 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 	for _, route := range []string{
 		"POST /bff/v1/skills/import",
 		"GET /bff/v1/plugins", "POST /bff/v1/plugins/install", "DELETE /bff/v1/plugins/{id}",
-		"GET /bff/v1/mcp/catalog", "POST /bff/v1/mcp/catalog/{server_id}/install",
+		"GET /bff/v1/mcp/catalog", "POST /bff/v1/mcp/catalog/{server_id}/install", "DELETE /bff/v1/mcp/catalog/{server_id}/install",
 		"GET /bff/v1/agents/{aid}/interop", "PUT /bff/v1/agents/{aid}/interop", "GET /bff/v1/agents/{aid}/interop/card",
 		"GET /bff/v1/agents/{aid}/evolution/campaigns", "POST /bff/v1/agents/{aid}/evolution/trigger",
+		"GET /bff/v1/developer/apps", "POST /bff/v1/developer/apps",
+		"POST /bff/v1/developer/apps/{app_id}/rotate", "DELETE /bff/v1/developer/apps/{app_id}",
+		"GET /bff/v1/agents/{aid}/eval-suites", "POST /bff/v1/agents/{aid}/eval-suites",
+		"GET /bff/v1/agents/{aid}/eval-suites/{version}",
+		"GET /bff/v1/agents/{aid}/eval-jobs", "POST /bff/v1/agents/{aid}/eval-jobs",
+		"GET /bff/v1/agents/{aid}/eval-jobs/{job_id}", "DELETE /bff/v1/agents/{aid}/eval-jobs/{job_id}",
 		"GET /bff/v1/agents/{aid}/evolution/browser-workflows",
 		"GET /bff/v1/agents/{aid}/evolution/policy", "PUT /bff/v1/agents/{aid}/evolution/policy",
 		"POST /bff/v1/agents/{aid}/evolution/{campaign_id}/approve", "POST /bff/v1/agents/{aid}/evolution/{campaign_id}/reject", "POST /bff/v1/agents/{aid}/evolution/{campaign_id}/rollback",
+		"POST /bff/v1/agents/{aid}/evolution/{campaign_id}/start-trial",
 		"POST /bff/v1/runs/{id}/feedback",
 		"GET /bff/v1/canvases/{cid}", "PUT /bff/v1/canvases/{cid}", "GET /bff/v1/canvases/{cid}/revisions",
 		"GET /bff/v1/runs/{run_id}/trace-tree",
@@ -242,6 +266,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 	} {
 		routes.Handle(route, ownerProxy)
 	}
+	routes.HandleFunc("GET /bff/v1/sessions/{sid}/im", a.imHistory)
 	routes.HandleFunc("GET /bff/v1/sessions/{sid}/snapshot", a.view)
 	routes.HandleFunc("GET /bff/v1/sessions/{sid}/stream", a.stream)
 	a.routes = routes
@@ -343,12 +368,17 @@ func (a *Server) principal(ctx context.Context, sid, auth string) (principal, in
 		defer stop.Stop()
 	}
 	var session struct {
-		ID      string            `json:"id"`
-		AgentID string            `json:"agent_id"`
-		AppID   string            `json:"app_id"`
-		Viewer  api.SessionViewer `json:"viewer"`
+		ID         string            `json:"id"`
+		AgentID    string            `json:"agent_id"`
+		AppID      string            `json:"app_id"`
+		Viewer     api.SessionViewer `json:"viewer"`
+		DotID      string            `json:"dot_id"`
+		Kind       string            `json:"kind"`
+		Status     string            `json:"status"`
+		ActiveHead *uint64           `json:"active_head_seq_no"`
+		Revision   *uint64           `json:"lineage_revision"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&session)
+	err = readIdentityJSON(resp.Body, 1<<20, &session, "viewer")
 	if !expires.IsZero() && !time.Now().Before(expires) {
 		return principal{}, http.StatusUnauthorized
 	}
@@ -365,7 +395,12 @@ func (a *Server) principal(ctx context.Context, sid, auth string) (principal, in
 	if v.AppID != "" && (v.TenantID != "app."+v.AppID || (api.Participant{ActorID: v.ActorID, DisplayName: v.ActorID, ActorType: v.ActorType}).Validate() != nil) {
 		return principal{}, 403
 	}
-	return principal{viewer: v, session: sid, auth: auth, expires: expires, agent: session.AgentID}, 200
+	o := principal{viewer: v, session: sid, auth: auth, expires: expires, agent: session.AgentID}
+	o.activePrimary = session.Kind == "PRIMARY_DOT" && session.Status == "ACTIVE"
+	if session.DotID != "" && session.AgentID != "" && session.ActiveHead != nil && session.Revision != nil {
+		o.im = imTimeline{dot: session.DotID, head: *session.ActiveHead, revision: *session.Revision}
+	}
+	return o, 200
 }
 
 var appCredentialHeaders = [...]string{"X-Lamp-App-Key", "X-Lamp-User-ID", "X-Lamp-Actor-ID", "X-Lamp-Actor-Type"}
@@ -448,7 +483,7 @@ func upstreamPath(p string) string {
 			if p == "/auth/token" {
 				return "/v1/agent-api" + p
 			}
-		case "specialists", "agents", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "triggers", "channels", "skills":
+		case "specialists", "agents", "developer", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "triggers", "channels", "skills":
 			return "/v1/agent-api" + p
 		case "me":
 			if len(parts) > 1 && parts[1] == "agents" {

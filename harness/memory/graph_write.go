@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -15,9 +16,11 @@ import (
 )
 
 func normalizedEntityName(name string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), " ")
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '+' && r != '#'
+	})
+	words = slices.DeleteFunc(words, func(s string) bool { return strings.Trim(s, "+#") == "" })
+	return strings.Join(words, " ")
 }
 
 type edgeCandidate struct {
@@ -35,7 +38,10 @@ func (p Postgres) recentEdges(ctx context.Context, s harness.Session, global boo
  FROM owner JOIN memory_edges m ON m.dot_id=owner.dot_id
  JOIN memory_entities a ON a.id=m.source_entity_id AND a.dot_id=m.dot_id AND a.scope=m.scope AND a.agent_id IS NOT DISTINCT FROM m.agent_id
  JOIN memory_entities b ON b.id=m.target_entity_id AND b.dot_id=m.dot_id AND b.scope=m.scope AND b.agent_id IS NOT DISTINCT FROM m.agent_id
- WHERE `+memoryVisibility+` AND m.invalidated_at IS NULL
+ WHERE `+memoryVisibility+` AND m.invalidated_at IS NULL AND m.forgotten_at IS NULL
+ AND (m.source_memory_id IS NULL OR EXISTS (SELECT 1 FROM memories f
+    WHERE f.id=m.source_memory_id AND f.dot_id=m.dot_id AND f.scope=m.scope
+    AND f.agent_id IS NOT DISTINCT FROM m.agent_id AND f.superseded_at IS NULL))
  ORDER BY coalesce(m.id=ANY($7::uuid[]),false) DESC,m.ingested_at DESC,m.id LIMIT 24`, append(scopeArgs(s, global), pq.Array(matched))...)
 	if err != nil {
 		return nil, err
@@ -69,9 +75,20 @@ func validateGraphOperation(op *Operation, edges map[string]string, memories map
 		op.EntityType = strings.TrimSpace(op.EntityType)
 		op.Summary = strings.TrimSpace(op.Summary)
 		if !valid(op.CanonicalName, 256) || normalizedEntityName(op.CanonicalName) == "" || !valid(op.EntityType, 64) ||
-			(op.Summary != "" && !valid(op.Summary, 2048)) || op.TargetEdgeID != "" {
+			(op.Summary != "" && !valid(op.Summary, 2048)) || op.TargetEdgeID != "" || len(op.Aliases) > 16 {
 			return api.ErrInvalid
 		}
+		aliases := make([]string, 0, len(op.Aliases))
+		for _, value := range op.Aliases {
+			name := normalizedEntityName(value)
+			if !valid(value, 256) || name == "" {
+				return api.ErrInvalid
+			}
+			if name != normalizedEntityName(op.CanonicalName) && !slices.Contains(aliases, name) {
+				aliases = append(aliases, name)
+			}
+		}
+		op.Aliases = aliases
 	case "ADD_EDGE":
 		op.Relation = strings.Join(strings.Fields(strings.ToLower(op.Relation)), " ")
 		if !valid(op.SourceEntity, 256) || normalizedEntityName(op.SourceEntity) == "" || !valid(op.TargetEntity, 256) ||
@@ -103,12 +120,29 @@ type priorEdge struct {
 
 func applyGraph(ctx context.Context, tx *sql.Tx, s harness.Session, agent string, op Operation) error {
 	if op.Type == "UPSERT_ENTITY" {
-		_, err := tx.ExecContext(ctx, `INSERT INTO memory_entities(dot_id,scope,agent_id,canonical_name,entity_type,summary,normalized_name)
- VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7)
+		var id string
+		err := tx.QueryRowContext(ctx, `INSERT INTO memory_entities AS m(dot_id,scope,agent_id,canonical_name,entity_type,summary,normalized_name,normalized_aliases)
+ VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,coalesce($8::text[],'{}'))
  ON CONFLICT (dot_id,scope,(coalesce(agent_id,'')),normalized_name) DO UPDATE SET
  canonical_name=excluded.canonical_name,entity_type=excluded.entity_type,
- summary=coalesce(nullif(excluded.summary,''),memory_entities.summary),updated_at=clock_timestamp()`,
-			s.DotID, op.Scope, agent, op.CanonicalName, op.EntityType, op.Summary, normalizedEntityName(op.CanonicalName))
+ normalized_aliases=CASE WHEN cardinality(excluded.normalized_aliases)>0 THEN excluded.normalized_aliases
+   WHEN `+entityMetadataCurrent+` THEN m.normalized_aliases ELSE '{}'::text[] END,
+ summary=coalesce(nullif(excluded.summary,''),CASE WHEN `+entityMetadataCurrent+` THEN m.summary ELSE '' END),
+ updated_at=clock_timestamp() RETURNING id`,
+			s.DotID, op.Scope, agent, op.CanonicalName, op.EntityType, op.Summary, normalizedEntityName(op.CanonicalName), pq.Array(op.Aliases)).Scan(&id)
+		if err != nil {
+			return err
+		}
+		vector, err := vectorParam(op.Embedding)
+		if err != nil {
+			return err
+		}
+		if vector == nil || len(op.Embedding) != 1536 {
+			_, err = tx.ExecContext(ctx, `DELETE FROM memory_entity_vectors WHERE entity_id=$1`, id)
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO memory_entity_vectors(entity_id,embedding)
+ VALUES($1,l2_normalize($2::vector)::halfvec) ON CONFLICT(entity_id) DO UPDATE SET embedding=excluded.embedding`, id, vector)
 		return err
 	}
 	var old priorEdge
@@ -126,6 +160,11 @@ func applyGraph(ctx context.Context, tx *sql.Tx, s harness.Session, agent string
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
+	}
+	// A backwards clock adjustment must not split the successor's ingest
+	// timestamp from its predecessor's invalidation timestamp.
+	if old.ingestedAt.After(now) {
+		now = old.ingestedAt
 	}
 	transition := now
 	if old.validFrom.After(transition) {
@@ -199,9 +238,6 @@ func closeEdge(ctx context.Context, tx *sql.Tx, s harness.Session, agent string,
 	}
 	if old.validTo.Valid && old.validTo.Time.Before(transition) {
 		transition = old.validTo.Time
-	}
-	if old.ingestedAt.After(now) {
-		now = old.ingestedAt
 	}
 	return one(tx.ExecContext(ctx, `UPDATE memory_edges SET valid_to=$5,invalidated_at=$6,superseded_by_id=NULLIF($7,'')::uuid
  WHERE id=$1 AND dot_id=$2 AND scope=$3 AND agent_id IS NOT DISTINCT FROM NULLIF($4,'') AND invalidated_at IS NULL`,

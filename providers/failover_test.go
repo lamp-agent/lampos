@@ -34,6 +34,43 @@ func TestRejectInvalidResilienceSettings(t *testing.T) {
 	}
 }
 
+type timedOutChat struct{ Loopback }
+
+func (timedOutChat) Complete(context.Context, ChatRequest) (ChatResult, error) {
+	return ChatResult{}, context.DeadlineExceeded
+}
+
+func TestObservedChatReportsOnlySuccessfulModel(t *testing.T) {
+	cfg := config()
+	ep := cfg.Endpoints["b"]
+	ep.Model = "second-model"
+	cfg.Endpoints["b"] = ep
+	registry, err := NewRegistry(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	chat, err := registry.ObservedChatFor(DotChat, map[string]ChatProvider{"a": timedOutChat{}, "b": Loopback{}},
+		func(id string) { seen = append(seen, id) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ChatRequest{Messages: []Message{{Parts: []Part{{Text: "receipt"}}}}}
+	if _, err := chat.Complete(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	req.Model = "requested"
+	if err := chat.Stream(t.Context(), req, func(ChatDelta) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Stream(t.Context(), req, func(ChatDelta) error { return context.Canceled }); err == nil {
+		t.Fatal("consumer failure disappeared")
+	}
+	if len(seen) != 2 || seen[0] != "second-model" || seen[1] != "requested" {
+		t.Fatalf("successful model calls = %q", seen)
+	}
+}
+
 func TestCircuitSlidingWindowAndSingleRecoveryProbe(t *testing.T) {
 	b := newCircuit(Endpoint{FailureThreshold: 2, FailureWindow: 10 * time.Second, CircuitCooldown: 20 * time.Second})
 	now := time.Now()

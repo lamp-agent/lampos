@@ -1,0 +1,114 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/harness/security/ifc"
+	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/providers"
+)
+
+func TestBusinessBriefingTakeover(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		want  store.RunStatus
+		calls int
+	}{
+		{"publish", store.RunCompleted, 1}, {"silent", store.RunCompletedSuppressed, 1},
+		{"forged-tool", store.RunFailed, 1}, {"mixed", store.RunFailed, 1},
+		{"no-version", store.RunFailed, 0}, {"agent-actor", store.RunFailed, 0}, {"snapshot", store.RunFailed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.NewMemory()
+			f := &fixtures{}
+			calls := 0
+			model := scriptModel{next: func(ctx context.Context, q providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+				calls++
+				raw, _ := json.Marshal(q.Messages)
+				if !ifc.Snapshot(ctx).IsTainted || len(q.Tools) != 1 || q.Tools[0].Name != suppressProactive ||
+					bytes.Contains(raw, []byte("not-for-the-briefing")) || !bytes.Contains(raw, []byte("order-event")) {
+					t.Fatal("briefing saw unexpected capabilities or context")
+				}
+				if tc.name == "publish" {
+					return finish(emit)
+				}
+				suppress := providers.ToolCall{ID: "s", Name: suppressProactive, Arguments: `{"reason":"no change"}`}
+				forbidden := providers.ToolCall{ID: "x", Name: "inspect", Arguments: "{}"}
+				batch := []providers.ToolCall{suppress}
+				if tc.name == "forged-tool" {
+					batch = []providers.ToolCall{forbidden}
+				}
+				if tc.name == "mixed" {
+					batch = append(batch, forbidden)
+				}
+				return emit(providers.ChatDelta{ToolCalls: batch, FinishReason: "tool_calls"})
+			}}
+			a, b, _ := durableReplicas(t, db, &controlledRuns{RunStore: db}, f, model)
+			owner := api.Scope{TenantID: "app.inbox", UserID: "customer"}
+			actor := api.Participant{ActorID: "reader", ActorType: "HUMAN", DisplayName: "Reader"}
+			r, err := a.SubmitExternalMessage(ctx, store.ExternalMessage{AppID: "inbox", Owner: owner, AgentID: api.DefaultAgentID, ExternalSessionKey: "order-feed", ExternalMessageID: "m1", Participant: actor, DeliveryMode: store.IngestOnly, UpsertSession: true, Topology: "DIRECT"}, TurnInput{Text: "not-for-the-briefing"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := RunInput{Text: "Summarize any changes.", AnalysisOnly: true, Participant: &actor, Events: json.RawMessage(`[{"payload":{"id":"order-event"}}]`)}
+			if tc.name == "agent-actor" {
+				actor.ActorType = "AGENT"
+			}
+			if tc.name == "snapshot" {
+				in.SnapshotRevision = 1
+			}
+			raw, _ := json.Marshal(in)
+			_, err = db.CreateRun(ctx, store.Run{ID: uuid(), Owner: owner, SessionID: r.SessionID, Origin: store.OriginProactiveEventBatch, Input: raw})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, h := range []*DynamicHarness{a, b} {
+				h.cfg.Store = pulseOnlyStore{db, t}
+			}
+			run := claimStepTest(t, db, "admission")
+			if tc.name != "no-version" {
+				run, err = db.CommitRunStep(ctx, run, store.RunStep{Status: store.RunRunning, Checkpoint: json.RawMessage(`{"checkpoint_version":2,"phase":"STEP_COMMITTED","optional":"preserve"}`)})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.cfg.LegacyCheckpointWrites = true
+			run, err = a.ExecuteRunStep(ctx, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.calls > 0 {
+				if run.Status != store.RunRunning || !bytes.Contains(run.Checkpoint, []byte(`"checkpoint_version":2`)) || !bytes.Contains(run.Checkpoint, []byte("preserve")) {
+					t.Fatalf("briefing fence lost before takeover: %s %q", run.Status, run.LastError)
+				}
+				if err = db.ReleaseRunLease(ctx, run); err != nil {
+					t.Fatal(err)
+				}
+				run = claimStepTest(t, db, "takeover")
+				run, err = b.ExecuteRunStep(ctx, run)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if run.Status != tc.want || calls != tc.calls || f.ops.Load() != 0 {
+				t.Fatalf("status=%s calls=%d ops=%d", run.Status, calls, f.ops.Load())
+			}
+			events, err := db.History(ctx, owner, r.SessionID, r.Seq, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == store.RunCompleted {
+				if len(events) != 1 || events[0].Text != "done" || !bytes.Contains(events[0].Tool, []byte("derived_answer")) || bytes.Contains(events[0].Tool, []byte("lamp_personal_pulse")) {
+					t.Fatal("expected exactly one attributed business briefing")
+				}
+			} else if len(events) != 0 {
+				t.Fatal("unexpected public output")
+			}
+		})
+	}
+}

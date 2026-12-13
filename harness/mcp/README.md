@@ -1,6 +1,74 @@
-# MCP tools in lamp
+# MCP tools in LampOS
 
-lamp discovers and calls operator-configured MCP servers over Streamable HTTP or newline-delimited stdio. Each discovery or invocation opens a separate session for the authenticated tenant and user. The client negotiates MCP revision `2025-11-25`, sends `notifications/initialized`, follows `tools/list` cursors and invokes `tools/call`. The HTTP client reads JSON responses and SSE streams returned by POST. Servers must support this session-based revision. The client handles server pings and advertises no optional sampling, elicitation or roots capabilities. [Lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) · [Transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+LampOS discovers and calls approved tools over Streamable HTTP or newline-delimited stdio. Gateway configuration defaults to `protocol_version: auto`. A read-only `server/discover` probe selects the [2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) or falls back to the [2025-11-25 handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle). Pin either quoted version when the server requires it. A recognized modern protocol error stops negotiation. A failed tool invocation is never reposted. The public Gateway's separate inbound MCP adapter retains its own version contract.
+
+For modern HTTP, LampOS mirrors method and tool name and declares the same version in the header and request metadata. Set `mirror_parameter_headers: true` only after reviewing the endpoint and its intermediaries. Otherwise LampOS excludes tools that require parameter mirroring. Invalid [header annotations](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) also exclude that tool. The client accepts complete tool results. It does not advertise sampling, elicitation or roots.
+
+The registry runs up to eight discoveries concurrently and retains at most 32 idle transports. Checkouts serialize traffic per server and owner. A session or Agent revision change, changed registration generation, failed exchange, shutdown or one minute of inactivity closes the previous transport. Legacy catalogs default to a 30-second TTL. Modern catalogs honor the earliest page expiry, cap freshness at five minutes and treat missing or nonpositive TTLs as immediately stale. Each owner receives independent schemas even when a server marks a catalog public. A list change notification invalidates the local snapshot.
+
+## Owner-controlled activation
+
+Operator grants stay static by default. To require explicit personal activation, apply migration `0032` and set `require_install: true` on a matching catalog ID and transport in the runtime deployment.
+
+```yaml
+mcp:
+  - name: github
+    transport: streamable_http
+    protocol_version: auto
+    require_install: true
+    url: https://api.githubcopilot.com/mcp/
+    timeout: 15s
+    grants:
+      - tenant_id: example
+        user_id: personal
+        tools: [get_me]
+        token_env: LAMP_PERSONAL_GITHUB_TOKEN
+```
+
+1. Add `github` to the authorized Agent's `tool_policy.allowed_mcp_servers`. If a deployment tool ceiling is configured, include `mcp_github__get_me` in that ceiling.
+2. In **Connections → Plugins & MCP**, choose the Agent and enable GitHub. API clients can POST `{"activate":true,"agent_ids":["reader"]}` to `/v1/agent-api/mcp/catalog/github/install`. Omitting the Agent list selects Lumi. Omitting `activate` saves an inactive preference.
+3. Check `GET /v1/agent-api/mcp/catalog`. A `registered` record is a preference. `needs_agent` means no selected Agent currently grants this server. `policy_ready` identifies an eligible published policy. The actual tool list is verified in the next authorized personal run. The legacy `installed` flag can also indicate a deployment or package and conveys no runtime authority.
+4. DELETE the same install path to revoke the registration. Repeating an unchanged activation preserves the generation. Removing and re-enabling it rotates the generation, so old tool approvals cannot dispatch against the replacement.
+
+Only approved deployment endpoints are dialed. A registration never supplies executable code or credentials. Activation is limited to leased personal user turns. Background events, delegated tasks and untrusted protocol calls cannot inherit the grant. Results from these servers are always treated as untrusted. Each replica checks current registration and policy at dispatch. Existing pre-migration preferences require explicit activation. During a legacy checkpoint rollout, runs without pinned bindings cannot use owner-activated servers.
+
+## Delegate a personal HTTPS connection
+
+Apply migration `0033`. Configure the same MCP entry on Gateway and Runtime. Runtime needs PostgreSQL and `LAMP_ENVELOPE_KEYS`. Gateway needs shared Valkey. The following example assumes an operator has registered a public client and approved one scope and one tool.
+
+```yaml
+mcp:
+  - name: workspace-docs
+    transport: streamable_http
+    require_install: true
+    url: https://docs.example.com/mcp
+    oauth:
+      issuer: https://id.example.com
+      authorize_url: https://id.example.com/authorize
+      token_url: https://id.example.com/token
+      client_id: lamp-docs
+      redirect_url: https://lamp.example.com/v1/connectors/mcp.workspace-docs/callback
+      scopes: [pages:read]
+    grants:
+      - tenant_id: example
+        user_id: personal
+        tools: [find_page]
+    tool_effects: {find_page: READ_ONLY}
+```
+
+Private server IDs use `[a-z][a-z0-9-]{0,19}`. Only owners with a deployment grant see a new private service. Forward the exact callback path to the Web app on the workspace origin. With Helm, include custom IDs in `ingress.mcpOAuthServers`, for example `[workspace-docs]` without the `mcp.` prefix.
+
+A confidential client can supply `client_secret_env` for Runtime's form-based token exchange. A public client may use its operator-hosted HTTPS client metadata document as `client_id` on the callback origin when the issuer advertises CIMD. Leave all static `token_env` fields unset.
+
+1. Choose **Connect** in **Connections → Plugins & MCP**. The Gateway checks [MCP authorization metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) at the resource and issuer's well-known paths. The resource must exactly match the deployment URL. Authorization and token endpoints must match configuration and share the issuer origin. Missing S256 support, a different issuer or a redirect stops the flow. Only preapproved endpoints and scopes are eligible.
+2. After sign-in, choose the Agent and enable the registration. The Agent also needs `workspace-docs` in its MCP policy. Personal OAuth is separate from ordinary connector accounts. LampOS supports one active delegated identity per owner and server. A new authorization, changed client or changed destination invalidates old access. The vault supplies a short-lived bearer lease per exchange and refreshes expiring grants. Failed tool calls are never retried automatically.
+3. Remove the registration to disable Agent access. **Revoke** clears the local encrypted grant. An owner may revoke detached grants under **OAuth Connectors**. Upstream revocation is managed separately with the issuing service. Before rolling back migration 0033, revoke all active MCP grants.
+
+Run the full local fixture with `LAMP_TEST_POSTGRES_DSN` and `LAMP_TEST_VALKEY_ADDR` pointing at disposable instances. It covers a simulated TLS issuer, metadata validation, PKCE, grant refresh, cross-tenant isolation, approval, reconnection and revocation.
+
+```sh
+go test -race ./gateway -run TestMCPHubActivatesAndRevokesAgentTools/postgres-oauth -count=1
+```
 
 ## Run the isolated stdio example
 

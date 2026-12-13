@@ -194,6 +194,9 @@ dispatch:
 	return r, interrupted
 }
 
+// DatasetHash returns the canonical fingerprint used in trial receipts.
+func DatasetHash(cases []eval.Case) (string, error) { return datasetHash(cases) }
+
 // Loaders keep fixture references relative to their dataset root. Hash the
 // portable records in case-ID order. Decode with UseNumber to preserve large
 // integer oracle values during canonical object-key ordering.
@@ -255,9 +258,18 @@ func runTrial(ctx context.Context, opts Options, runID string, c eval.Case, vari
 	ctx = replay.WithTrial(ctx, req)
 	start := time.Now()
 	episode, err := driver.RunEpisode(ctx, req)
+	// Separate private evidence before any validation or result assignment.
+	// Even an interrupted trial or a failed cleanup can return a report.
+	answers := episode.IntermediateAnswers
+	episode.IntermediateAnswers = nil
+	privateTurns := len(answers) > 0
 	episode.Mode = opts.Mode
 	if err == nil && target.AgentID != "" && episode.AgentTarget != target {
 		err = fmt.Errorf("episode did not execute the pinned agent %s@%d", target.AgentID, target.AgentVersion)
+	}
+	if err != nil && privateTurns {
+		// A failed conversation can only supply a pre-final answer.
+		episode.Output = nil
 	}
 	if cleanup := episode.Cleanup; cleanup != nil {
 		episode.Cleanup = nil
@@ -267,7 +279,7 @@ func runTrial(ctx context.Context, opts Options, runID string, c eval.Case, vari
 			if err := cleanup(cleanCtx); err != nil {
 				t.Status = eval.TrialError
 				t.Grade = nil
-				t.Error = strings.TrimSpace(t.Error + " cleanup: " + err.Error())
+				t.Error = strings.TrimSpace(t.Error + " cleanup: " + trialErrorText(err, privateTurns))
 			}
 		}()
 	}
@@ -310,14 +322,16 @@ func runTrial(ctx context.Context, opts Options, runID string, c eval.Case, vari
 		t.Episode.Metrics.CostUSD = estimateCost(episode, model, opts.Prices)
 	}
 	if err != nil {
-		t.Error = "driver: " + err.Error()
+		t.Error = "driver: " + trialErrorText(err, privateTurns)
 		return t
 	}
 	c.Input = slices.Clone(c.Input)
 	c.Expected = slices.Clone(c.Expected)
-	g, err := grader.GradeEpisode(ctx, c, t.Episode)
+	forGrade := t.Episode
+	forGrade.IntermediateAnswers = answers
+	g, err := grader.GradeEpisode(ctx, c, forGrade)
 	if err != nil {
-		t.Error = "grader: " + err.Error()
+		t.Error = "grader: " + trialErrorText(err, privateTurns)
 		return t
 	}
 	if !validNumber(g.Score) || g.Score > 1 {
@@ -336,4 +350,18 @@ func runTrial(ctx context.Context, opts Options, runID string, c eval.Case, vari
 		t.Status = eval.TrialPassed
 	}
 	return t
+}
+
+// A driver, grader or cleanup error may quote a private answer. Keep the
+// stage and standard cancellation signal without storing arbitrary text.
+func trialErrorText(err error, private bool) string {
+	if !private {
+		return err.Error()
+	}
+	for _, kind := range []error{context.Canceled, context.DeadlineExceeded, api.ErrInvalid} {
+		if errors.Is(err, kind) {
+			return kind.Error()
+		}
+	}
+	return "turn evaluation failed"
 }

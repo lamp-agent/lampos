@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/lamp-agent/lampos/api"
+	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
@@ -21,14 +22,15 @@ import (
 type ExactAndSchemaGrader struct{}
 
 type exactSpec struct {
-	Answer       json.RawMessage            `json:"answer"`
-	Match        map[string]json.RawMessage `json:"match"`
-	Pattern      string                     `json:"pattern"`
-	Capture      int                        `json:"capture"`
-	AbsTolerance *json.Number               `json:"abs_tolerance"`
-	RelTolerance *json.Number               `json:"rel_tolerance"`
-	Schema       json.RawMessage            `json:"schema"`
-	ParseJSON    bool                       `json:"parse_json"`
+	Answer        json.RawMessage            `json:"answer"`
+	Match         map[string]json.RawMessage `json:"match"`
+	Pattern       string                     `json:"pattern"`
+	Capture       int                        `json:"capture"`
+	AbsTolerance  *json.Number               `json:"abs_tolerance"`
+	RelTolerance  *json.Number               `json:"rel_tolerance"`
+	Schema        json.RawMessage            `json:"schema"`
+	ParseJSON     bool                       `json:"parse_json"`
+	creatorSchema bool
 }
 
 func decode(raw json.RawMessage, out any, strict bool) error {
@@ -114,12 +116,8 @@ func equalValue(want, got any) bool {
 		actual, ok := got.(string)
 		return ok && strings.EqualFold(normalized(w), normalized(actual))
 	case json.Number:
-		if _, ok := got.(json.Number); !ok {
-			return false
-		}
-		x, ok := rational(w)
-		y, valid := rational(got)
-		return ok && valid && x.Cmp(y) == 0
+		actual, ok := got.(json.Number)
+		return ok && wire.EqualJSONNumbers(w, actual)
 	case map[string]any:
 		m, ok := got.(map[string]any)
 		if !ok || len(m) != len(w) {
@@ -154,6 +152,37 @@ func (s exactSpec) configured() bool {
 	return s.Answer != nil || s.Schema != nil || len(s.Match) > 0 || s.Pattern != "" || s.AbsTolerance != nil || s.RelTolerance != nil || s.ParseJSON || s.Capture != 0
 }
 
+// Both final and intermediate replies use the same offline schema engine.
+// Creator schemas use a narrower grammar than embedded benchmark fixtures.
+func creatorSchemaSpec(raw string) (exactSpec, error) {
+	if !wire.ValidAnswerSchema(raw) {
+		return exactSpec{}, api.ErrInvalid
+	}
+	return exactSpec{ParseJSON: true, Schema: json.RawMessage(raw), creatorSchema: true}, nil
+}
+
+// Unlike equality, schema bounds require arithmetic. Keep inputs within the
+// same envelope as tolerance comparisons before the compiler checks limits.
+func boundedSchemaNumbers(value any) bool {
+	switch x := value.(type) {
+	case json.Number:
+		return len(x) <= 4096 && decimal.MatchString(x.String())
+	case map[string]any:
+		for _, field := range x {
+			if !boundedSchemaNumbers(field) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if !boundedSchemaNumbers(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func gradeExact(ctx context.Context, s exactSpec, output json.RawMessage) (eval.Grade, error) {
 	if err := ctx.Err(); err != nil {
 		return eval.Grade{}, err
@@ -161,14 +190,27 @@ func gradeExact(ctx context.Context, s exactSpec, output json.RawMessage) (eval.
 	if !s.configured() {
 		return eval.Grade{}, fmt.Errorf("%w: missing expected output", api.ErrInvalid)
 	}
+	// Validate the frozen reference independently of the observed answer.
+	// An ambiguous oracle is a grading error, never evidence of a model failure.
+	if s.ParseJSON && s.Answer != nil && !wire.ValidAnswerJSON(string(s.Answer)) {
+		return eval.Grade{}, fmt.Errorf("%w: invalid JSON reference answer", api.ErrInvalid)
+	}
+	// Validate the transport string before encoding/json can silently replace
+	// broken UTF-8 or a lone surrogate with a genuine replacement character.
+	if s.ParseJSON && (len(output) > 8<<20 || !wire.ValidAnswerJSON(string(output))) {
+		return booleanGrade(false, "Episode produced no valid JSON output"), nil
+	}
 	var got any
 	if err := decode(output, &got, false); err != nil {
 		return booleanGrade(false, "Episode produced no valid JSON output"), nil
 	}
 	if s.ParseJSON {
 		text, ok := got.(string)
-		if !ok || decode([]byte(text), &got, false) != nil {
+		if !ok || !wire.ValidAnswerJSON(text) || decode([]byte(text), &got, false) != nil {
 			return booleanGrade(false, "Output did not contain the required JSON document"), nil
+		}
+		if s.creatorSchema && !boundedSchemaNumbers(got) {
+			return booleanGrade(false, "Numeric output exceeded the grading limits"), nil
 		}
 	}
 	checks := map[string]bool{}

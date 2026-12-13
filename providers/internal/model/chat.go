@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"sync/atomic"
 
 	"github.com/lamp-agent/lampos/api"
 )
@@ -18,6 +19,9 @@ type Message struct {
 	Parts      []Part
 	ToolCallID string
 	ToolCalls  []ToolCall
+	// Continuation belongs only to this assistant tool batch. The runtime
+	// reattaches it after projection from a private, encrypted checkpoint.
+	Continuation *Continuation `json:"-"`
 	// ContinuesTurn marks a user instruction inside an existing turn for context budgeting.
 	// Provider adapters transmit its ordinary user role and content.
 	ContinuesTurn bool `json:",omitempty"`
@@ -81,6 +85,10 @@ type ChatRequest struct {
 	ToolChoice *ToolChoice
 	// MaxCompletionTokens is the output bound reserved for this request. Zero uses the endpoint default.
 	MaxCompletionTokens int64
+	// Bound inside a single native transport attempt, never at the router.
+	continuationKey [32]byte
+	// Attempt-local, shared by value copies made during wire encoding.
+	replayedBatches *atomic.Int64
 }
 
 type ChatResult struct {
@@ -107,4 +115,7 @@ type ChatDelta struct {
 	// ToolCalls contains complete calls in index order when the choice finishes with tool_calls.
 	// The consumer may dispatch them after Stream returns successfully.
 	ToolCalls []ToolCall
+	// Present only alongside a completed ToolCalls batch. Like ToolCalls,
+	// this is unusable until the streaming request succeeds.
+	Continuation *Continuation `json:"-"`
 }

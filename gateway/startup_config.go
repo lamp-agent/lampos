@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/lamp-agent/lampos/gateway/channels"
+	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/pkg/pgpool"
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/redis/go-redis/v9"
@@ -43,6 +44,11 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 	if err := c.validateConnectors(roles, getenv); err != nil {
 		return err
 	}
+	if roles.Harness {
+		if _, err := c.runtimeCheckpoints(&engine.Config{}, getenv); err != nil {
+			return err
+		}
+	}
 	if roles.Gateway {
 		if err := channels.Validate(c.Channels); err != nil {
 			return err
@@ -75,6 +81,9 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 	persistent := (roles.Harness || roles.Realtime) && c.Storage.Driver != "memory"
 	if persistent {
 		if err := pgpool.Validate(getenv("LAMP_POSTGRES_DSN"), 32, getenv); err != nil {
+			return err
+		}
+		if _, err := pgpool.LockSettings(getenv); err != nil {
 			return err
 		}
 		if c.Objects.Endpoint == "" {

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	wire "github.com/lamp-agent/lampos/api/outbox"
 	"github.com/lamp-agent/lampos/api/ownerkeys"
 	"github.com/lamp-agent/lampos/gateway/channels"
+	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/compliance"
 	"github.com/lamp-agent/lampos/pkg/crypto/envelope"
@@ -40,6 +42,7 @@ func TestTelegramChannelPublicIngressAndSignedReply(t *testing.T) {
 	const bot = `{"message":{"message_id":2,"chat":{"id":-4455,"type":"group"},"from":{"id":101,"is_bot":true},"text":"@fixture_bot fake"}}`
 	const mention = `{"message":{"message_id":3,"chat":{"id":-4455,"type":"group"},"from":{"id":102,"first_name":"Morgan"},"text":"@fixture_bot hello","entities":[{"type":"mention","offset":0,"length":12}]}}`
 	replies := make(chan []byte, 4)
+	var declineNext atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/bot"+providerToken+"/sendMessage" {
 			t.Error("unexpected telegram API request")
@@ -49,6 +52,11 @@ func TestTelegramChannelPublicIngressAndSignedReply(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
+			return
+		}
+		if declineNext.Swap(false) {
+			// HTTP 200 with a Telegram rejection is still a failed delivery.
+			_, _ = io.WriteString(w, `{"ok":false}`)
 			return
 		}
 		replies <- body
@@ -98,7 +106,7 @@ func TestTelegramChannelPublicIngressAndSignedReply(t *testing.T) {
 		}},
 		TenantApps: []TenantAppConfig{{ID: app, Name: "Channel fixture", APIKeyEnv: "LAMP_TEST_CHANNEL_APP_KEY", Allowed: []string{api.DefaultAgentID},
 			WebhookURL: "http://" + receiver.Listener.Addr().String() + "/v1/channels/replies/" + app, SigningEnv: "LAMP_TEST_CHANNEL_SIGN"}},
-		Channels: []channels.Config{{ID: channelID, Provider: "telegram", AppID: app, AgentID: api.DefaultAgentID,
+		Channels: []channels.Config{{ID: channelID, Provider: "telegram", AppID: app, AgentID: api.DefaultAgentID, ProactiveNotifications: true,
 			SecretEnv: "LAMP_TEST_CHANNEL_HOOK", BotTokenEnv: "LAMP_TEST_CHANNEL_BOT", BotName: "fixture_bot", BaseURL: provider.URL}},
 	}
 	configuration.Durable.PollInterval = 20 * time.Millisecond
@@ -176,6 +184,98 @@ func TestTelegramChannelPublicIngressAndSignedReply(t *testing.T) {
 	if err != nil || len(history) != 3 || history[0].Participant == nil || history[1].Participant == nil ||
 		history[0].Participant.ActorID != "100" || history[1].Participant.ActorID != "102" || history[2].Role != api.Assistant {
 		t.Fatalf("expected attributed group history and one assistant answer: events=%+v err=%v", history, err)
+	}
+
+	// Use the actual runtime publication and dispatcher. Pulse has no causal
+	// IM message, so looking it up in a per-message cache would drop the update.
+	declineNext.Store(true)
+	input, err := json.Marshal(engine.RunInput{Text: "Check the private fixture.", Events: json.RawMessage(`[{"private":"never-forward"}]`),
+		Participant: &api.Participant{ActorID: "102", ActorType: "HUMAN", DisplayName: "Morgan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.runs.CreateRun(ctx, store.Run{ID: newUUID(), Owner: owner, SessionID: event.SessionID, Mode: "immediate",
+		Origin: store.OriginProactiveEventBatch, Input: input, Overrides: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.kernel.Scheduler().Wake()
+	var update capturedReply
+	select {
+	case update = <-signed:
+	case <-ctx.Done():
+		t.Fatal("no signed proactive event")
+	}
+	var pulse wire.Event
+	if err := json.Unmarshal(update.body, &pulse); err != nil || pulse.Type != "proactive.message" || pulse.TriggerExternalMessageID != "" || pulse.RunID != run.ID {
+		t.Fatalf("unexpected proactive event type=%q, run=%q: %v", pulse.Type, pulse.RunID, err)
+	}
+	if declineNext.Load() {
+		t.Fatal("provider was not called for proactive event")
+	}
+	select {
+	case retry := <-signed:
+		if retry.header.Get("X-Lamp-Event-ID") != pulse.ID {
+			t.Fatal("provider retry did not preserve the delivery identity")
+		}
+	case <-ctx.Done():
+		t.Fatal("provider refusal was acknowledged as delivered")
+	}
+	select {
+	case raw := <-replies:
+		var message struct {
+			Room int64  `json:"chat_id"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &message) != nil || message.Room != -4455 || message.Text != "A scheduled update is ready in LampOS." {
+			t.Fatal("wrong destination or externally influenced notice")
+		}
+	default:
+		t.Fatal("proactive publication acknowledged without provider receipt")
+	}
+	post(path, update.body, update.header, 204)
+	if len(replies) != 0 {
+		t.Fatal("duplicate proactive delivery")
+	}
+	// A valid signature alone cannot authorize an ordinary run as a scheduled notification.
+	pulse.ID, pulse.RunID = newUUID(), event.RunID
+	invalid, _ := json.Marshal(pulse)
+	mac.Reset()
+	_, _ = mac.Write(invalid)
+	header := update.header.Clone()
+	header.Set("X-Lamp-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	header.Set("X-Lamp-Event-ID", pulse.ID)
+	post(path, invalid, header, http.StatusForbidden)
+	if len(replies) != 0 {
+		t.Fatal("ordinary run posed as a scheduled notification")
+	}
+}
+
+func TestProactiveRoomLeaseAndClaimFence(t *testing.T) {
+	ctx, now := t.Context(), time.Now()
+	owner := api.Scope{TenantID: "app.test", UserID: "room-owner"}
+	state := &channelState{}
+	if err := state.rememberRoom(ctx, owner, "session", "room", "thread", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.rememberRoom(ctx, owner, "session", "room", "different", now); !errors.Is(err, api.ErrConflict) {
+		t.Fatalf("route was silently replaced: %v", err)
+	}
+	if err := state.rememberRoom(ctx, owner, "session", "room", "thread", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	target, present, err := state.target(ctx, owner, "session", "", now.Add(channelReplyTTL), false)
+	if err != nil || !present || target != (channels.Target{Room: "room", Thread: "thread"}) {
+		t.Fatalf("renewed room unavailable: %v", err)
+	}
+	if _, present, _ := state.target(ctx, owner, "session", "", now.Add(channelReplyTTL+time.Hour), false); present {
+		t.Fatal("expired room remained available")
+	}
+	if err := state.deliver(ctx, owner, "stale", func() time.Time { return now }, func() error {
+		now = now.Add(time.Minute)
+		return nil
+	}); !errors.Is(err, api.ErrConflict) {
+		t.Fatalf("expired claim was acknowledged as delivered: %v", err)
 	}
 }
 

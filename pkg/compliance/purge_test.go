@@ -103,6 +103,13 @@ VALUES($1,'USER_GLOBAL',$2,$3,'knows',$4,$5,$6) RETURNING id`, dot, source, targ
 		return agent
 	}
 	shared, private, otherAgent := newAgent(uid), newAgent(uid), newAgent(other)
+	for _, item := range []struct{ id, agent, tenant string }{{uid, shared, owner.TenantID}, {other, otherAgent, "purge-b"}} {
+		exec(`INSERT INTO evolution_agent_suites(user_id,agent_id,version,operation_id,digest,case_count,cases)
+ VALUES($1,$2,1,'create',repeat('a',64),1,'[{"prompt":"private task","answer":"private answer"}]')`, item.id, item.agent)
+		exec(`INSERT INTO agent_eval_jobs(user_id,tenant_subject,agent_id,agent_version,suite_version,suite_sha256,operation_id,total)
+ VALUES($1,convert_to($2,'UTF8'),$3,1,1,repeat('a',64),'run',1)`, item.id, item.tenant, item.agent)
+	}
+	denied(`DELETE FROM evolution_agent_suites WHERE user_id=$1`, uid)
 	graphOnly := newAgent(uid)
 	graphEntity := func(name string) string {
 		return one(`INSERT INTO memory_entities(dot_id,scope,agent_id,canonical_name,normalized_name,entity_type)
@@ -130,13 +137,16 @@ VALUES($1,'USER_GLOBAL','late','late','person')`, dot)
 	denied(`INSERT INTO session_events(id,session_id,seq_no,modality,role) VALUES(gen_random_uuid(),$1,3,'TEXT','user')`, sid)
 	denied(`INSERT INTO agent_runs(id,user_id,tenant_subject,dot_id,session_id,mode,input) VALUES(gen_random_uuid(),$1,'test',$2,$3,'immediate','{}')`, uid, dot, sid)
 	exec(`SELECT set_config('lamp.erasing_user',$1,true)`, uid)
+	denied(`DELETE FROM evolution_agent_suites WHERE user_id=$1`, uid)
 	denied(`DELETE FROM session_events WHERE session_id=$1`, sid)
 	exec(`UPDATE erasure_jobs SET step=3,epoch=1,claim_until=now()-interval '1 minute' WHERE owner_hash=`+hashSQL, owner.TenantID, owner.UserID)
+	denied(`DELETE FROM evolution_agent_suites WHERE user_id=$1`, uid)
 	denied(`DELETE FROM session_events WHERE session_id=$1`, sid)
 	if err := PurgeSQL(ctx, tx, owner); !errors.Is(err, api.ErrConflict) {
 		t.Fatalf("expired erasure claim: %v", err)
 	}
 	exec(`UPDATE erasure_jobs SET epoch=2,claim_until=now()+interval '10 minutes' WHERE owner_hash=`+hashSQL, owner.TenantID, owner.UserID)
+	denied(`DELETE FROM evolution_agent_suites WHERE user_id=$1`, other)
 	denied(`DELETE FROM session_events WHERE session_id=$1`, otherSession)
 	denied(`UPDATE agent_versions SET system_prompt='edited' WHERE agent_id='dot-default'`)
 	denied(`UPDATE agent_versions SET system_prompt='edited' WHERE agent_id=$1`, platform)
@@ -159,6 +169,10 @@ VALUES($1,'USER_GLOBAL','late','late','person')`, dot)
 	}
 	exec("SET CONSTRAINTS ALL IMMEDIATE")
 	check(`SELECT NOT EXISTS(SELECT FROM computer_sandbox_visits WHERE sandbox_id=$1)`, hands.OwnerKey(owner))
+	check(`SELECT NOT EXISTS(SELECT FROM evolution_agent_suites WHERE user_id=$1)
+ AND NOT EXISTS(SELECT FROM agent_eval_jobs WHERE user_id=$1)
+ AND EXISTS(SELECT FROM evolution_agent_suites WHERE user_id=$2)
+ AND EXISTS(SELECT FROM agent_eval_jobs WHERE user_id=$2)`, uid, other)
 	check(`SELECT NOT EXISTS(SELECT FROM users WHERE id=$1) AND NOT EXISTS(SELECT FROM user_credentials WHERE user_id=$1)
      AND NOT EXISTS(SELECT FROM canvas_documents WHERE user_id=$1) AND NOT EXISTS(SELECT FROM friction_signals WHERE user_id=$1)
      AND NOT EXISTS(SELECT FROM agent_runs WHERE user_id=$1)`, uid)

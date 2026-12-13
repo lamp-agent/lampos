@@ -7,9 +7,10 @@ export class CallVision {
   private lastSent = -Infinity;
 
   constructor(private update: (stream: MediaStream | null, source?: VisionSource) => void,
-              private send: (source: VisionSource, jpeg: string) => boolean,
+              private send: (source: VisionSource, jpeg: string) => boolean | Promise<boolean>,
               private sampleFrames: () => boolean,
-              private ended: () => void) {}
+              private ended: () => void,
+              private maxJPEGLength?: () => number | undefined) {}
 
   async start(source: VisionSource) {
     const generation = ++this.generation;
@@ -32,22 +33,37 @@ export class CallVision {
     const ctx = canvas.getContext("2d"), tiny = thumb.getContext("2d", { willReadFrequently: true });
     if (!ctx || !tiny) { this.stop(); throw new Error("This browser cannot sample video frames."); }
     let previous: Uint8ClampedArray | undefined;
-    const sample = () => {
+    let lastScreen: string | undefined;
+    const sample = async () => {
       if (!this.sampleFrames() || !video.videoWidth || !video.videoHeight || video.readyState < 2 || performance.now() - this.lastSent < 1000) return;
-      tiny.drawImage(video, 0, 0, thumb.width, thumb.height);
-      const pixels = tiny.getImageData(0, 0, thumb.width, thumb.height).data;
-      if (previous) {
-        let changed = 0;
-        for (let i = 0; i < pixels.length; i += 4) {
-          if (Math.max(Math.abs(pixels[i] - previous[i]), Math.abs(pixels[i + 1] - previous[i + 1]), Math.abs(pixels[i + 2] - previous[i + 2])) > 16) changed++;
+      let pixels: Uint8ClampedArray | undefined;
+      if (source === "camera") {
+        tiny.drawImage(video, 0, 0, thumb.width, thumb.height);
+        pixels = tiny.getImageData(0, 0, thumb.width, thumb.height).data;
+        if (previous) {
+          let changed = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (Math.max(Math.abs(pixels[i] - previous[i]), Math.abs(pixels[i + 1] - previous[i + 1]), Math.abs(pixels[i + 2] - previous[i + 2])) > 16) changed++;
+          }
+          if (changed < 4) return;
         }
-        if (changed < 4) return;
       }
       const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
       canvas.width = Math.max(1, Math.round(video.videoWidth * scale)); canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const jpeg = canvas.toDataURL("image/jpeg", .7).split(",")[1];
-      if (jpeg && this.send(source, jpeg)) { previous = pixels; this.lastSent = performance.now(); }
+      const budget = this.maxJPEGLength?.() ?? Infinity;
+      let jpeg = canvas.toDataURL("image/jpeg", .7).split(",")[1];
+      for (const quality of [.45, .25]) {
+        if (!jpeg || jpeg.length <= budget) break;
+        jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+      }
+      // Small terminal edits can disappear entirely in the camera thumbnail.
+      if (!jpeg || jpeg.length > budget || jpeg === lastScreen) return;
+      this.lastSent = performance.now();
+      if (await this.send(source, jpeg) && generation === this.generation) {
+        previous = pixels;
+        if (source === "screen") lastScreen = jpeg;
+      }
     };
     sample(); this.timer = setInterval(sample, 1040);
     return true;

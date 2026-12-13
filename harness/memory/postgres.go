@@ -26,7 +26,9 @@ func (p Postgres) HasVectors(ctx context.Context, s harness.Session, global, his
 	var present bool
 	err := p.DB.QueryRowContext(ctx, `WITH owner AS (`+authorized+` AND s.dot_id=$8)
  SELECT EXISTS(SELECT 1 FROM memories m JOIN owner ON m.dot_id=owner.dot_id
- WHERE m.embedding IS NOT NULL AND ($7 OR m.superseded_at IS NULL) AND `+memoryVisibility+`)`,
+ WHERE m.forgotten_at IS NULL AND m.embedding IS NOT NULL AND ($7 OR m.superseded_at IS NULL) AND `+memoryVisibility+`)
+ OR EXISTS (SELECT 1 FROM memory_entities m JOIN owner ON m.dot_id=owner.dot_id
+ JOIN memory_entity_vectors v ON v.entity_id=m.id WHERE `+memoryVisibility+` AND `+retainedEntity+`)`,
 		append(scopeArgs(s, global), history, s.DotID)...).Scan(&present)
 	return present, err
 }
@@ -81,8 +83,11 @@ func (p Postgres) RecallEpisodes(ctx context.Context, s harness.Session, global 
  terms AS (SELECT DISTINCT plainto_tsquery('simple',t) AS q FROM unnest($9::text[]) t)
  SELECT e.content FROM owner JOIN sessions s ON s.dot_id=owner.dot_id AND s.id=$3
  JOIN episodic_digests e ON e.session_id=s.id JOIN terms ON e.search_tokens @@ terms.q
- WHERE e.end_seq<=owner.active_head AND octet_length(e.content)<=1024 AND
-  (e.start_seq>=s.tail_start_seq_no OR EXISTS (
+ WHERE e.end_seq<=owner.active_head AND octet_length(e.content)<=1024
+ AND NOT EXISTS (SELECT 1 FROM memories f WHERE f.dot_id=owner.dot_id AND f.forgotten_at IS NOT NULL
+    AND ((f.source_session_id=s.id AND f.source_start_seq<=e.end_seq AND f.source_end_seq>=e.start_seq)
+      OR (e.created_at<=f.forgotten_at AND strpos(lower(e.content),lower(f.content))>0)))
+ AND (e.start_seq>=s.tail_start_seq_no OR EXISTS (
     SELECT 1 FROM session_event_segments g WHERE g.view_session_id=s.id AND g.source_session_id=s.id
       AND e.start_seq>=g.first_seq AND e.end_seq<=g.last_seq))
  GROUP BY e.session_id,e.start_seq,e.end_seq ORDER BY sum(ts_rank_cd(e.search_tokens,terms.q)) DESC,e.end_seq DESC LIMIT 2`,
@@ -152,6 +157,22 @@ const lexicalRanking = `terms AS (SELECT DISTINCT plainto_tsquery('simple',t) q 
 
 const memoryVisibility = `(($6 AND m.scope='USER_GLOBAL') OR (m.scope='AGENT_SCOPED' AND m.agent_id=$4))`
 
+func rangeArgs(r *harness.MemoryRange) []any {
+	if r == nil {
+		return []any{"", nil, nil}
+	}
+	return []any{r.Axis, r.From, r.Until}
+}
+
+// Filter every ranking branch before its LIMIT. Search the authorized
+// evidence range of the fact, never unrelated messages from the session.
+const factRange = `($13::text='' OR
+ ($13='valid' AND m.valid_from<$15::timestamptz AND (m.superseded_at IS NULL OR m.superseded_at>$14::timestamptz)) OR
+ ($13='recorded' AND m.created_at>=$14 AND m.created_at<$15) OR
+ ($13='evidence' AND EXISTS (SELECT 1 FROM session_events ev JOIN sessions ss ON ss.id=ev.session_id
+   WHERE ss.dot_id=m.dot_id AND ev.session_id=m.source_session_id AND ev.seq_no BETWEEN m.source_start_seq AND m.source_end_seq
+     AND ev.created_at>=$14 AND ev.created_at<$15)))`
+
 // Materializing the single authorized owner configures the index scan before
 // its correlated LIMIT runs. The settings expire with this SQL statement's
 // transaction. pgvector 0.7 scans a wider candidate list when filtering;
@@ -163,12 +184,12 @@ const indexedRecall = `WITH owner AS MATERIALIZED (
  FROM (` + authorized + ` AND s.dot_id=$12) a),
  docs AS NOT MATERIALIZED (
  SELECT m.id,m.valid_from,m.search_tokens FROM owner JOIN memories m ON m.dot_id=owner.dot_id
- WHERE ` + memoryVisibility + ` AND m.superseded_at IS NULL),
+ WHERE ` + memoryVisibility + ` AND m.superseded_at IS NULL AND ` + factRange + `),
  nearest AS MATERIALIZED (
  SELECT candidate.* FROM owner CROSS JOIN LATERAL (
    SELECT m.id,m.embedding_hnsw <=> l2_normalize($8::vector)::halfvec AS distance
    FROM memories m WHERE m.dot_id=owner.dot_id AND ` + memoryVisibility + `
-    AND m.embedding_hnsw IS NOT NULL AND m.superseded_at IS NULL
+    AND m.embedding_hnsw IS NOT NULL AND m.superseded_at IS NULL AND ` + factRange + `
    ORDER BY distance LIMIT 100
  ) candidate),
  sem AS (SELECT id,row_number() OVER(ORDER BY distance,id) r FROM nearest WHERE distance<'Infinity'::float8), `
@@ -227,7 +248,7 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	if q.Limit == 0 {
 		q.Limit = 12
 	}
-	if q.Limit < 1 || q.Limit > 50 || q.ProceduralLimit < 0 || q.ProceduralLimit > q.Limit {
+	if q.Limit < 1 || q.Limit > 50 || q.ProceduralLimit < 0 || q.ProceduralLimit > q.Limit || !q.Range.Valid() {
 		return nil, api.ErrInvalid
 	}
 	lexicalOnly := defcon.Current() >= defcon.CoreSurvival
@@ -243,7 +264,7 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	if terms == nil {
 		terms = boundedTerms(q.Text)
 	} else {
-		if len(terms) > 100 || q.IncludeSupersededHistory {
+		if len(terms) > 100 || q.IncludeSupersededHistory || q.Range != nil {
 			return nil, api.ErrInvalid
 		}
 		// Even a corrupt cache cannot nominate a document outside docs.
@@ -273,6 +294,7 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 		queryLimit = 100
 	}
 	args := append(scopeArgs(s, global), pq.Array(terms), v, q.IncludeSupersededHistory, pq.Array(graphIDs), queryLimit, s.DotID)
+	args = append(args, rangeArgs(q.Range)...)
 	var rows *sql.Rows
 	if !q.IncludeSupersededHistory && len(q.Embedding) == 1536 && v != nil {
 		rows, err = tx.QueryContext(ctx, indexedRecall+lexical+indexedResults, args...)
@@ -285,7 +307,7 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 			docs = "MATERIALIZED"
 		}
 		rows, err = tx.QueryContext(ctx, `WITH RECURSIVE owner AS (`+authorized+` AND s.dot_id=$12),
- docs AS `+docs+` (SELECT m.* FROM owner JOIN memories m ON m.dot_id=owner.dot_id WHERE `+memoryVisibility+` AND ($9 OR superseded_at IS NULL)),
+ docs AS `+docs+` (SELECT m.* FROM owner JOIN memories m ON m.dot_id=owner.dot_id WHERE `+memoryVisibility+` AND m.forgotten_at IS NULL AND ($9 OR superseded_at IS NULL) AND `+factRange+`),
  `+lexical+`,
  sem AS (SELECT id,row_number() OVER(ORDER BY distance,id) r FROM
  (SELECT id, CASE WHEN vector_dims(embedding)=vector_dims($8::vector) THEN embedding <=> $8::vector END distance FROM docs WHERE embedding IS NOT NULL AND $8::vector IS NOT NULL) vectors WHERE distance IS NOT NULL ORDER BY r LIMIT 100)
@@ -323,9 +345,12 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	return result, nil
 }
 
-const memoryColumns = `m.id,m.content,m.scope,coalesce(m.agent_id,''),m.valid_from,m.superseded_at,coalesce(m.superseded_by_id::text,''),coalesce(m.retraction_reason,''),coalesce(m.source_session_id::text,''),coalesce(m.source_start_seq,0),coalesce(m.source_end_seq,0)`
+const memoryColumns = `m.id,m.content,m.scope,coalesce(m.agent_id,''),m.valid_from,m.superseded_at,
+ coalesce((SELECT f.id::text FROM memories f WHERE f.id=m.superseded_by_id AND f.dot_id=m.dot_id
+           AND f.scope=m.scope AND f.agent_id IS NOT DISTINCT FROM m.agent_id AND f.forgotten_at IS NULL),''),
+ coalesce(m.retraction_reason,''),coalesce(m.source_session_id::text,''),coalesce(m.source_start_seq,0),coalesce(m.source_end_seq,0)`
 
-const recallColumns = memoryColumns + `,m.memory_kind`
+const recallColumns = memoryColumns + `,m.memory_kind,m.created_at`
 
 func scanMemories(s harness.Session, rows *sql.Rows, err error) ([]rankedMemory, error) {
 	if err != nil {
@@ -336,7 +361,7 @@ func scanMemories(s harness.Session, rows *sql.Rows, err error) ([]rankedMemory,
 	for rows.Next() {
 		m := harness.Memory{Owner: s.Owner, DotID: s.DotID}
 		var rrf, salience float64
-		err = rows.Scan(&m.ID, &m.Fact, &m.Scope, &m.AgentID, &m.ValidFrom, &m.SupersededAt, &m.SupersededByID, &m.RetractionReason, &m.SourceSessionID, &m.SourceStart, &m.SourceEnd, &m.Kind, &rrf, &salience)
+		err = rows.Scan(&m.ID, &m.Fact, &m.Scope, &m.AgentID, &m.ValidFrom, &m.SupersededAt, &m.SupersededByID, &m.RetractionReason, &m.SourceSessionID, &m.SourceStart, &m.SourceEnd, &m.Kind, &m.IngestedAt, &rrf, &salience)
 		if err != nil {
 			return nil, err
 		}
@@ -401,7 +426,7 @@ func (p Postgres) recordAccess(ctx context.Context, s harness.Session, global bo
 	_, _ = p.DB.ExecContext(ctx, `WITH owner AS MATERIALIZED (`+authorized+` AND s.dot_id=$7
    AND s.traffic_class='LIVE' FOR KEY SHARE OF u SKIP LOCKED),
  touched AS (SELECT m.id FROM owner JOIN memories m ON m.dot_id=owner.dot_id
-   WHERE `+memoryVisibility+` AND m.id=ANY($8::uuid[])
+   WHERE `+memoryVisibility+` AND m.forgotten_at IS NULL AND m.id=ANY($8::uuid[])
    ORDER BY m.id FOR UPDATE OF m SKIP LOCKED)
  UPDATE memories m SET access_count=least(m.access_count::bigint+1,2147483647)::integer,
  last_accessed_at=clock_timestamp() FROM touched WHERE m.id=touched.id`,

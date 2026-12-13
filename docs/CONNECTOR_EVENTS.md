@@ -1,0 +1,118 @@
+# Personal connectors and signed issue feeds
+
+LampOS can turn GitHub issue activity into a private update in an existing personal session. The repository webhook grants no OAuth access. Connecting an account grants no webhook subscription. Both features are off until configured.
+
+## Try the local path
+
+Use a disposable PostgreSQL 17 database with `vector` in `public` and permission to create schemas. For the OAuth test also provide a disposable Valkey instance. From the repository root, with `LAMP_TEST_POSTGRES_DSN` and `LAMP_TEST_VALKEY_ADDR` set to these fixtures, run
+
+```sh
+go test -race -count=1 -v -run '^Test(ConnectorGitHub.*|ConnectorPulse.*|ConnectorAccountAuthorization|ConnectorMutationThroughAgentAPI|TelegramChannelPublicIngressAndSignedReply|StudioAndDiscoveryProxyRoutes)$' ./gateway ./app
+node --test web/tests/connectors-callback.cjs
+```
+
+The Node test uses the dependencies installed by `npm ci` in `web`. The Go tests skip missing database fixtures. Check for `PASS` on each selected test. No external account or provider token is required. The GitHub test creates a trigger through the authenticated Agent API, delivers signed HTTP requests and checks the projected run after a real scheduler tick. The Telegram test uses a loopback model, a signed Outbox callback and a local provider that initially refuses delivery. The Google test replaces the provider transport in process and exercises the full scheduled read through Runtime.
+
+## Bind a GitHub repository
+
+1. Use a PostgreSQL deployment with an active Scheduler and Runtime. Provision distinct random webhook and stream secrets of 32–1024 bytes. Give the webhook secret only to Gateway and GitHub. Give the stream secret only to Gateway and Scheduler. Use a unique webhook secret for each binding.
+2. Add a signing grant to the Scheduler settings. Replace `personal-tenant` with the owner's tenant ID. Merge the list into the existing `scheduler` mapping.
+
+```yaml
+scheduler:
+  stream_signing_keys:
+    - ref: private-issues
+      tenant_id: personal-tenant
+      agent_ids: [dot-default]
+      key_env: LAMP_GITHUB_ISSUES_STREAM
+```
+
+3. With the personal owner's authorization, create a signed event trigger on their session. Set `GATEWAY_ORIGIN` to the Gateway HTTPS origin, `SESSION_ID` to the session UUID, and `OWNER_HEADERS_FILE` to a private file containing the owner's current authorization header. Use the returned `id` and `revision` below. Check that `signed_events` is true.
+
+```sh
+curl -fsS -H "@$OWNER_HEADERS_FILE" -H 'Content-Type: application/json' \
+  "$GATEWAY_ORIGIN/v1/agent-api/triggers" --data-binary @- <<JSON
+{
+  "session_id": "$SESSION_ID",
+  "agent_id": "dot-default",
+  "kind": "EVENT_STREAM",
+  "instruction": "Summarize issues for my review. Mention each issue number and highlight actions I should consider.",
+  "hmac_secret_ref": "private-issues",
+  "max_batch_size": 8,
+  "coalesce_window_ms": 30000
+}
+JSON
+```
+
+4. Add this top-level binding on Gateway and roll out the configuration. Replace the example repository number, personal owner, trigger UUID and revision with the intended values. A binding is pinned to a single repository, owner, Agent and signed trigger revision. After an edit, review the changed trigger before updating the binding. The revision check happens again inside the Scheduler admission transaction.
+
+```yaml
+github_issue_hooks:
+  - id: work
+    repository_id: 12345678
+    tenant_id: personal-tenant
+    user_id: personal-owner
+    agent_id: dot-default
+    trigger_id: "11111111-2222-3333-4444-555555555555"
+    trigger_revision: 1
+    webhook_secret_env: LAMP_GITHUB_ISSUES_WEBHOOK
+    stream_key_env: LAMP_GITHUB_ISSUES_STREAM
+```
+
+5. Configure an **Issues** webhook on that repository. Use `application/json`, the webhook secret and `https://<gateway-host>/v1/connectors/github/webhooks/work`. Preserve the raw body and the `X-GitHub-Event` and `X-Hub-Signature-256` headers at ingress. Gateway verifies the [GitHub HMAC signature](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) over up to 1 MiB.
+
+| Response | Meaning |
+| --- | --- |
+| `202` | Pulse stored the receipt or recognized a replay. Check `duplicate`. Processing is asynchronous and a run may suppress an update. |
+| `204` | Verified ping or ignored issue action. |
+| `401` / `403` | Check the signature, repository ID and trigger grant. |
+| `412` | Trigger revision changed. Review the binding before redelivery. |
+| `429` / `5xx` | Inspect tenant limits, queue pressure and Scheduler health before redelivery. |
+
+Only `opened`, `reopened` and `closed` are admitted. The task receives the repository name, action, issue number, title and sender login. These are untrusted data. The issue body, links and unrelated fields are discarded. The stable event ID derives from the signed bytes, so changing the unsigned delivery header cannot enqueue a second run. A different byte representation can produce a new receipt. Changing the instruction or HMAC reference with pending events returns `409 trigger_pending_events`. Let Scheduler consume the batch first or explicitly cancel the subscription to discard it. Repository subscription setup, redelivery and backfill remain operator-managed.
+
+## Choose an OAuth account
+
+Use the [connector configuration example](../deploy/configs/lamp.production.example.yaml). With the web client, register `https://<workspace-host>/v1/connectors/<provider>/callback` on the **same origin** as the page that starts sign-in. The Next route forwards the single flow's proof to the BFF at `LAMP_APP_URL`. Exclude OAuth callback query strings from ingress and application access logs. Return to **Connections** to inspect the grant.
+
+Set `account_label` when connecting, for example `Work`. An empty label selects the default. To reconnect an active label via `POST /v1/connectors/{provider}/authorize`, include its current `replace_connection_id` from `GET /v1/connectors`. A successful authorization rotates the connection UUID. Stale replacement requests return `409`. Ordinary token refresh preserves the UUID.
+
+Personal connector tools accept an exact `account_label` or `connection_id`. If supplied together they must match. With multiple active accounts, mutations require an explicit selector. Reads without a selector prefer the eligible default or the sole eligible account. A pending run cannot silently move to a different account after reauthorization. An account change for that provider or an old checkpoint without bindings requires a fresh personal turn. Scheduled and event-driven runs cannot borrow these personal OAuth grants.
+
+## Create a read-only personal briefing
+
+Migrate PostgreSQL through [0040](UPGRADE_0040.md). Finish upgrading Scheduler and **all** Runtime workers before enabling snapshots on Gateway. A mixed fleet can misinterpret a new firing. Use the standard Google OAuth and API endpoints. A custom relay is ineligible for background reads. The `pulse_personal_snapshots` capability indicates deployment support for at least one template.
+
+Use a separate Google connection with only the read scopes you need. The entire grant must consist of the full OAuth scope URLs below. A token that includes a write scope or any additional scope is ineligible. The current Agent must allow the corresponding tool and the entire account grant in `tool_policy.connector_scopes.google`. If the deployment lists the tool in `requires_approval`, that template stays disabled for unattended use.
+
+| Template | Required Google scope | Required tool | Evidence given to the model |
+| --- | --- | --- | --- |
+| `gmail_unread_counts` | `https://www.googleapis.com/auth/gmail.readonly` | `gmail_list_messages` | [Inbox label](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels/get) unread message and thread counts |
+| `google_calendar_next_24h` | `https://www.googleapis.com/auth/calendar.events.readonly` or `https://www.googleapis.com/auth/calendar.readonly` | `gcal_list_events` | Up to ten [primary-calendar events](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) overlapping the next 24 hours, with truncated titles, start and end times, and an indication of further results |
+
+Choose a template and an exact account when creating a personal recurring automation. To use the Agent API instead, send a body like this to `POST /v1/agent-api/triggers` under the owner's bearer authorization. Substitute the actual personal root session, Agent and connection ID. Omitting `snapshot` disables the read. Include it when replacing a trigger if the new revision should still read that account.
+
+```json
+{
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "agent_id": "brief-reader",
+  "kind": "CRON",
+  "cron": "0 8 * * 1-5",
+  "timezone": "Asia/Shanghai",
+  "instruction": "Give me a concise agenda for the next day.",
+  "snapshot": {
+    "kind": "google_calendar_next_24h",
+    "connection_id": "00000000-1111-2222-3333-444444444444"
+  }
+}
+```
+
+Scheduler pins the trigger revision on each firing. Runtime rechecks the live firing, membership, Agent, lease and account before releasing data. Editing the trigger or rotating the connection UUID invalidates the outstanding read. Select the new connection explicitly to resume. The read is one fixed GET per execution attempt, with token refresh if required. A worker recovering from a crash may repeat that GET using the original firing time for the calendar window.
+
+The title is untrusted external evidence. The model cannot choose a URL, supply arguments, follow a page token or fetch again. It may publish a private report or suppress output. The raw response and projected snapshot stay out of canonical history and checkpoints. The resulting report may quote a title or count and becomes part of private history.
+
+## Opt in to channel reminders
+
+An app channel can separately enable `proactive_notifications: true` on its Telegram, WhatsApp, Feishu or Slack binding. Discord and email reject this setting. A verified, triggering inbound message establishes the room and thread for seven days. A new triggering message renews that route. Passive messages cannot opt a room in.
+
+An eligible `proactive.message` sends a fixed reminder without the generated content. The Gateway checks the signed event, current app policy, target and completed proactive run. It returns success after provider acknowledgement or a previously recorded receipt. Disabled, expired or failed deliveries return a non-success status to the Outbox. Monitor exhausted retries. Provider acceptance followed by a lost receipt can still result in a duplicate reminder.

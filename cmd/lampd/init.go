@@ -32,7 +32,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opt.provider, "provider", "openai", "model provider preset: openai, anthropic, gemini, ollama, loopback")
 	fs.StringVar(&opt.model, "model", "", "optional primary model override")
 	fs.StringVar(&opt.baseURL, "base-url", "", "optional provider base URL override")
-	fs.StringVar(&opt.outputDir, "output-dir", ".", "directory where .env, lamp.local.yaml, and keys/ are written")
+	fs.StringVar(&opt.outputDir, "output-dir", ".", "directory where .env, lamp.local.yaml, lamp.compose.yaml, and keys/ are written")
 	fs.BoolVar(&opt.withKeys, "with-keys", true, "generate local Ed25519 workload signing keys and JWKS under keys/")
 	fs.BoolVar(&opt.force, "force", false, "overwrite existing generated files")
 	if err := fs.Parse(args); err != nil {
@@ -68,6 +68,15 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func localKeyRing() ([]byte, error) {
+	key, err := randomBytes(32)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	return json.Marshal(map[string]any{"active": "v1", "keys": map[string][]byte{"v1": key}})
 }
 
 func writeNewFile(path string, data []byte, perm os.FileMode, force bool) error {
@@ -118,14 +127,11 @@ func executeInit(opt initOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	kekRaw, err := randomBytes(32)
+	envelopeJSON, err := localKeyRing()
 	if err != nil {
 		return "", err
 	}
-	envelopeJSON, err := json.Marshal(map[string]any{
-		"active": "v1",
-		"keys":   map[string]string{"v1": base64.StdEncoding.EncodeToString(kekRaw)},
-	})
+	reasoningJSON, err := localKeyRing()
 	if err != nil {
 		return "", err
 	}
@@ -137,9 +143,14 @@ func executeInit(opt initOptions) (string, error) {
 		}
 	}
 
-	configYAML, apiKeyEnv, hint := renderInitConfig(provider, opt.model, opt.baseURL)
+	configYAML, apiKeyEnv, hint := renderInitConfig(provider, opt.model, opt.baseURL, false)
 	configPath := filepath.Join(outDir, "lamp.local.yaml")
 	if err := writeNewFile(configPath, []byte(configYAML), 0644, opt.force); err != nil {
+		return "", err
+	}
+	composeConfig, _, _ := renderInitConfig(provider, opt.model, opt.baseURL, true)
+	composePath := filepath.Join(outDir, "lamp.compose.yaml")
+	if err := writeNewFile(composePath, []byte(composeConfig), 0644, opt.force); err != nil {
 		return "", err
 	}
 
@@ -148,7 +159,13 @@ func executeInit(opt initOptions) (string, error) {
 	if apiKeyEnv != "" {
 		env.WriteString(apiKeyEnv + "=\n")
 	}
-	fmt.Fprintf(&env, "LAMP_CONFIG_FILE=%s\n", filepath.ToSlash(configPath))
+	// Short bind syntax treats a bare file name as a named volume. Keep
+	// relative paths portable when moving the whole checkout.
+	bindPath := filepath.ToSlash(composePath)
+	if !filepath.IsAbs(composePath) {
+		bindPath = "./" + bindPath
+	}
+	fmt.Fprintf(&env, "LAMP_CONFIG_FILE=%s\n", bindPath)
 	fmt.Fprintf(&env, "LAMP_POSTGRES_PASSWORD=%s\n", pgPass)
 	fmt.Fprintf(&env, "LAMP_MINIO_USER=%s\n", minioUser)
 	fmt.Fprintf(&env, "LAMP_MINIO_PASSWORD=%s\n", minioPass)
@@ -156,6 +173,7 @@ func executeInit(opt initOptions) (string, error) {
 	fmt.Fprintf(&env, "LAMP_PERSONAL_BOOTSTRAP_TOKEN=%s\n", bootstrapToken)
 	fmt.Fprintf(&env, "LAMP_CALL_SIGNING_KEY=%s\n", callKey)
 	fmt.Fprintf(&env, "LAMP_ENVELOPE_KEYS='%s'\n", string(envelopeJSON))
+	fmt.Fprintf(&env, "LAMP_REASONING_KEYS='%s'\n", string(reasoningJSON))
 	if opt.withKeys {
 		fmt.Fprintf(&env, "LAMP_IDENTITY_JWKS_FILE=%s\n", filepath.ToSlash(filepath.Join(keysDir, "jwks.json")))
 		for _, role := range []string{"gateway", "runtime", "computerd", "realtime", "scheduler", "evolved"} {
@@ -170,6 +188,7 @@ func executeInit(opt initOptions) (string, error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "LampOS local workspace initialized (%s preset):\n", provider)
 	fmt.Fprintf(&out, "  Config : %s\n", configPath)
+	fmt.Fprintf(&out, "  Compose: %s\n", composePath)
 	fmt.Fprintf(&out, "  Env    : %s\n", envPath)
 	if opt.withKeys {
 		fmt.Fprintf(&out, "  Keys   : %s\n", keysDir)
@@ -177,8 +196,9 @@ func executeInit(opt initOptions) (string, error) {
 	if hint != "" {
 		fmt.Fprintf(&out, "\nNext steps:\n  %s\n", hint)
 	}
-	fmt.Fprintf(&out, "  docker compose up -d          # Full stack (Postgres + Valkey + MinIO + API + Web UI on :3000)\n")
-	fmt.Fprintf(&out, "  go run ./cmd/lampd --config %s\n", filepath.ToSlash(configPath))
+	fmt.Fprintf(&out, "  docker compose --env-file %q up -d --build  # Persistent workbench on :3000\n", filepath.ToSlash(envPath))
+	fmt.Fprintln(&out, "  Sign in as personal using the one-time LAMP_PERSONAL_BOOTSTRAP_TOKEN in the generated .env.")
+	fmt.Fprintf(&out, "  Or start a separate, non-persistent API with provider credentials exported in your shell:\n  go run ./cmd/lampd --config %q\n", filepath.ToSlash(configPath))
 	return out.String(), nil
 }
 
@@ -218,7 +238,7 @@ func generateLocalKeys(dir string, force bool) error {
 	return writeNewFile(filepath.Join(dir, "jwks.json"), append(jwks, '\n'), 0644, force)
 }
 
-func renderInitConfig(provider, modelOverride, baseURLOverride string) (yamlText, apiKeyEnv, hint string) {
+func renderInitConfig(provider, modelOverride, baseURLOverride string, compose bool) (yamlText, apiKeyEnv, hint string) {
 	header := `listen: "127.0.0.1:8080"
 interop_public_origin: "http://127.0.0.1:8080"
 passwordless_local_fixture: true
@@ -228,7 +248,29 @@ dev_mock_hands: true
 storage:
   driver: memory
 media_dir: "var/media"
-profiles:
+`
+	if compose {
+		header = `listen: "0.0.0.0:8080"
+interop_public_origin: "http://127.0.0.1:8080"
+sync_call_context: true
+session_cache_ttl: 24h
+storage: {driver: postgres, refresh_ttl_on_hit: true}
+object_storage:
+  endpoint: "http://minio:9000"
+  bucket: "lamp"
+  region: "us-east-1"
+  access_key_env: LAMP_S3_ACCESS_KEY
+  secret_key_env: LAMP_S3_SECRET_KEY
+principals:
+  - {tenant_id: local, user_id: personal, token_env: LAMP_USER_TOKEN}
+passwordless_bootstrap:
+  - {tenant_id: local, user_id: personal, data_region: default, handle: personal, token_env: LAMP_PERSONAL_BOOTSTRAP_TOKEN}
+`
+		if provider == "ollama" && baseURLOverride == "" {
+			baseURLOverride = "http://host.docker.internal:11434/v1"
+		}
+	}
+	header += `profiles:
   primary:
     max_recent_turns: 10
     max_context_tokens: 16000
@@ -326,6 +368,7 @@ profiles:
       api_key_env: ""
       model: %q
       timeout: 120s
+      first_token_timeout: 45s
       max_concurrency: 2
     simulated-call: {protocol: scripted-loopback, model: scripted, timeout: 30m, max_concurrency: 4}
     media-fixture: {protocol: media-mock, model: fixture-assets, timeout: 15s, max_concurrency: 4}

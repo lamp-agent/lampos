@@ -58,6 +58,15 @@ func generate(dst string) error {
 		if err := os.WriteFile(filepath.Join(dst, role+".env"), []byte(env), 0600); err != nil {
 			return err
 		}
+		// Project one file per role so replicas can rotate without ever
+		// receiving another service's signing material.
+		signer, err := json.Marshal(map[string]string{"kid": kid, "seed": base64.RawURLEncoding.EncodeToString(private.Seed())})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dst, role+".json"), append(signer, '\n'), 0600); err != nil {
+			return err
+		}
 	}
 	public, err := json.MarshalIndent(map[string]any{"keys": keys}, "", "  ")
 	if err != nil {

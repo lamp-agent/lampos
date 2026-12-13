@@ -67,6 +67,12 @@ func TestMCPStdioSampleConfig(t *testing.T) {
 			}
 			var result json.RawMessage
 			switch req.Method {
+			case "server/discover":
+				legacy, _ := json.Marshal(mcp.Message{JSONRPC: "2.0", ID: req.ID, Error: &mcp.RPCError{Code: -32602, Message: "not initialized"}})
+				if err := conn.Write(r.Context(), websocket.MessageText, append(legacy, '\n')); err != nil {
+					return
+				}
+				continue
 			case "initialize":
 				result = json.RawMessage(`{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}`)
 			case "notifications/initialized":
@@ -96,6 +102,7 @@ func TestMCPStdioSampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer reg.(*mcpComposite).remote.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = telemetry.Extract(ctx, http.Header{"Traceparent": {interopTraceParent}, "Tracestate": {interopTraceState}, "Baggage": {"private=local"}})
@@ -108,7 +115,7 @@ func TestMCPStdioSampleConfig(t *testing.T) {
 		t.Fatal(string(out), err)
 	}
 	_, err = reg.Invoke(ctx, api.Scope{TenantID: "other", UserID: "personal"}, providers.ToolCall{Name: list[0].Name, Arguments: "{}"})
-	if !errors.Is(err, api.ErrForbidden) || connections.Load() != 2 {
+	if !errors.Is(err, api.ErrForbidden) || connections.Load() != 1 {
 		t.Fatal(err, connections.Load())
 	}
 }

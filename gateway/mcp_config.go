@@ -24,9 +24,13 @@ import (
 
 type MCPConfig struct {
 	Name            string                         `yaml:"name"`
+	Protocol        string                         `yaml:"protocol_version"`
+	RequireInstall  bool                           `yaml:"require_install"`
+	MirrorParams    bool                           `yaml:"mirror_parameter_headers"`
 	Transport       string                         `yaml:"transport"`
 	URL             string                         `yaml:"url"`
 	TokenEnv        string                         `yaml:"token_env"`
+	OAuth           *MCPOAuthConfig                `yaml:"oauth"`
 	Timeout         time.Duration                  `yaml:"timeout"`
 	Grants          []MCPGrant                     `yaml:"grants"`
 	ToolEffects     map[string]api.SideEffectClass `yaml:"tool_effects"`
@@ -41,6 +45,10 @@ type MCPGrant struct {
 }
 
 func configuredMCP(cfg Config, base harness.ToolRegistry) (harness.ToolRegistry, error) {
+	return configureMCP(cfg, base, nil)
+}
+
+func configureMCP(cfg Config, base harness.ToolRegistry, host *service) (harness.ToolRegistry, error) {
 	if len(cfg.MCP) == 0 {
 		return base, nil
 	}
@@ -70,8 +78,27 @@ func configuredMCP(cfg Config, base harness.ToolRegistry) (harness.ToolRegistry,
 			timeout = 20 * time.Second
 		}
 		server := mcp.Server{
-			Name: entry.Name, Timeout: timeout, ToolEffects: entry.ToolEffects,
+			Name: entry.Name, Timeout: timeout, ToolEffects: entry.ToolEffects, Protocol: entry.Protocol,
 			UntrustedOutput: entry.UntrustedOutput, UntrustedTools: entry.UntrustedTools,
+		}
+		if server.Protocol == "" {
+			server.Protocol = mcp.Auto
+		}
+		if entry.RequireInstall {
+			server.UntrustedOutput = true
+			if host == nil || host.extensions == nil {
+				return nil, errors.New("MCP owner activation requires an extension store")
+			}
+			if !activationTransport(entry) {
+				return nil, errors.New("MCP owner activation requires a matching catalog transport or a delegated HTTPS server")
+			}
+			server.Mounted = host.mcpMount(entry)
+		}
+		if entry.OAuth != nil {
+			if !entry.RequireInstall || host == nil || host.connectorVault == nil || host.connectorVault.leases == nil ||
+				host.connectorVault.providers[mcpProviderID(entry.Name)].mcp == nil {
+				return nil, errors.New("MCP OAuth requires a configured delegated provider")
+			}
 		}
 		keys := map[api.Scope]string{}
 		for _, g := range entry.Grants {
@@ -99,7 +126,12 @@ func configuredMCP(cfg Config, base harness.ToolRegistry) (harness.ToolRegistry,
 				return nil, api.ErrForbidden
 			}
 			if entry.Transport == "streamable_http" {
-				return &mcpHTTP{url: entry.URL, token: token, client: client}, nil
+				h := &mcpHTTP{url: entry.URL, token: token, client: client, mirrorParams: entry.MirrorParams}
+				if entry.OAuth != nil {
+					h.withToken = host.mcpTokenLease(entry, owner)
+					h.client = host.connectorVault.mcpClient
+				}
+				return h, nil
 			}
 			headers := http.Header{}
 			headers.Set("Authorization", "Bearer "+token)
@@ -114,7 +146,9 @@ func configuredMCP(cfg Config, base harness.ToolRegistry) (harness.ToolRegistry,
 				_ = conn.CloseNow()
 				return nil, errors.New("incompatible MCP stdio worker")
 			}
-			stream := websocket.NetConn(ctx, conn, websocket.MessageText)
+			// The dialing deadline ends after initialization. Each exchange has
+			// its own cancellation and dropping the slot interrupts blocked I/O.
+			stream := websocket.NetConn(context.Background(), conn, websocket.MessageText)
 			conn.SetReadLimit(mcp.MaxMessage + 1)
 			return mcp.NewStdio(workerStream{ReadWriter: stream, conn: conn}), nil
 		}

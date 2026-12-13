@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/runner"
 	evalstorage "github.com/lamp-agent/lampos/eval/storage"
@@ -25,12 +26,14 @@ var errEvalUnavailable = errors.New("evaluation service unavailable")
 type evalRequest struct {
 	Action    string
 	Owner     api.Scope
-	ID        string `json:",omitempty"`
-	Before    string `json:",omitempty"`
-	Limit     int    `json:",omitempty"`
-	Report    []byte `json:",omitempty"`
-	ActorID   string `json:",omitempty"`
-	ActorType string `json:",omitempty"`
+	AgentID   string                  `json:",omitempty"`
+	Job       *wire.AgentEvalJobInput `json:",omitempty"`
+	ID        string                  `json:",omitempty"`
+	Before    string                  `json:",omitempty"`
+	Limit     int                     `json:",omitempty"`
+	Report    []byte                  `json:",omitempty"`
+	ActorID   string                  `json:",omitempty"`
+	ActorType string                  `json:",omitempty"`
 }
 
 func (s *service) mountEval(mux *http.ServeMux) {
@@ -156,13 +159,15 @@ func (s *service) localEval(ctx context.Context, q evalRequest) (any, error) {
 		return nil, err
 	}
 	role := "viewer"
-	if q.Action == "import" || q.Action == "harvest" {
+	if q.Action == "import" || q.Action == "harvest" || q.Action == "job-create" || q.Action == "job-cancel" {
 		role = "member"
 	}
 	if err := s.guardOrgRole(ctx, q.Owner, role); err != nil {
 		return nil, err
 	}
 	switch q.Action {
+	case "job-create", "job-get", "job-list", "job-cancel":
+		return s.localAgentEvalJob(ctx, q)
 	case "suites":
 		return eval.SuiteCatalog(), nil
 	case "harvest":

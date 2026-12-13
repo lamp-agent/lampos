@@ -92,7 +92,7 @@ func normalizeMemoryTrigger(spec *pulse.Spec, now time.Time) (*time.Time, error)
 		(spec.OperationID != "" && !api.ValidExternalID(spec.OperationID)) {
 		return nil, api.ErrInvalid
 	}
-	if spec.HMACSecretRef != "" {
+	if spec.HMACSecretRef != "" || spec.Snapshot != nil {
 		return nil, api.ErrForbidden
 	}
 	if (spec.Kind != pulse.Cron && (spec.Cron != "" || spec.Timezone != "" || spec.MisfirePolicy != "" || spec.MaxCatchupSeconds != 0)) ||

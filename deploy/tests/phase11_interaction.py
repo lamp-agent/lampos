@@ -79,11 +79,13 @@ class EntityRPC(QuietHTTP):
         self.wfile.write(data)
 
 
-def start_app(stack, work, gateway, port, rpc, *, telemetry_exporter=None):
+def start_app(stack, work, gateway, port, rpc, *, telemetry_exporter=None, lumi=None):
     server = base(port)
     addr = f"127.0.0.1:{port}"
     log = stack.enter_context((work / "app.log").open("w+"))
     env = {**os.environ, "LAMP_APP_ENTITY_RPC_URL": base(rpc.server_port) + "/entity"}
+    if lumi:
+        env.update(LAMP_APP_LUMI_TENANT_ID=lumi[0], LAMP_APP_LUMI_CREATOR_ID=lumi[1], LAMP_APP_LUMI_AGENT_ID=lumi[2])
     if telemetry_exporter is not None:
         env["LAMP_TELEMETRY_EXPORTER"] = telemetry_exporter
     proc = subprocess.Popen([str(work / "lamp-app"), "--listen", addr, "--gateway", gateway,

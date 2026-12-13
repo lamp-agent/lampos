@@ -12,21 +12,24 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
+	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
 // Runtime derives the Dot, agent, version and grants from its canonical session.
 type callMemoryRequest struct {
-	Owner         api.Scope `json:"owner"`
-	SessionID     string    `json:"session_id"`
-	Revision      int       `json:"revision"`
-	Operation     string    `json:"operation"`
-	Query         string    `json:"query,omitempty"`
-	IncludeGlobal bool      `json:"include_global,omitempty"`
-	ID            string    `json:"id,omitempty"`
-	Scope         string    `json:"scope,omitempty"`
-	Fact          string    `json:"fact,omitempty"`
+	Owner         api.Scope            `json:"owner"`
+	SessionID     string               `json:"session_id"`
+	Revision      int                  `json:"revision"`
+	Operation     string               `json:"operation"`
+	Query         string               `json:"query,omitempty"`
+	IncludeGlobal bool                 `json:"include_global,omitempty"`
+	History       bool                 `json:"include_superseded_history,omitempty"`
+	Range         *harness.MemoryRange `json:"time_range,omitempty"`
+	ID            string               `json:"id,omitempty"`
+	Scope         string               `json:"scope,omitempty"`
+	Fact          string               `json:"fact,omitempty"`
 }
 
 type remoteCallMemory struct {
@@ -56,11 +59,15 @@ func (m remoteCallMemory) request(ctx context.Context, q callMemoryRequest) ([]h
 }
 
 func (m remoteCallMemory) SearchAgent(ctx context.Context, o api.Scope, dot, agent string, global bool, query string) ([]harness.Memory, error) {
+	return m.SearchAgentRange(ctx, o, dot, agent, global, query, false, nil)
+}
+
+func (m remoteCallMemory) SearchAgentRange(ctx context.Context, o api.Scope, dot, agent string, global bool, query string, history bool, window *harness.MemoryRange) ([]harness.Memory, error) {
 	id, _, err := api.NormalizeAgentRef(m.session.AgentID, m.session.AgentVersion)
 	if err != nil || o != m.session.Owner || dot != m.session.DotID || agent != id {
 		return nil, api.ErrForbidden
 	}
-	return m.request(ctx, callMemoryRequest{Operation: "search_memory", Query: query, IncludeGlobal: global})
+	return m.request(ctx, callMemoryRequest{Operation: "search_memory", Query: query, IncludeGlobal: global, History: history, Range: window})
 }
 
 func (m remoteCallMemory) Put(ctx context.Context, fact harness.Memory) error {
@@ -114,11 +121,20 @@ func (s *service) applyCallMemory(ctx context.Context, q callMemoryRequest) ([]h
 	}
 	switch q.Operation {
 	case "search_memory":
-		if strings.TrimSpace(q.Query) == "" || utf8.RuneCountInString(q.Query) > 512 {
+		if strings.TrimSpace(q.Query) == "" || utf8.RuneCountInString(q.Query) > 512 || !q.Range.Valid() {
 			return nil, api.ErrInvalid
 		}
 		if q.IncludeGlobal && !global {
 			return nil, api.ErrForbidden
+		}
+		if q.History || q.Range != nil {
+			if s.db != nil {
+				return (memory.Postgres{DB: s.db}).HybridSearch(ctx, session, q.IncludeGlobal, memory.Query{Text: q.Query, IncludeSupersededHistory: q.History, Range: q.Range})
+			}
+			if temporal, ok := s.repo.(harness.TemporalAgentMemoryStore); ok {
+				return temporal.SearchAgentRange(ctx, session.Owner, session.DotID, profile.AgentID, q.IncludeGlobal, q.Query, q.History, q.Range)
+			}
+			return nil, api.ErrInvalid
 		}
 		return s.repo.SearchAgent(ctx, session.Owner, session.DotID, profile.AgentID, q.IncludeGlobal, q.Query)
 	default:

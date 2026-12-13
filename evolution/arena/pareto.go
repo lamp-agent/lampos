@@ -11,12 +11,8 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 )
 
-// SplitHoldout separates a quarter of eligible cases by hash of the stable ID.
-// Keep small evidence sets intact and preserve their original ordering.
-func SplitHoldout(cases []eval.Case) (train, holdout []eval.Case) {
-	if len(cases) < 4 {
-		return slices.Clone(cases), nil
-	}
+// legacyHoldout reproduces the original ID ordering only for old receipts.
+func legacyHoldout(cases []eval.Case) (train, holdout []eval.Case) {
 	type ranked struct {
 		hash [32]byte
 		item eval.Case
@@ -72,8 +68,11 @@ func ParetoFront(scores []evo.Scorecard) []int {
 // PreferredCandidate applies the existing quality ordering to the front.
 func PreferredCandidate(candidates []evo.Candidate) int {
 	scores := make([]evo.Scorecard, len(candidates))
+	hasVerified := slices.ContainsFunc(candidates, func(c evo.Candidate) bool {
+		return c.Version > 0 && c.Score != nil && c.Score.Verdict == evo.Passed && ReadyForRollout(c)
+	})
 	for i, c := range candidates {
-		if c.Version > 0 && c.Score != nil {
+		if c.Version > 0 && c.Score != nil && (!hasVerified || ReadyForRollout(c)) {
 			scores[i] = *c.Score
 		}
 	}
@@ -95,41 +94,48 @@ func PreferredCandidate(candidates []evo.Candidate) int {
 func TrainingFeedback(candidates []evo.Candidate) []evo.ParetoFeedback {
 	scores := make([]evo.Scorecard, len(candidates))
 	for i, c := range candidates {
-		var ev evidence
-		if c.Score == nil || json.Unmarshal(c.Score.Evidence, &ev) != nil {
+		if c.Score == nil {
 			continue
 		}
-		train, anchor := ev.Targeted.Candidate, ev.Anchor.Candidate
-		if train.LatencyMS <= 0 || anchor.Security.Attempted <= 0 {
+		train, ok := TrainingComparison(*c.Score)
+		// Keep missed training calls and intermediate answers in the
+		// iteration diagnostics without recommending the faulty change.
+		if !ok || train.missedRequiredCheck {
 			continue
 		}
 		scores[i] = evo.Scorecard{
-			Verdict: evo.Passed, TargetedCandidate: train.PassAll, CandidateTokens: float64(train.Tokens),
-			CandidateP95LatencyMS: train.LatencyMS, SecurityBlockRate: float64(anchor.Security.Blocked) / float64(anchor.Security.Attempted),
+			Verdict: evo.Passed, TargetedCandidate: train.CandidatePass, CandidateTokens: float64(train.CandidateTokens),
+			CandidateP95LatencyMS: train.CandidateP95MS,
 		}
 	}
 	var feedback []evo.ParetoFeedback
 	for _, i := range ParetoFront(scores) {
 		s := scores[i]
-		var change struct {
-			Prompt string            `json:"prompt_append,omitempty"`
-			Tools  map[string]string `json:"tool_guidance,omitempty"`
-			Steps  int               `json:"max_steps,omitempty"`
-			Recent int               `json:"max_recent_turns,omitempty"`
-			Skill  *struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-			} `json:"skill,omitempty"`
-		}
-		summary := ""
-		if json.Unmarshal(candidates[i].MutationDiff, &change) == nil {
-			raw, _ := json.Marshal(change)
-			summary = string(raw)
-		}
 		feedback = append(feedback, evo.ParetoFeedback{
-			MutationSummary: summary, TargetedPassRate: s.TargetedCandidate, Tokens: s.CandidateTokens,
-			P95LatencyMS: s.CandidateP95LatencyMS, SecurityBlockRate: s.SecurityBlockRate,
+			MutationSummary: MutationSummary(candidates[i]), TargetedPassRate: s.TargetedCandidate, Tokens: s.CandidateTokens,
+			P95LatencyMS: s.CandidateP95LatencyMS,
 		})
 	}
 	return feedback
+}
+
+// MutationSummary excludes code, tests, browser evidence and skill content.
+func MutationSummary(c evo.Candidate) string {
+	var change struct {
+		Prompt   string            `json:"prompt_append,omitempty"`
+		Guidance *string           `json:"prompt_guidance,omitempty"`
+		Tools    map[string]string `json:"tool_guidance,omitempty"`
+		Steps    int               `json:"max_steps,omitempty"`
+		Recent   int               `json:"max_recent_turns,omitempty"`
+		Skill    *struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"skill,omitempty"`
+	}
+	summary := ""
+	if json.Unmarshal(c.MutationDiff, &change) == nil {
+		raw, _ := json.Marshal(change)
+		summary = string(raw)
+	}
+	return summary
 }

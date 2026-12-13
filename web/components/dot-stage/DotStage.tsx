@@ -43,6 +43,18 @@ export function DotStage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dock, setDock] = useState(false);
+  const [rail, setRail] = useState(false);
+  useEffect(() => {
+    try { setRail(localStorage.getItem("lampos.rail") === "compact"); } catch {}
+    const mobile = matchMedia("(max-width: 820px)");
+    const close = () => setDock(false);
+    mobile.addEventListener("change", close);
+    return () => mobile.removeEventListener("change", close);
+  }, []);
+  function resizeDock(compact: boolean) {
+    setRail(compact);
+    try { localStorage.setItem("lampos.rail", compact ? "compact" : "full"); } catch {}
+  }
   const [view, setView] = useState<TopView>("chat");
   const [hubTarget, setHubTarget] = useState<string>(defaultAgent);
   const [opening, setOpening] = useState("");
@@ -73,9 +85,19 @@ export function DotStage() {
     try {
       if (hasLogin()) {
         const owner = await api<Me>("/me", { signal: abort.signal });
+        let home = owner.primary_session;
+        const binding = owner.lumi_home;
+        if (binding?.primary_session_id) {
+          const room = await api<Session>("/sessions/" + encodeURIComponent(binding.primary_session_id), { signal: abort.signal });
+          if (room.id !== binding.primary_session_id || room.agent_id !== binding.agent_id ||
+              room.dot_id !== owner.dot.id || room.kind !== "PRIMARY_DOT" || room.status !== "ACTIVE" || room.app_id) {
+            throw new Error("The companion session does not match your account.");
+          }
+          home = room;
+        }
         if (!abort.signal.aborted) {
           setMe(owner);
-          setSelected(owner.primary_session);
+          setSelected(home);
         }
       }
     } catch (e) {
@@ -243,8 +265,10 @@ export function DotStage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) setDock(false);
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setDock(false);
         setPalette((v) => !v);
       }
     };
@@ -459,6 +483,8 @@ export function DotStage() {
         tasks={tasks}
         selected={view === "chat" && !opening ? selected : null}
         open={dock}
+        compact={rail}
+        onCompact={resizeDock}
         onClose={() => setDock(false)}
         mission={view === "mission"}
         voice={view === "voice"}
@@ -476,11 +502,16 @@ export function DotStage() {
         bindings={bindings}
         definitions={agents}
         onAgent={switchAgent}
+        onLumi={() => {
+          const id = me.lumi_home?.agent_id;
+          if (id && bindings.some(b => b.agent_id === id)) void switchAgent(id);
+          else if (id) navigateView("hub", id);
+        }}
         onSelect={(s) => void openKnown(s)}
         onRefresh={refresh}
-        onPalette={() => setPalette(true)}
+        onPalette={() => { setDock(false); setPalette(true); }}
       />
-      <div className="work-area">
+      <div className="work-area" inert={dock}>
         {error && (
           <p className="error" role="alert" style={{ padding: "8px 18px" }}>
             {error}{" "}
@@ -570,7 +601,9 @@ export function DotStage() {
                 </div>
               )}
               <Thread
-                key={selected.id + "/" + (selected.lineage_revision ?? 0)}
+                loopback={me.loopback_chat}
+                key={JSON.stringify([me.user.tenant_id, me.user.id, me.dot.id, selected.id, selected.lineage_revision ?? 0])}
+                viewer={me}
                 session={selected}
                 branches={[me.primary_session, ...tasks]}
                 onCanvasDirty={setCanvasDirty}
@@ -584,6 +617,7 @@ export function DotStage() {
                 onRefresh={refresh}
                 onOpenVoiceStudio={() => navigateView("voice")}
                 onOpenComputerWorkspace={() => navigateView("computer")}
+                onOpenAutomations={() => navigateView("automations")}
                 onArchive={() => {
                   refresh();
                   void openKnown(me.primary_session);

@@ -39,6 +39,7 @@ type Query struct {
 	Text                     string
 	Embedding                []float32
 	IncludeSupersededHistory bool
+	Range                    *harness.MemoryRange
 	Limit                    int
 	// GraphText preserves entity phrases when Text was shortened for lexical matching.
 	GraphText string
@@ -68,6 +69,7 @@ type Operation struct {
 	Embedding       []float32  `json:"-"`
 	EvidenceSeq     uint64     `json:"evidence_seq,omitempty"`
 	CanonicalName   string     `json:"canonical_name,omitempty"`
+	Aliases         []string   `json:"aliases,omitempty"`
 	EntityType      string     `json:"entity_type,omitempty"`
 	Summary         string     `json:"summary,omitempty"`
 	SourceEntity    string     `json:"source_entity,omitempty"`
@@ -80,8 +82,11 @@ type Operation struct {
 }
 
 type Plan struct {
-	Start  uint64      `json:"start"`
-	End    uint64      `json:"end"`
-	Ops    []Operation `json:"operations"`
-	Digest string      `json:"episodic_digest,omitempty"`
+	// Set by the fenced reader, never by the extraction model. Plans from
+	// before a deletion must be regenerated from currently eligible evidence.
+	ForgetGeneration uint64      `json:"forget_generation,omitempty"`
+	Start            uint64      `json:"start"`
+	End              uint64      `json:"end"`
+	Ops              []Operation `json:"operations"`
+	Digest           string      `json:"episodic_digest,omitempty"`
 }

@@ -2,6 +2,9 @@ telemetry:
   exporter: none
   content_capture_mode: NONE
 scheduler:
+  # Match Runtime settings. Dual retains Pub/Sub for older replicas.
+  ready_transport: dual
+  ready_shards: 1
   # Bind this port on the private service network.
   listen: "0.0.0.0:8093"
   poll_interval: 1s
