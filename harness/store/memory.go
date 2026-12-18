@@ -33,6 +33,7 @@ type history struct {
 }
 
 type Memory struct {
+	inbox                map[api.Scope]map[string]api.ProactiveInboxItem
 	mutations            map[api.Scope]*mutationState
 	canvas               canvasState
 	mediaJobs            map[string]*memoryMediaJob

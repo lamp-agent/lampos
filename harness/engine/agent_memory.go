@@ -95,6 +95,9 @@ func (h *DynamicHarness) searchRankedMemories(ctx context.Context, s harness.Ses
 	global := p.MemoryPolicy == registry.GlobalAndAgent
 	var rows []harness.Memory
 	if h.cfg.TemporalMemory != nil {
+		if !q.SkipAccessTracking && defcon.Current() < defcon.ShedLuxury {
+			q.Reranker = h.cfg.MemoryReranker
+		}
 		if defcon.Current() < defcon.CoreSurvival && h.cfg.MemoryEmbedding != nil {
 			present, e := h.cfg.TemporalMemory.HasVectors(ctx, s, global, q.IncludeSupersededHistory)
 			if e != nil {

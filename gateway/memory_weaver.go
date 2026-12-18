@@ -17,6 +17,13 @@ func (s *service) configureMemoryWeaver(ctx context.Context, opts *engine.Config
 	}
 	db := memory.Postgres{DB: s.db}
 	opts.TemporalMemory = db
+	if _, ok := s.config.Providers.Routes[providers.MemoryRerank]; ok {
+		reranker, err := c.registry.RerankFor(c.rerankers)
+		if err != nil {
+			return err
+		}
+		opts.MemoryReranker = engine.MeteredReranker(reranker)
+	}
 	if _, ok := s.config.Providers.Routes[providers.MemoryEmbedding]; ok {
 		embedding, err := c.registry.EmbeddingFor(c.embeddings)
 		if err != nil {

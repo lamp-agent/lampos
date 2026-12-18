@@ -9,6 +9,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/memory"
 )
 
 // MemorySearchLimit bounds interactive context expansion independently of session size.
@@ -85,6 +86,7 @@ func (m *Memory) putFactLocked(f harness.Memory) error {
 	if m.facts == nil {
 		m.facts = make(map[string]harness.Memory)
 	}
+	f.Citation = ""
 	m.facts[f.ID] = f
 	m.bumpMemoryGenerationLocked(f.Owner)
 	return nil
@@ -139,6 +141,9 @@ func (m *Memory) SearchAgentRange(ctx context.Context, owner api.Scope, dotID, a
 			if next.Owner != owner || next.DotID != dotID || next.Scope != f.Scope || next.AgentID != f.AgentID {
 				f.SupersededByID = ""
 			}
+		}
+		if anchors := m.evidenceLocked(owner, f.ID); len(anchors) > 0 {
+			f.Citation = memory.Citation(anchors[0])
 		}
 		out = append(out, f)
 	}

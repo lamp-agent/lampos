@@ -175,7 +175,7 @@ func (m *Memory) createRun(ctx context.Context, child *harness.Session, input Ru
 			return Run{}, err
 		}
 		r.AgentVersion = admissionVersion
-		if err := m.admitTurnLocked(h, r, explicitQueue(ctx)); err != nil {
+		if err := m.admitTurnLocked(ctx, h, r, explicitQueue(ctx)); err != nil {
 			return Run{}, err
 		}
 	}
@@ -483,11 +483,18 @@ func (m *Memory) CommitRunStep(ctx context.Context, claim Run, step RunStep) (Ru
 	if step.ExpectedLineageRevision != nil && h.session.LineageRevision != *step.ExpectedLineageRevision {
 		return Run{}, api.ErrConflict
 	}
-	if r.CheckpointStep != claim.CheckpointStep || ((len(step.Events) > 0 || step.WorkspaceCheckpoint != nil) && h.session.LastSeq != step.ExpectedHead) {
+	if r.CheckpointStep != claim.CheckpointStep || ((len(step.Events) > 0 || step.WorkspaceCheckpoint != nil || step.InboxItem != nil) && h.session.LastSeq != step.ExpectedHead) {
 		return Run{}, api.ErrConflict
 	}
 	if err := r.checkPrivateStep(step); err != nil {
 		return Run{}, err
+	}
+	var item api.ProactiveInboxItem
+	if step.InboxItem != nil {
+		item, err = prepareInboxItem(r, h.session, step)
+		if err != nil {
+			return Run{}, err
+		}
 	}
 	if j := step.PendingMediaJob; j != nil {
 		if !validMediaJob(*j, r, step) {
@@ -561,6 +568,9 @@ func (m *Memory) CommitRunStep(ctx context.Context, claim Run, step RunStep) (Ru
 	}
 	if prepared != nil {
 		m.putWorkspaceCheckpointLocked(*prepared)
+	}
+	if step.InboxItem != nil {
+		m.putInboxLocked(r.Owner, item)
 	}
 	if step.Plan != nil {
 		if m.plans == nil {

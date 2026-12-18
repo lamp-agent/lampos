@@ -39,6 +39,7 @@ async function main() {
       if(p==="/agents")return j([{agent_id:"dot-default",latest_version:1,archetype:"COMPANION"}]);
       if(p==="/agents/dot-default" || p==="/agents/research-companion"){const a=p.split("/").at(-1);return j({definition:{agent_id:a,latest_version:1},version:{agent_id:a,version:1,sandbox_policy:"PERSONAL_COMPUTER"}});}
       if(p==="/me/agents")return j([]);
+      if(p==="/inbox")return j({items:[]});
       if(p==="/computer")return j({id:"computer",state:"COLD"});
       if(p==="/subsessions")return j([secondaryBranch,...nestedFork?[branch,nested]:forked?[branch]:[]]);
       if(p==="/mission-control"){inFleet=true;return j(snapshot(u.searchParams.get("page")));}

@@ -343,6 +343,12 @@ func (s *service) configureRunIdentity(cfg *engine.Config) {
 		if r.DotID != session.DotID || session.Owner != r.Owner || r.ParentSessionID != session.ParentSessionID || !profileAgentMatches(p, session) {
 			return nil, nil, api.ErrForbidden
 		}
+		if a := in.InboxApproval; a != nil && a.TargetConnector != "" {
+			if r.Origin != store.OriginUserTurn || session.AppID != "" {
+				return nil, nil, api.ErrForbidden
+			}
+			ctx = context.WithValue(ctx, inboxConnectorKey{}, inboxConnector{a.TargetConnector, a.TargetAccountLabel})
+		}
 		if r.IsProactive() && session.AppID == "" {
 			// A trigger may have been admitted before a membership change.
 			// Recheck each execution step, including a worker takeover,

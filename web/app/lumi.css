@@ -285,9 +285,9 @@ dialog.pulse-inbox[open] {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: min(465px,calc(100vw - 28px));
-  max-height: min(730px,90dvh);
-  padding: 26px;
+  width: min(560px,calc(100vw - 28px));
+  max-height: min(810px,92dvh);
+  padding: clamp(14px,4vw,26px);
   overflow: hidden;
   border-radius: 24px;
   background: radial-gradient(ellipse 100% 40% at 0 0, var(--accent-bg),transparent), var(--surface);
@@ -295,7 +295,19 @@ dialog.pulse-inbox[open] {
 .pulse-inbox header, .pulse-filter { display: flex; align-items: center; gap: 10px; }
 .pulse-inbox header > svg,.pulse-empty svg { color: var(--accent); }
 .pulse-inbox header h2 { flex: 1; font-size: 22px; }
-.pulse-inbox > p, .pulse-empty p { font-size: 13px; color: var(--sub); }
+.pulse-inbox p { margin: 0; font-size: 13px; color: var(--sub); }
+.pulse-tabs { display: grid; grid-template-columns: 2fr 3fr; gap: 4px; padding: 4px; background: var(--bg-subtle); border-radius: 13px; }
+.pulse-tabs button {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 10px 6px; border-radius: 10px; color: var(--sub); line-height: 1.35; font-size: 13px; font-weight: 600;
+}
+.pulse-tabs [aria-selected="true"] { background: var(--surface-elevated); color: var(--ink); box-shadow: var(--shadow-sm); }
+.pulse-tabs span {
+  border-radius: 12px; padding: 2px 6px; background: var(--solid); color: var(--on-solid);
+  font-weight: 700; font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.pulse-panel { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.pulse-message { background: var(--accent-bg); padding: 10px 12px; border-radius: 10px; }
 .pulse-filter { position: relative; color: var(--sub); }
 .pulse-filter svg { position: absolute; left: 14px; }
 .pulse-filter input[type=search]:not([type=file]) { width: 100%; padding-left: 40px; background: var(--bg-subtle); }
@@ -304,7 +316,28 @@ dialog.pulse-inbox[open] {
 .pulse-empty h3 { font-size: 17px; font-weight: 650; }
 .pulse-results article { padding: 16px 4px; border-bottom: 1px solid var(--line); }
 .pulse-results article p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; color: var(--ink); }
-.pulse-results article button { margin: 9px 0 0; display: inline-flex; align-items: center; gap: 6px; padding-inline: 0; }
+.pulse-results article > .text-btn { margin-top: 9px; padding-inline: 0; }
+.pulse-item { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
+.pulse-item h3 { font-size: 17px; line-height: 1.35; font-weight: 700; letter-spacing: -.02em; }
+.pulse-source, .pulse-tags, .pulse-controls, .pulse-item strong { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pulse-source, .pulse-item small { color: var(--sub); font-size: 12px; }
+.pulse-source { justify-content: space-between; }
+.pulse-source span { font-weight: 650; }
+.pulse-tags span { padding: 3px 9px; border-radius: 12px; background: var(--soft); color: var(--sub); font-size: 11.5px; font-weight: 600; }
+.pulse-tags [data-urgency="HIGH"] { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+.pulse-draft {
+  display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line);
+  background: var(--bg-subtle); border-radius: 12px; font-size: 13px;
+}
+.pulse-draft h4 { color: var(--accent-text); font-weight: 650; }
+.pulse-draft p + h4 { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px; }
+.pulse-draft dl { display: grid; gap: 7px; }
+.pulse-draft dl > div { display: grid; grid-template-columns: 24% minmax(0,1fr); gap: 8px; }
+.pulse-draft dt { color: var(--sub); }
+.pulse-draft dd { white-space: pre-wrap; }
+.pulse-item strong { color: var(--accent-text); font-size: 13px; }
+.pulse-controls .text-btn { margin-left: auto; }
+.pulse-results > .secondary { margin-top: 12px; width: 100%; }
 .turn-block.located { outline: 2px solid var(--accent-ring); outline-offset: 4px; border-radius: 14px; }
 @media (max-width: 430px) {
   .stage-header > svg:first-of-type { display: none; }

@@ -113,6 +113,31 @@ func connectorFixture(t *testing.T, handler http.HandlerFunc, grantedTools ...st
 	return opts, st, ctx
 }
 
+func TestInboxConnectorApprovalBindsAccountAndProduct(t *testing.T) {
+	opts, st, ctx := connectorFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"sent"}`)
+	})
+	work := st.rows[0]
+	work.AccountLabel, work.ID = "work", connectorFixtureID
+	st.rows[0].ID = "e0775784-9300-4c35-bde3-6bcb26b894d4"
+	st.rows = append(st.rows, work)
+	ctx = context.WithValue(ctx, inboxConnectorKey{}, inboxConnector{"gmail", "work"})
+	for _, call := range []providers.ToolCall{
+		{Name: "gcal_list_events", Arguments: `{}`},
+		{Name: "notion_search", Arguments: `{"query":"notes"}`},
+		{Name: "gmail_list_messages", Arguments: `{"account_label":""}`},
+		{Name: "gmail_list_messages", Arguments: `{"connection_id":"` + st.rows[0].ID + `"}`},
+	} {
+		if _, err := opts.Invoke(ctx, st.owner, call); !errors.Is(err, api.ErrForbidden) || st.reads != 0 {
+			t.Fatalf("out-of-scope %s: %v, credential reads %d", call.Name, err, st.reads)
+		}
+	}
+	call := providers.ToolCall{Name: "gmail_send_message", Arguments: `{"to":"owner@example.org","subject":"Review","body":"Draft"}`}
+	if _, err := opts.Invoke(ctx, st.owner, call); err != nil || st.last.ConnectionID != work.ID {
+		t.Fatalf("approved account: %v, selected %q", err, st.last.ConnectionID)
+	}
+}
+
 func TestConnectorSaaSToolDispatch(t *testing.T) {
 	type request struct {
 		method, path string

@@ -250,7 +250,7 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 			t.Fatal("expected exactly one scheduled model call")
 		}
 		request := <-model.requests
-		if len(request.Tools) != 1 || request.Tools[0].Name != "suppress_proactive_output" {
+		if len(request.Tools) != 2 || request.Tools[0].Name != "suppress_proactive_output" || request.Tools[1].Name != "propose_owner_action" {
 			t.Fatal("ambient tools exposed to scheduled model")
 		}
 		data, _ := json.Marshal(request.Messages)
@@ -268,6 +268,12 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 		}
 		if strings.Contains(saved, tc.field) || strings.Contains(saved, account.ID) || !strings.Contains(taint, "external_events") {
 			t.Fatalf("snapshot persistence or provenance mismatch, taint=%s", taint)
+		}
+		var page struct{ Items []api.ProactiveInboxItem }
+		client.request("GET", "/inbox?status=INFO_ONLY&limit=1", "", nil, &page, 200)
+		if len(page.Items) != 1 || page.Items[0].SourceRunID != id || page.Items[0].Summary != "Review the private briefing." ||
+			len(page.Items[0].SourceEvents) != 0 || page.Items[0].ActionHash != "" {
+			t.Fatal("expected only the published report in the owner's inbox")
 		}
 	}
 	if calls.Load() != 2 {

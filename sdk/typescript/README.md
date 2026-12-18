@@ -108,6 +108,26 @@ Call `reviewContent` only when the human expected publication. Pass `"correct"` 
 
 Ask whether the whole batch should have prompted a brief. Pass `"publish"` or `"suppress"` only after review. Several events can share a run. To inspect recent activity, call `await shop.listSessionRuns(sessionId, { limit: 50 })`. The optional `status` filter supports `WAITING_USER_INPUT` and `WAITING_APPROVAL`. Omit it for all states. Use the receipt lookup to identify an exact batch.
 
+## Review the global inbox
+
+Use the owner's personal client. Omit `status` to include reports and past decisions. Have your `review` function show the owner the draft, prompt, connector and account, then return their decision.
+
+```ts
+const pending = await client.listInbox({ status: "PENDING_APPROVAL", limit: 10 });
+for (const proposal of pending.items) {
+  const choice = await review(proposal);
+  if (choice === "approve" && proposal.action_hash) {
+    const idempotencyKey = crypto.randomUUID();
+    const result = await client.approveInboxItem(proposal.item_id, proposal.action_hash, { idempotencyKey });
+    console.log(result.execution_run_id);
+  } else if (choice === "dismiss") {
+    await client.dismissInboxItem(proposal.item_id);
+  }
+}
+```
+
+Keep the item ID, reviewed hash and key together for retries. If the response is lost, the same request recovers the foreground run. On HTTP 409, refresh the inbox before asking for another decision.
+
 ## Search Memory Bank
 
 ```ts
@@ -119,6 +139,21 @@ const previous = page.items.filter(item => item.superseded_at);
 ```
 
 Use `valid` for facts in effect during the period, `recorded` for ingestion time and `evidence` for conversation time. Check `page.evidence_time_available` before interpreting empty evidence results. Each window spans at most 366 days and excludes its end. Omit `history` for current facts. Deleted memories stay hidden.
+
+## Attach a source
+
+Use a current memory ID and the URI and SHA-256 digest from the source artifact. For a PDF, provide the one-based page number and an optional quote.
+
+```ts
+const anchor = await client.createMemoryEvidence({
+  memory_id: memoryId, artifact_uri: artifactUri, content_sha256: sha256,
+  modality: "document_page", mime_type: "application/pdf", title: "Launch plan",
+  page_number: 3, quote_excerpt: "Launch in April",
+});
+const sources = (await client.listMemoryEvidence(memoryId)).items;
+```
+
+For `image_region`, pass normalized `bbox_json` coordinates as `[x, y, width, height]`. For `audio_video_span`, supply `start_ms` and `end_ms`. An `artifact_chunk` needs only the source reference, digest, memory ID and modality. Forgetting the memory hides its sources.
 
 ## Publish and evaluate a private Agent
 
@@ -261,7 +296,7 @@ This checks the format and nonnegative range. Use a known value with `json_equal
 
 - Supply `modifiedArgs` only with `MODIFY_AND_APPROVE`. Only `REJECT` accepts the `feedback` option on an approval decision. Decisions and cancellation return the current `RunRecord`.
 - Use `attachmentIds`, `canvasSelection`, `responseDirectives`, `mode` or `overrides` for message options. The Gateway rejects arbitrary metadata.
-- `steerSession` and `triggerEvolution` generate an idempotency key. To handle application-level retries, create it once and reuse `{ idempotencyKey: key }` with the same input. An evolution key must be a lowercase UUID. Campaign fields include `campaign_id` and `rollout_status`.
+- `steerSession`, `approveInboxItem` and `triggerEvolution` generate an idempotency key. To handle application-level retries, create it once and reuse `{ idempotencyKey: key }` with the same input. An evolution key must be a lowercase UUID. Campaign fields include `campaign_id` and `rollout_status`.
 - `startCall()` requests a voice call on the primary session. Use `{ mode: "VIDEO_CALL", transport: "auto" }` for video with negotiated transport. Omit `syncCallContext` to inherit the server setting. Keep the resulting access ticket private.
 - `connectorCatalog()` distinguishes configured providers from supported ones. Each connection has `id` and `account_label`.
 - `forkSession` returns the original `session_id` and a separate `child_session_id`. Use `previewRewind` and pass `expectedRevision` and `expectedHeadSeqNo` to a subsequent write. After an uncertain result, use `getTimelineOperation` with the original operation ID.

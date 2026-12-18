@@ -280,6 +280,42 @@ def verify_schema_grading(agent, fixtures):
             raise AssertionError("Invalid final schema verdict accepted")
 
 
+def verify_inbox_and_evidence(agent, fixtures):
+    """Only the owner can act on a proposal or attach a source."""
+    paths = agent["paths"]
+    shared = {"/inbox", "/inbox/{item_id}/approve", "/inbox/{item_id}/dismiss",
+              "/memory/evidence", "/memory/{memory_id}/evidence"}
+    for path in shared:
+        for operation in paths[path].values():
+            if operation.get("security") != [{"bearer": []}]:
+                raise AssertionError(f"Expected owner authentication on {path}")
+
+    def body(operation):
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        return jsonschema.Draft202012Validator({"components": agent["components"], "allOf": [schema]})
+
+    approve = paths["/inbox/{item_id}/approve"]["post"]
+    expected = {"expected_action_hash": fixtures["inbox"]["items"][0]["action_hash"]}
+    approval = body(approve)
+    invalid = ({}, {"expected_action_hash": "bad"}, {**expected, "foreground_prompt": "edit"})
+    if ("409" not in approve["responses"] or
+            not any(p.get("required") and p["name"] == "Idempotency-Key" for p in approve["parameters"]) or
+            any(approval.is_valid(v) for v in invalid)):
+        raise AssertionError("Approval requires a key and the exact reviewed hash")
+
+    evidence = body(paths["/memory/evidence"]["post"])
+    required = {"document_page": "page_number", "image_region": "bbox_json",
+                "audio_video_span": "start_ms", "artifact_chunk": "content_sha256"}
+    for anchor in fixtures["evidencePage"]["items"]:
+        request = {k: v for k, v in anchor.items() if k not in ("evidence_id", "created_at")}
+        evidence.validate(request)
+        field = required[anchor["modality"]]
+        del request[field]
+        if evidence.is_valid(request):
+            raise AssertionError(f"Missing evidence field accepted: {field}")
+    return shared
+
+
 def verify_contracts():
     fixtures = json.loads((SDK / "contracts.json").read_text(encoding="utf8"))
     docs = {name: yaml.safe_load((SCHEMAS / name).read_text(encoding="utf8"))
@@ -304,6 +340,7 @@ def verify_contracts():
     if sorted(states) != sorted(fixtures["eventReviewStates"]):
         raise AssertionError("Update both SDKs to handle the published batch review states")
     shared = {"/memory/items", "/triggers", "/triggers/{trigger_id}", "/triggers/{trigger_id}/events"}
+    shared.update(verify_inbox_and_evidence(agent, fixtures))
     for path in shared:
         ref = docs["bff.yaml"]["paths"][path]["$ref"]
         if registry.resolver(origin + "bff.yaml").lookup(ref).contents != agent["paths"][path]:
@@ -356,7 +393,7 @@ def verify_contracts():
             schema = dereference(success)["content"]["application/json"]["schema"]
             validate(schema, values[case["response"]])
     print(f"Checked {len(cases)} SDK wire cases, {len(agent['paths'])} Agent API paths "
-          "and BFF memory and trigger routes.", flush=True)
+          "and BFF inbox, memory and trigger routes.", flush=True)
 
 
 class Model(http.server.BaseHTTPRequestHandler):

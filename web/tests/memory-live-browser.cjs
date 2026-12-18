@@ -1,7 +1,7 @@
 // Exercise the workbench and an actual loopback lampd. For a separate
 // disposable server, point LAMP_MEMORY_BFF_URL at its origin.
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { chromium } = require(process.env.LAMP_UI_PLAYWRIGHT || "playwright");
 
 function loopback(value) {
@@ -47,18 +47,60 @@ async function main() {
     const history = page.getByLabel("Include superseded memories");
     const fact = "Project Aurora • 靛蓝色";
     const matching = results.getByText(fact, { exact: true });
+    const digest = createHash("sha256").update(fact).digest("hex");
+    async function attach(type, title, label, fields = {}) {
+      await button("Attach evidence").click();
+      const dialog = page.getByRole("dialog", { name: "Attach evidence" });
+      await dialog.getByLabel("Source type").selectOption(type);
+      await dialog.getByLabel("Source title").fill(title);
+      await dialog.getByLabel("Source URI").fill("artifact://aurora/" + type);
+      if (type === "document_page") {
+        await dialog.getByLabel("Quote").fill("Indigo is the primary color.");
+        await dialog.getByLabel("Or calculate the hash").setInputFiles({
+          name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(fact),
+        });
+      } else {
+        await dialog.getByLabel("SHA-256 hash").fill(digest);
+      }
+      for (const [name, value] of Object.entries(fields)) await dialog.getByLabel(name).fill(value);
+      if (type === "image_region") {
+        await dialog.getByLabel("Width (%)").fill("100");
+        await button("Attach source").click();
+        await dialog.getByText("Keep the selected region inside the image.").waitFor();
+        await dialog.getByLabel("Width (%)").fill(fields["Width (%)"]);
+      } else if (type === "audio_video_span") {
+        await dialog.getByLabel("End (seconds)").fill("1");
+        await button("Attach source").click();
+        await dialog.getByText("Choose an end time after the start.").waitFor();
+        await dialog.getByLabel("End (seconds)").fill(fields["End (seconds)"]);
+      }
+      await button("Attach source").click();
+      await button(title + " · " + label).waitFor();
+      await results.getByText("artifact://aurora/" + type, { exact: true }).waitFor();
+      await results.getByText(digest, { exact: true }).waitFor();
+    }
     await results.getByText("Your memory bank is empty").waitFor();
     for (let index = 0; index < 2; index++) {
       await button("Add Memory").click();
       await page.getByLabel("Memory text").fill(fact);
       await button("Add Memory").click();
       await matching.nth(index).waitFor();
+      if (index === 0) await attach("document_page", "Design notes", "Page 8", { "Page number": "8" });
     }
     await button("Run Consolidation").click();
     await page.getByText("1 memory consolidated.", { exact: true }).waitFor();
     await current.waitFor();
     assert.equal(await matching.count(), 1);
     assert.equal(await merged.count(), 0);
+    await button("1 source").click();
+    await button("Design notes · Page 8").click();
+    await results.getByText("Indigo is the primary color.").waitFor();
+    await attach("image_region", "Palette", "40% × 25%", {
+      "Left (%)": "10", "Top (%)": "12.5", "Width (%)": "40", "Height (%)": "25",
+    });
+    await results.getByText(/Left 10% · Top 12.5%/).waitFor();
+    await attach("audio_video_span", "Interview", "0:02.125–1:15", { "Start (seconds)": "2.125", "End (seconds)": "75" });
+    await attach("artifact_chunk", "Brief", digest.slice(0, 8));
     await search.fill("unrelated");
     await results.getByText("No matching memories").waitFor();
     await search.fill("靛蓝");
@@ -97,6 +139,9 @@ async function main() {
       await page.getByRole("region", { name: "Memory Bank", exact: true }).screenshot({ path: process.env.LAMP_MEMORY_SCREENSHOT });
     }
     await page.setViewportSize({ width: 390, height: 844 });
+    await button("4 sources").click();
+    await button("Interview · 0:02.125–1:15").click();
+    await results.getByText("artifact://aurora/audio_video_span").waitFor();
     await merged.scrollIntoViewIfNeeded();
     assert.equal(await page.locator(".memory-time").evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     assert.equal(await results.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
@@ -113,7 +158,7 @@ async function main() {
     assert.equal(await history.isChecked(), true);
     assert.equal(await matching.count(), 0);
     assert.deepEqual(errors, []);
-    console.log("Memory search, local dates, DST, history, mobile layout and deletion passed");
+    console.log("Memory search, evidence, consolidation, local dates, DST, history, mobile layout and deletion passed");
   } catch (err) {
     console.error("Workbench alerts", await page.getByRole("alert").allTextContents());
     throw err;

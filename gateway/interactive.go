@@ -19,6 +19,7 @@ const agentAPIPrefix = "/v1/agent-api"
 func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 	s.mountCanvas(mux)
 	s.mountPulse(mux)
+	s.mountProactiveInbox(mux)
 	s.mountMemoryStudio(mux)
 	s.mountChannelCatalog(mux)
 	s.mountMCPHub(mux)

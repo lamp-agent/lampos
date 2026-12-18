@@ -23,7 +23,14 @@ func pgActiveTurn(ctx context.Context, tx *sql.Tx, sid string) (Run, error) {
 }
 
 func pgAdmitTurn(ctx context.Context, tx *sql.Tx, r Run, explicit bool) error {
-	return pgError(runqueue.Admit(ctx, tx, r.SessionID, r.ID, contentOf(r).Text, explicit))
+	in := contentOf(r)
+	if err := runqueue.Admit(ctx, tx, r.SessionID, r.ID, in.Text, explicit); err != nil {
+		return pgError(err)
+	}
+	if in.InboxApproval != nil {
+		return pgApproveInbox(ctx, tx, r, in)
+	}
+	return nil
 }
 
 const pgQueueCols = "q.id,q.session_id,q.position,q.content,q.status,COALESCE(jsonb_array_length(NULLIF(COALESCE(r.input->'Images',r.input->'images'),'null'::jsonb)),0)"
@@ -101,7 +108,7 @@ func (p *Postgres) EditQueue(ctx context.Context, o api.Scope, sid, id string, p
 		}
 		if patch.Text != nil && *patch.Text != q.Text {
 			var committed bool
-			if err := tx.QueryRowContext(ctx, "SELECT origin_event_seq IS NOT NULL FROM agent_runs WHERE id=$1", id).Scan(&committed); err != nil {
+			if err := tx.QueryRowContext(ctx, "SELECT origin_event_seq IS NOT NULL OR input ? 'inbox_approval' FROM agent_runs WHERE id=$1", id).Scan(&committed); err != nil {
 				return q, pgError(err)
 			}
 			if committed {

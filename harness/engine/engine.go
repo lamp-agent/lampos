@@ -96,6 +96,7 @@ type Config struct {
 	NotifyReady        func(context.Context, api.Scope)
 	TemporalMemory     memory.Reader
 	MemoryEmbedding    providers.EmbeddingProvider
+	MemoryReranker     memory.Reranker
 	Quota              quota.Ledger
 	QuotaLimits        quota.Limits
 	AppDailyTokenQuota func(context.Context, string) (int64, error)
@@ -108,6 +109,8 @@ type Config struct {
 	// PulseSnapshot resolves one fixed owner-selected read from the committed
 	// firing. The resulting external evidence is never exposed as a tool.
 	PulseSnapshot func(context.Context, int64, []string) (json.RawMessage, error)
+	// DisablePulseInbox keeps synthetic briefing trials on the publish-or-suppress contract.
+	DisablePulseInbox bool
 	// AuthorizeAppAgent reloads an application's current status and allowlist.
 	AuthorizeAppAgent func(context.Context, api.Scope, string) error
 	ApprovalTools     []string
@@ -345,6 +348,7 @@ func (h *DynamicHarness) Close() {
 }
 
 type TurnInput struct {
+	InboxApproval   *store.InboxApproval  `json:"-"`
 	CanvasSelection *wirecanvas.Selection `json:"canvas_selection,omitempty"`
 	Text            string
 	Images          []api.Attachment

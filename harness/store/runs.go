@@ -263,6 +263,7 @@ type RunWatermark struct {
 // Step commits compare the claimed CheckpointStep and advance it once. Running
 // retains the current lease. Waiting states and terminal states relinquish it.
 type RunStep struct {
+	InboxItem                                   *api.ProactiveInboxItem
 	BrowserAgentVersion                         int
 	BrowserTraceIncomplete                      bool
 	BrowserActions                              []browserflow.BrowserActionTrace
@@ -455,15 +456,19 @@ func terminalRun(s RunStatus) bool {
 }
 
 func (r *Run) checkPrivateStep(step RunStep) error {
+	if step.InboxItem != nil && (!r.IsProactive() || step.Status != RunCompleted) {
+		return api.ErrInvalid
+	}
 	if step.PlanVerification && (r.IsProactive() || step.Status != RunRunning || len(step.Events) != 0 || r.Kind == KindMemoryWeave) ||
 		(step.Status == RunCompletedSuppressed || step.PrivateCachedPromptTokens > 0 && !step.PlanVerification) && !r.IsProactive() ||
 		(len(step.Events) > 0 && (step.Status == RunCompletedSuppressed || r.Kind == KindMemoryWeave)) {
 		return api.ErrInvalid
 	}
 	if r.IsProactive() {
-		// Deliberation stays in the checkpoint. Only the final assistant event
-		// and its matching journal receipt can publish a proactive message.
-		if step.Status == RunCompleted {
+		// An approval proposal belongs exclusively to the owner's inbox.
+		// A report publishes the final assistant event and matching receipt.
+		proposal := step.InboxItem != nil && step.InboxItem.Status == api.InboxPendingApproval
+		if step.Status == RunCompleted && !proposal {
 			if len(step.Events) != 1 || len(step.Stream) != 1 || step.Stream[0].Type != "turn.completed" {
 				return api.ErrInvalid
 			}

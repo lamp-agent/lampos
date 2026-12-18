@@ -38,6 +38,8 @@ type workbenchRequest struct {
 	ClearQueue              bool                      `json:",omitempty"`
 	FeedbackReason          api.FeedbackReason        `json:",omitempty"`
 	BriefingReview          api.BriefingReview        `json:",omitzero"`
+	InboxStatus             string                    `json:",omitempty"`
+	ExpectedActionHash      string                    `json:",omitempty"`
 	ItemID                  string                    `json:",omitempty"`
 	Patch                   store.QueuePatch          `json:",omitzero"`
 	Decision                store.InteractionDecision `json:",omitzero"`
@@ -50,20 +52,22 @@ type workbenchSession struct {
 }
 
 type workbenchReply struct {
-	TraceTree       *api.TraceTree        `json:"trace_tree,omitempty"`
-	Canvas          *canvasReply          `json:"canvas,omitempty"`
-	LineageRevision uint64                `json:"lineage_revision,omitempty"`
-	Receipt         *store.IngressReceipt `json:"receipt,omitempty"`
-	Session         *sessionInfo          `json:"session,omitempty"`
-	Run             *store.Run            `json:"run,omitempty"`
-	Runs            []store.Run           `json:"runs,omitempty"`
-	Events          []store.RunEvent      `json:"events,omitempty"`
-	History         []eventInfo           `json:"history,omitempty"`
-	StreamHead      uint64                `json:"stream_head,omitempty"`
-	Tasks           []workbenchSession    `json:"tasks,omitempty"`
-	Queue           []store.QueueItem     `json:"queue,omitempty"`
-	Item            *store.QueueItem      `json:"item,omitempty"`
-	Steer           *store.SteerItem      `json:"steer,omitempty"`
+	InboxItems      []api.ProactiveInboxItem `json:"inbox_items,omitempty"`
+	InboxAction     *api.InboxActionResponse `json:"inbox_action,omitempty"`
+	TraceTree       *api.TraceTree           `json:"trace_tree,omitempty"`
+	Canvas          *canvasReply             `json:"canvas,omitempty"`
+	LineageRevision uint64                   `json:"lineage_revision,omitempty"`
+	Receipt         *store.IngressReceipt    `json:"receipt,omitempty"`
+	Session         *sessionInfo             `json:"session,omitempty"`
+	Run             *store.Run               `json:"run,omitempty"`
+	Runs            []store.Run              `json:"runs,omitempty"`
+	Events          []store.RunEvent         `json:"events,omitempty"`
+	History         []eventInfo              `json:"history,omitempty"`
+	StreamHead      uint64                   `json:"stream_head,omitempty"`
+	Tasks           []workbenchSession       `json:"tasks,omitempty"`
+	Queue           []store.QueueItem        `json:"queue,omitempty"`
+	Item            *store.QueueItem         `json:"item,omitempty"`
+	Steer           *store.SteerItem         `json:"steer,omitempty"`
 }
 
 // The existing service authentication middleware dispatches only validated
@@ -130,7 +134,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	role := "member"
 	switch q.Action {
-	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "canvas.read", "canvas.history":
+	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "canvas.read", "canvas.history", "inbox.list":
 		role = "viewer"
 	}
 	if err := s.guardOrgRole(ctx, q.Owner, role); err != nil {
@@ -138,6 +142,9 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	if q.Action == "trace.tree" {
 		return s.localTraceTree(ctx, q)
+	}
+	if strings.HasPrefix(q.Action, "inbox.") {
+		return s.localInbox(ctx, q)
 	}
 	if strings.HasPrefix(q.Action, "canvas.") {
 		return s.localCanvas(ctx, q)

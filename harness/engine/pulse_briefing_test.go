@@ -19,7 +19,7 @@ func TestBusinessBriefingTakeover(t *testing.T) {
 		calls int
 	}{
 		{"publish", store.RunCompleted, 1}, {"silent", store.RunCompletedSuppressed, 1},
-		{"forged-tool", store.RunFailed, 1}, {"mixed", store.RunFailed, 1},
+		{"forged-tool", store.RunFailed, 1}, {"mixed", store.RunFailed, 1}, {"proposal", store.RunFailed, 1},
 		{"no-version", store.RunFailed, 0}, {"agent-actor", store.RunFailed, 0}, {"snapshot", store.RunFailed, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,6 +45,9 @@ func TestBusinessBriefingTakeover(t *testing.T) {
 				}
 				if tc.name == "mixed" {
 					batch = append(batch, forbidden)
+				}
+				if tc.name == "proposal" {
+					batch = []providers.ToolCall{{ID: "p", Name: proposeOwnerAction, Arguments: `{"title":"Update","summary":"Check issue","action_kind":"foreground_task","foreground_prompt":"Review issue"}`}}
 				}
 				return emit(providers.ChatDelta{ToolCalls: batch, FinishReason: "tool_calls"})
 			}}
@@ -101,6 +104,9 @@ func TestBusinessBriefingTakeover(t *testing.T) {
 			events, err := db.History(ctx, owner, r.SessionID, r.Seq, 5)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if items, err := db.ListInbox(ctx, owner, "", 10); err != nil || len(items) != 0 {
+				t.Fatal("a business briefing must stay in the originating room")
 			}
 			if tc.want == store.RunCompleted {
 				if len(events) != 1 || events[0].Text != "done" || !bytes.Contains(events[0].Tool, []byte("derived_answer")) || bytes.Contains(events[0].Tool, []byte("lamp_personal_pulse")) {

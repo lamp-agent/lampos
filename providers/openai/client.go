@@ -38,10 +38,10 @@ func New(e model.Endpoint, client *http.Client, lookup func(string) string) (*Cl
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
-	if e.Protocol != "openai-chat" && e.Protocol != "openai-embeddings" && e.Protocol != "ollama" {
+	if e.Protocol != "openai-chat" && e.Protocol != "openai-embeddings" && e.Protocol != "ollama" && e.Protocol != "rerank" {
 		return nil, errors.New("expected OpenAI HTTP endpoint")
 	}
-	if e.Protocol == "ollama" {
+	if e.Protocol == "ollama" || e.Protocol == "rerank" {
 		u, err := model.VersionedURL(e.BaseURL, "v1")
 		if err != nil {
 			return nil, err

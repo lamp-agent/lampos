@@ -21,6 +21,7 @@ const (
 	Judge              Role = "eval.judge"
 	UserSim            Role = "eval.user_sim"
 	MemoryEmbedding    Role = "memory.embedding"
+	MemoryRerank       Role = "memory.rerank"
 	MemoryWeaver       Role = "memory.weaver"
 	EvolutionArchitect Role = "evolution.architect"
 	SecurityVerifier   Role = "security.verifier"
@@ -37,6 +38,8 @@ type TokenPricing = model.TokenPricing
 
 func matches(r Role, p string) bool {
 	switch r {
+	case MemoryRerank:
+		return p == "rerank"
 	case SecurityVerifier:
 		// The deployment's isolated intent verifier is a kernel policy gate.
 		return model.NativeHTTPChat(p) || p == "loopback"
@@ -116,7 +119,7 @@ func NewRegistry(c Config) (*Registry, error) {
 			known = append(known, role)
 		}
 	}
-	for _, role := range []Role{Frontier, UserSim, MemoryWeaver, EvolutionArchitect, SecurityVerifier, MediaImage, MediaVideo, MediaAudio} {
+	for _, role := range []Role{Frontier, UserSim, MemoryWeaver, MemoryRerank, EvolutionArchitect, SecurityVerifier, MediaImage, MediaVideo, MediaAudio} {
 		if _, ok := c.Routes[role]; ok {
 			known = append(known, role)
 		}

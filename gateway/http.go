@@ -131,6 +131,7 @@ func probes(mux *http.ServeMux, cfg Config, roles Roles, ready func() bool) {
 		}
 		available = append(available, "mission_control", "mission_control_stream")
 		available = append(available, "versioned_plans")
+		available = append(available, "proactive_inbox", "memory_evidence")
 		if cfg.Storage.Driver == "postgres" && (roles.Harness || cfg.SchedulerURL != "") {
 			available = append(available, "pulse_triggers", "idle_memory_weave", "swarm_barriers")
 			if cfg.supportsPulseSnapshots() {

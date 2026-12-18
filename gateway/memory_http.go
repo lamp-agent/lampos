@@ -65,17 +65,18 @@ type studioItemInput struct {
 }
 
 type studioItem struct {
-	ID           string          `json:"id"`
-	Scope        string          `json:"scope"`
-	AgentID      string          `json:"agent_id"`
-	Kind         string          `json:"kind"`
-	Fact         string          `json:"fact"`
-	Salience     float64         `json:"salience"`
-	ValidFrom    time.Time       `json:"valid_from"`
-	IngestedAt   *time.Time      `json:"ingested_at"`
-	SupersededAt *time.Time      `json:"superseded_at,omitempty"`
-	Merged       bool            `json:"merged,omitempty"`
-	Evidence     *studioEvidence `json:"evidence,omitempty"`
+	ID            string          `json:"id"`
+	Scope         string          `json:"scope"`
+	AgentID       string          `json:"agent_id"`
+	Kind          string          `json:"kind"`
+	Fact          string          `json:"fact"`
+	Salience      float64         `json:"salience"`
+	ValidFrom     time.Time       `json:"valid_from"`
+	IngestedAt    *time.Time      `json:"ingested_at"`
+	SupersededAt  *time.Time      `json:"superseded_at,omitempty"`
+	Merged        bool            `json:"merged,omitempty"`
+	Evidence      *studioEvidence `json:"evidence,omitempty"`
+	EvidenceCount int             `json:"evidence_count,omitempty"`
 }
 
 type studioEvidence struct {
@@ -99,6 +100,7 @@ type memoryStudioRequest struct {
 	Action  string
 	Core    studioCoreInput
 	Item    studioItemInput
+	Anchor  *api.CreateMemoryEvidenceRequest `json:",omitempty"`
 	Format  string
 	Query   string
 	Kind    string
@@ -109,6 +111,7 @@ type memoryStudioRequest struct {
 }
 
 func (s *service) mountMemoryStudio(mux *http.ServeMux) {
+	s.mountMemoryEvidence(mux)
 	for route, action := range map[string]string{
 		"GET /core":                 "read_core",
 		"PUT /core":                 "write_core",
@@ -163,6 +166,8 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 		}
 	case "create_item":
 		err = decodeStudioJSON(w, r, &q.Item)
+	case "create_evidence", "list_evidence":
+		err = q.readEvidence(w, r, params)
 	case "delete_item":
 		q.ID = r.PathValue("memory_id")
 	}
@@ -185,7 +190,7 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 	switch action {
 	case "delete_item":
 		w.WriteHeader(http.StatusNoContent)
-	case "create_item":
+	case "create_item", "create_evidence":
 		writeJSON(w, http.StatusCreated, result)
 	default:
 		writeJSON(w, http.StatusOK, result)
@@ -239,7 +244,7 @@ func (s *service) rpcMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	role := "member"
 	switch q.Action {
-	case "read_core", "export_core", "list_items", "graph":
+	case "read_core", "export_core", "list_items", "list_evidence", "graph":
 		role = "viewer"
 	}
 	if err := s.guardOrgRole(r.Context(), q.Owner, role); err != nil {
@@ -283,6 +288,8 @@ func (s *service) applyMemoryStudio(ctx context.Context, q memoryStudioRequest) 
 		return s.studioList(ctx, mem, q)
 	case "create_item":
 		return s.studioCreate(ctx, mem, q.Owner, q.Item)
+	case "create_evidence", "list_evidence":
+		return s.studioEvidence(ctx, mem, q)
 	case "delete_item":
 		if !validCallID(q.ID) {
 			return nil, store.ErrNotFound
@@ -450,7 +457,8 @@ func studioItemView(record store.StudioMemoryRecord) studioItem {
 	return studioItem{
 		ID: record.ID, Scope: record.Scope, AgentID: record.AgentID, Kind: record.Kind, Fact: record.Fact,
 		Salience: float64(record.Salience), ValidFrom: record.ValidFrom, IngestedAt: record.IngestedAt,
-		SupersededAt: record.SupersededAt, Merged: record.SupersededAt != nil && record.RetractionReason == "duplicate",
+		EvidenceCount: record.EvidenceCount,
+		SupersededAt:  record.SupersededAt, Merged: record.SupersededAt != nil && record.RetractionReason == "duplicate",
 	}
 }
 

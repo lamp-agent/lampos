@@ -17,7 +17,7 @@ test("requests match the shared OpenAPI contract cases", async () => {
       const prefix = next.path.startsWith("/v1/") ? "" : "/v1/agent-api";
       const expected = next.path.replace("{session_id}", session).replace("{run_id}", run)
         .replace("{agent_id}", "writer").replace("{operation_id}", "restore").replace("{campaign_id}", key)
-        .replace("{job_id}", fixture.job.job_id);
+        .replace("{job_id}", fixture.job.job_id).replace("{item_id}", next.item_id);
       assert.equal(url, "http://localhost" + prefix + expected + (next.query ?? ""));
       assert.equal(init.method ?? "GET", next.method ?? "POST");
       assert.equal(init.headers.get("Authorization"), "Bearer fixture");
@@ -54,6 +54,19 @@ test("requests match the shared OpenAPI contract cases", async () => {
     window: { axis: "evidence", from: "2026-01-01T00:00:00Z", until: "2026-01-08T00:00:00Z" },
   });
   assert.deepEqual(page, fixture.memories);
+  const inbox = await client.listInbox({ status: "PENDING_APPROVAL", limit: 10 });
+  assert.deepEqual(inbox, fixture.inbox);
+  const [proposal] = inbox.items;
+  const receipt = await client.approveInboxItem(proposal.item_id, proposal.action_hash, { idempotencyKey: "approve-1" });
+  assert.equal(receipt.execution_run_id, receipt.item.approval_run_id);
+  assert.equal(receipt.execution_run_id, run);
+  const dismissed = await client.dismissInboxItem(fixture.dismissedItem.item.item_id);
+  assert.equal(dismissed.item.status, "DISMISSED");
+  assert.equal(dismissed.execution_run_id, undefined);
+  const { evidence_id, created_at, ...source } = fixture.pageAnchor;
+  const anchor = await client.createMemoryEvidence(source);
+  assert.deepEqual(anchor, fixture.pageAnchor);
+  assert.deepEqual(await client.listMemoryEvidence(anchor.memory_id), fixture.evidencePage);
   const suite = await client.creator.publishEvalSuite("writer", [
     { id: "context", prompt: "Remember project 42.", followups: ["Use project_name to reply with its name only."],
       turn_checks: [{ turn: 1, answer: "Acknowledged." }],
@@ -77,6 +90,40 @@ test("requests match the shared OpenAPI contract cases", async () => {
   assert.equal(pinned.agent_suite.diagnostic_only, true);
   assert.equal(pinned.business_feedback_count, 0);
   assert.equal(cases.length, 0);
+});
+
+test("approval preserves the key and hash on refresh and surfaces conflicts", async () => {
+  const requests = [];
+  const client = new LamposClient({
+    baseUrl: "http://localhost", accessToken: "old", refreshToken: "rotate",
+    async fetchImpl(url, init) {
+      if (url.endsWith("/refresh")) {
+        return Response.json({ access_token: "new", refresh_token: "next", expires_in: 60, token_type: "Bearer" });
+      }
+      requests.push(init);
+      return new Response(null, { status: requests.length === 1 ? 401 : 409 });
+    },
+  });
+  const [item] = fixture.inbox.items;
+  await assert.rejects(client.approveInboxItem(item.item_id, item.action_hash), { status: 409 });
+  assert.equal(requests.length, 2);
+  const [first, retry] = requests;
+  assert.ok(first.headers.get("Idempotency-Key"));
+  assert.equal(first.headers.get("Idempotency-Key"), retry.headers.get("Idempotency-Key"));
+  assert.deepEqual(JSON.parse(first.body), { expected_action_hash: item.action_hash });
+  assert.equal(first.body, retry.body);
+});
+
+test("reject unrelated inbox and evidence receipts", async () => {
+  const client = body => new LamposClient({ baseUrl: "https://example.test", fetchImpl: async () => Response.json(body) });
+  const [item] = fixture.inbox.items;
+  const invalid = { status: 502, code: "invalid_response" };
+  await assert.rejects(client({ items: null }).listInbox(), invalid);
+  await assert.rejects(client(fixture.approvedItem).approveInboxItem(item.item_id, "0".repeat(64)), invalid);
+  const unrelated = { ...fixture.approvedItem, execution_run_id: "unrelated" };
+  await assert.rejects(client(unrelated).approveInboxItem(item.item_id, item.action_hash), invalid);
+  await assert.rejects(client(fixture.dismissedItem).dismissInboxItem(item.item_id), invalid);
+  await assert.rejects(client(fixture.evidencePage).listMemoryEvidence("unrelated"), invalid);
 });
 
 test("both clients enforce the same feedback reasons before submission", async () => {
@@ -157,6 +204,10 @@ test("invalid legacy payloads fail before submission", async () => {
   await assert.rejects(client.startCall({ sessionId: "s" }), /primary session/);
   await assert.rejects(client.triggerEvolution("writer", { idempotencyKey: "bad" }), /UUID/);
   await assert.rejects(client.listMemories({ window: { axis: "recorded" } }), /requires axis/);
+  await assert.rejects(client.approveInboxItem("item", ""), /action hash/);
+  await assert.rejects(client.approveInboxItem("item", "f".repeat(64), { idempotencyKey: "" }), /idempotency key/);
+  await assert.rejects(client.listInbox({ limit: 0 }), /inbox limit/);
+  await assert.rejects(client.listMemoryEvidence(""), /memory ID/);
 });
 
 test("concurrent 401s share one rotation, retry once and preserve typed HTTP errors", async () => {
@@ -275,6 +326,7 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
   assert.equal(restored.stage, "COMPLETED");
   assert.equal((await client.me()).primary_session.active_head_seq_no, 0);
   assert.deepEqual(await client.listConnectors(), []);
+  assert.deepEqual(await client.listInbox(), { items: [] });
   assert.deepEqual(await client.listMemories(), { items: [], evidence_time_available: false });
   const res = await fetch(process.env.LAMP_SDK_GATEWAY + "/v1/agent-api/memory/items", {
     method: "POST",
@@ -288,6 +340,18 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
     window: { axis: "recorded", from: item.ingested_at, until: new Date(Date.parse(item.ingested_at) + 60000).toISOString() },
   });
   assert.deepEqual(page.items, [item]);
+  const anchor = await client.createMemoryEvidence({
+    memory_id: item.id, modality: "image_region", bbox_json: [0.1, 0.2, 0.3, 0.4],
+    artifact_uri: fixture.pageAnchor.artifact_uri, content_sha256: "b".repeat(64),
+    mime_type: "image/png", title: "Project roadmap",
+  });
+  assert.deepEqual(anchor.bbox_json, [0.1, 0.2, 0.3, 0.4]);
+  assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [anchor] });
+  const deleted = await fetch(res.url + "/" + item.id, {
+    method: "DELETE", headers: { Authorization: "Bearer " + client.getTokens().access_token },
+  });
+  assert.equal(deleted.status, 204);
+  assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [] });
   await assert.rejects(client.listMemories({
     window: { axis: "valid", from: "2026-01-01T00:00:00Z", until: "2025-01-01T00:00:00Z" },
   }), err => err instanceof LamposError && err.status === 400);

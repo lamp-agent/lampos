@@ -120,6 +120,7 @@ func (p QueuePatch) unchanged(q QueueItem) bool {
 }
 
 type queueContent struct {
+	InboxApproval    *InboxApproval    `json:"inbox_approval,omitempty"`
 	UntrustedInterop bool              `json:"untrusted_interop,omitempty"`
 	CanvasSelection  *canvas.Selection `json:"canvas_selection,omitempty"`
 	Participant      *api.Participant  `json:"participant,omitempty"`
@@ -153,8 +154,12 @@ func contentOf(r Run) queueContent {
 // During dispatch the worker sees the latest queued text. The original input
 // remains available to compare a retried submission even after edits.
 func applyQueuedText(r *Run, text string) error {
-	if contentOf(*r).Text == text {
+	in := contentOf(*r)
+	if in.Text == text {
 		return nil
+	}
+	if in.InboxApproval != nil {
+		return api.ErrConflict
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(r.Input, &fields); err != nil || fields == nil {
@@ -177,7 +182,7 @@ func canPromote(queued, active Run) bool {
 	// The steer inbox contains owner-authored instructions. An external turn
 	// keeps its own provenance and must execute as a separate queued turn.
 	input := contentOf(queued)
-	if queued.OriginEventSeq > 0 || input.UntrustedInterop {
+	if queued.OriginEventSeq > 0 || input.UntrustedInterop || input.InboxApproval != nil {
 		return false
 	}
 	grant := canonicalJSON(input.ParentGrant)

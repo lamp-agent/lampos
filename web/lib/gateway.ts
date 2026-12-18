@@ -250,6 +250,34 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return r.status === 204 ? undefined as T : await r.json();
 }
 
+export type EvidenceLocation =
+  | { modality: "document_page"; page_number: number }
+  | { modality: "image_region"; bbox_json: [number, number, number, number] }
+  | { modality: "audio_video_span"; start_ms: number; end_ms: number }
+  | { modality: "artifact_chunk" };
+
+export type CreateMemoryEvidence = EvidenceLocation & {
+  memory_id: string;
+  artifact_uri: string;
+  content_sha256: string;
+  title?: string;
+  mime_type?: string;
+  quote_excerpt?: string;
+};
+
+export type EvidenceAnchor = Required<CreateMemoryEvidence> & {
+  evidence_id: string;
+  created_at: string;
+};
+
+export function listMemoryEvidence(memoryID: string, signal?: AbortSignal) {
+  return api<{ items: EvidenceAnchor[] }>("/memory/evidence?memory_id=" + encodeURIComponent(memoryID), { signal, redirect: "error" });
+}
+
+export function createMemoryEvidence(input: CreateMemoryEvidence) {
+  return api<EvidenceAnchor>("/memory/evidence", { ...jsonBody(input), redirect: "error" });
+}
+
 export function isTerminal(status: Run["status"]) {
   return ["COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"].includes(status);
 }
@@ -276,4 +304,55 @@ export async function sessionList(signal: AbortSignal) {
 
 export function errorMessage(err: unknown) {
   return err instanceof Error ? err.message : "Request failed. Please try again.";
+}
+
+export interface ProactiveInboxItem {
+  item_id: string;
+  session_id: string;
+  source_run_id: string;
+  agent_id: string;
+  agent_version: number;
+  title: string;
+  summary: string;
+  urgency: "LOW" | "NORMAL" | "HIGH";
+  status: "INFO_ONLY" | "PENDING_APPROVAL" | "APPROVED" | "DISMISSED" | "EXPIRED";
+  action_kind?: "foreground_task" | "connector_action";
+  target_connector?: string;
+  target_account_label?: string;
+  draft_payload?: Record<string, unknown>;
+  foreground_prompt?: string;
+  source_events: string[];
+  action_hash?: string;
+  approval_run_id?: string;
+  created_at: string;
+  expires_at?: string;
+  decided_at?: string;
+}
+
+export interface InboxActionResponse {
+  item: ProactiveInboxItem;
+  execution_run_id?: string;
+  session_id: string;
+}
+
+export function listInbox(status?: ProactiveInboxItem["status"], limit = 50, signal?: AbortSignal) {
+  const query = new URLSearchParams();
+  if (status) query.set("status", status);
+  query.set("limit", String(limit));
+  return api<{ items: ProactiveInboxItem[] }>("/inbox?" + query, { signal, redirect: "error" });
+}
+
+export function approveInboxItem(itemID: string, expectedActionHash: string, idempotencyKey: string, signal?: AbortSignal) {
+  const init = jsonBody({ expected_action_hash: expectedActionHash });
+  const headers = new Headers(init.headers);
+  headers.set("Idempotency-Key", idempotencyKey);
+  return api<InboxActionResponse>("/inbox/" + encodeURIComponent(itemID) + "/approve", {
+    ...init, headers, signal, redirect: "error",
+  });
+}
+
+export function dismissInboxItem(itemID: string, signal?: AbortSignal) {
+  return api<InboxActionResponse>("/inbox/" + encodeURIComponent(itemID) + "/dismiss", {
+    method: "POST", signal, redirect: "error",
+  });
 }

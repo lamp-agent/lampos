@@ -121,9 +121,8 @@ func recallScope(s harness.Session, p HarnessProfile) string {
 	return ownerkeys.MemoryRecall(s.Owner, hex.EncodeToString(sum[:]))
 }
 
-// Compare the full normalized draft, not just the four search terms used by
-// the context projection. A bounded set of Han bigrams also works without
-// word separators. Decline excessively long inputs instead of prefix matching.
+// Compare the full normalized draft, including CJK spans without word
+// separators. Decline excessively long inputs instead of prefix matching.
 func recallTokens(scope, text string) []string {
 	if len(text) > 8192 || !utf8.ValidString(text) {
 		return nil
@@ -225,7 +224,7 @@ func (h *DynamicHarness) PrewarmMemory(ctx context.Context, owner api.Scope, ses
 	}
 	entry := &draftRecall{Scope: scope, Generation: gen, Tokens: tokens, Expires: time.Now().Add(draftRecallTTL)}
 	if ranker, ok := h.cfg.TemporalMemory.(lexicalRanker); ok {
-		entry.LexicalIDs, err = ranker.PrefetchLexical(ctx, s, p.MemoryPolicy == registry.GlobalAndAgent, strings.Join(terms, " "))
+		entry.LexicalIDs, err = ranker.PrefetchLexical(ctx, s, p.MemoryPolicy == registry.GlobalAndAgent, draft)
 		if entry.LexicalIDs == nil || len(entry.LexicalIDs) > 100 {
 			return false, err
 		}

@@ -34,6 +34,7 @@ import (
 // ParentGrant is the trusted delegation metadata for this specific run.
 // It is never accepted as part of a user message or model tool arguments.
 type RunInput struct {
+	InboxApproval       *store.InboxApproval  `json:"inbox_approval,omitempty"`
 	DrillBinding        string                `json:"drill_binding,omitempty"`
 	UntrustedInterop    bool                  `json:"untrusted_interop,omitempty"`
 	Delegated           bool                  `json:"delegated,omitempty"`
@@ -126,6 +127,11 @@ func (h *DynamicHarness) Drain(ctx context.Context) error {
 	return h.scheduler.Drain(ctx)
 }
 
+// InboxRunID keeps approval retries independent of ordinary message keys.
+func InboxRunID(owner api.Scope, sessionID, itemID, key string) string {
+	return dispatchID("inbox-approval", owner.TenantID, owner.UserID, sessionID, itemID, key)
+}
+
 func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, sessionID, operationID string, in TurnInput) (store.Run, error) {
 	if h.scheduler == nil {
 		return store.Run{}, fmt.Errorf("%w: runtime unavailable", api.ErrConflict)
@@ -134,6 +140,9 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 		return store.Run{}, err
 	}
 	if sessionID == "" || len(operationID) > 256 || strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
+		return store.Run{}, api.ErrInvalid
+	}
+	if in.InboxApproval != nil && (operationID == "" || len(in.Images) > 0 || in.CanvasSelection != nil) {
 		return store.Run{}, api.ErrInvalid
 	}
 	s, err := h.cfg.Store.Get(ctx, owner, sessionID)
@@ -151,6 +160,9 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 	id := uuid()
 	if operationID != "" {
 		id = dispatchID("message", owner.TenantID, owner.UserID, sessionID, operationID)
+		if in.InboxApproval != nil {
+			id = InboxRunID(owner, sessionID, in.InboxApproval.ItemID, operationID)
+		}
 		prior, err := h.submittedRun(ctx, s, id, in)
 		if !errors.Is(err, store.ErrNotFound) {
 			return prior, err
@@ -189,7 +201,7 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 	if err != nil {
 		return store.Run{}, err
 	}
-	raw, err := json.Marshal(RunInput{DrillBinding: ref, UntrustedInterop: harness.UntrustedInterop(ctx), CanvasSelection: in.CanvasSelection, Text: in.Text, Images: in.Images, ParentGrant: grant, EdgeWorkspace: edgeWorkspace})
+	raw, err := json.Marshal(RunInput{InboxApproval: in.InboxApproval, DrillBinding: ref, UntrustedInterop: harness.UntrustedInterop(ctx), CanvasSelection: in.CanvasSelection, Text: in.Text, Images: in.Images, ParentGrant: grant, EdgeWorkspace: edgeWorkspace})
 	if err != nil {
 		h.cfg.DrillChaos.ForgetRun(ref)
 		return store.Run{}, err
@@ -234,7 +246,7 @@ func (h *DynamicHarness) submittedRun(ctx context.Context, s harness.Session, id
 	if admitted.UntrustedInterop != harness.UntrustedInterop(ctx) {
 		return store.Run{}, api.ErrConflict
 	}
-	previous := TurnInput{Text: admitted.Text, Images: admitted.Images, CanvasSelection: admitted.CanvasSelection}
+	previous := TurnInput{InboxApproval: admitted.InboxApproval, Text: admitted.Text, Images: admitted.Images, CanvasSelection: admitted.CanvasSelection}
 	if err := json.Unmarshal(r.Overrides, &previous.Overrides); err != nil {
 		return store.Run{}, err
 	}
@@ -627,6 +639,12 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	if err := s.seedSteers(ctx, window.Events); err != nil {
 		return err
 	}
+	if s.in.InboxApproval != nil && len(s.c.Calls) == 0 {
+		ctx, err = s.withInboxDraft(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	if s.proactive() {
 		if !s.c.PulseStarted {
 			s.c.PulseStarted, s.c.ModelStep = true, 1
@@ -825,10 +843,12 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		return err
 	}
 	if s.proactive() {
-		// Only a single local suppression call can conclude an isolated
-		// analysis. A mixed batch is not evidence of a valid decision.
+		// An isolated analysis may end with one local decision.
 		if s.analysisPulse() && len(reply.ToolCalls) > 1 {
 			return api.ErrForbidden
+		}
+		if s.ownerInbox() && len(reply.ToolCalls) == 1 && reply.ToolCalls[0].Name == proposeOwnerAction {
+			return s.proposePulse(ctx, reply.ToolCalls[0], usage)
 		}
 		if handled, err := s.suppressPulse(ctx, reply, usage); handled {
 			return err
@@ -872,6 +892,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			}
 		}
 		delta.Events = []harness.SessionEvent{ev}
+		if s.ownerInbox() {
+			delta.InboxItem = s.reportItem(ev.Text)
+		}
 		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text, PersonalPulse: s.personalPulse(), PlanVerification: planReport}})
 		if err == nil && !s.analysisPulse() {
 			s.h.compactCommitted(context.WithValue(ctx, postTurnMaintenanceKey{}, true), s.session)
@@ -1045,7 +1068,7 @@ func (s *runStep) feedbackRunID() string {
 // affected receipts at the new head without dispatching the model or tool again.
 func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream []RuntimeEvent, newOrigin bool) error {
 	delta.ExpectedHead = s.session.LastSeq
-	if len(delta.Events) > 0 || delta.WorkspaceCheckpoint != nil {
+	if len(delta.Events) > 0 || delta.WorkspaceCheckpoint != nil || delta.InboxItem != nil {
 		delta.ExpectedLineageRevision = &s.session.LineageRevision
 	}
 	checkpoint := s.c

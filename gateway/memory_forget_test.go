@@ -42,8 +42,6 @@ func TestMemoryStudioForgetClosesEvidence(t *testing.T) {
 		}
 	}
 	exec(`UPDATE memories SET embedding='[1,0]'::vector,source_session_id=$2,source_start_seq=1,source_end_seq=1 WHERE id=$1`, item.ID, session.ID)
-	exec(`INSERT INTO memories (id,dot_id,content,superseded_at,superseded_by_id,retraction_reason)
- VALUES(gen_random_uuid(),$1,$2,now(),$3,'duplicate'),(gen_random_uuid(),$1,'Comet used to live in Lima',now(),$3,'correction')`, dot.ID, fact, item.ID)
 	exec(`INSERT INTO memory_entities (dot_id,scope,canonical_name,entity_type,normalized_name)
  VALUES($1,'USER_GLOBAL','Comet','PERSON','comet'),($1,'USER_GLOBAL','Oslo','PLACE','oslo')`, dot.ID)
 	exec(`UPDATE memory_entities SET summary=$2,normalized_aliases=ARRAY['osloalias']
@@ -81,6 +79,11 @@ func TestMemoryStudioForgetClosesEvidence(t *testing.T) {
 	}
 	if episodes, err := reader.RecallEpisodes(ctx, session, true, "Oslo"); err != nil || len(episodes) != 1 {
 		t.Fatalf("initial episodes: %v, %v", episodes, err)
+	}
+	exec(`INSERT INTO memories (id,dot_id,content,superseded_at,superseded_by_id,retraction_reason)
+ VALUES(gen_random_uuid(),$1,$2,now(),$3,'duplicate'),(gen_random_uuid(),$1,'Comet used to live in Lima',now(),$3,'correction')`, dot.ID, fact, item.ID)
+	if episodes, err := reader.RecallEpisodes(ctx, session, true, "Oslo"); err != nil || len(episodes) != 0 {
+		t.Fatalf("superseded text in episodes: %v, %v", episodes, err)
 	}
 	before, err := repo.MemoryGeneration(ctx, session)
 	if err != nil {

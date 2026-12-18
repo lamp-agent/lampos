@@ -231,6 +231,8 @@ func purgeSubject(ctx context.Context, tx *sql.Tx, owner api.Scope) error {
 	for _, q := range []string{
 		`DELETE FROM auth_refresh_grants WHERE tenant_subject=$1 AND user_subject=$2`,
 		`DELETE FROM interop_tasks WHERE tenant_id=$1 AND user_id=$2`,
+		`DELETE FROM proactive_inbox_items WHERE tenant_id=$1 AND user_id=$2`,
+		`DELETE FROM memory_evidence_anchors WHERE tenant_id=$1 AND user_id=$2`,
 		`DELETE FROM computer_pool_slots WHERE owner_tenant=$1 AND owner_user=$2 AND state='released'`,
 		`DELETE FROM computer_reset_receipts WHERE sandbox_id IN (SELECT sandbox_id FROM computer_cluster_sandboxes WHERE owner_tenant=$1 AND owner_user=$2)`,
 		`DELETE FROM computer_cluster_sandboxes WHERE owner_tenant=$1 AND owner_user=$2 AND tier='COLD' AND phase='' AND NOT gc_pending`,

@@ -46,6 +46,7 @@ func (d *TrialDriver) briefingEpisode(ctx context.Context, req eval.EpisodeReque
 	// Personal and app briefings use the same analysis profile in the
 	// durable driver. No provider continuations or executable tools are needed.
 	err = ep.Open(ctx, nil, func(cfg *engine.Config) {
+		cfg.DisablePulseInbox = true
 		cfg.Primary.ToolNames, cfg.Primary.SkillNames = []string{}, []string{}
 		cfg.Primary.CodeModeEnabled, cfg.Primary.ComputerAccess = false, false
 	})

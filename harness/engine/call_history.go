@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
@@ -82,8 +80,7 @@ func (h *DynamicHarness) recallCallMemory(ctx context.Context, s harness.Session
 	if h.sessionMemory(s) == nil || (!p.grants("search_memory") && !p.grants("memory_search")) || !canReadMemory(p) {
 		return messages, nil
 	}
-	// Use the same literal, owner-scoped search as the memory tool. A call
-	// with no conversation topic has no grounds to expose unrelated facts.
+	// Use the same owner-scoped search as the memory tool.
 	var topics []string
 	for i := len(w.Events) - 1; i >= 0 && len(topics) < 2; i-- {
 		e := w.Events[i]
@@ -167,24 +164,23 @@ func (h *DynamicHarness) relevantMemory(ctx context.Context, s harness.Session, 
 }
 
 func (h *DynamicHarness) relevantFacts(ctx context.Context, s harness.Session, p HarnessProfile, topics []string, warm *draftRecall, draft bool) (memoryProjection, error) {
-	terms := callMemoryTerms(topics)
-	graphText := ""
-	if h.cfg.TemporalMemory != nil && len(terms) > 0 {
-		terms = []string{strings.Join(terms, " ")}
-		graphText = strings.Join(topics, " ")
-	} else if h.cfg.TemporalMemory != nil && len(topics) > 0 {
-		// A single-character entity can be a meaningful graph seed.
-		graphText = strings.Join(topics, " ")
-		if strings.TrimSpace(graphText) != "" {
-			terms = []string{graphText}
+	var terms []string
+	if h.cfg.TemporalMemory != nil {
+		// Embeddings, graph seeds and the cross-encoder share the original
+		// utterance. The reader tokenizes only the lexical branch.
+		if text := strings.Join(topics, " "); strings.TrimSpace(text) != "" {
+			terms = []string{text}
 		}
+	} else {
+		// Literal stores perform one lookup per term, including split calls.
+		terms = temporal.LimitQueryTerms(callMemoryTerms(topics), 128)
 	}
 	var projected memoryProjection
 	seen := make(map[string]bool)
 	factBudget := min(1024, p.MaxContextTokens/4)
 	procedureBudget := min(512, p.MaxContextTokens/8)
 	for _, term := range terms {
-		rows, err := h.searchRankedMemories(ctx, s, p, temporal.Query{Text: term, GraphText: graphText, ProceduralLimit: 2, SkipAccessTracking: draft}, warm)
+		rows, err := h.searchRankedMemories(ctx, s, p, temporal.Query{Text: term, ProceduralLimit: 2, SkipAccessTracking: draft}, warm)
 		if err != nil {
 			return memoryProjection{}, fmt.Errorf("search call memories: %w", err)
 		}
@@ -192,17 +188,20 @@ func (h *DynamicHarness) relevantFacts(ctx context.Context, s harness.Session, p
 			if seen[row.Fact] || strings.TrimSpace(row.Fact) == "" {
 				continue
 			}
+			items, budget, limit := &projected.facts, &factBudget, 4
 			if row.Kind == harness.MemoryProcedural {
-				if len(projected.procedures) < 2 && len(row.Fact) <= procedureBudget {
-					projected.procedures = append(projected.procedures, row.Fact)
-					procedureBudget -= len(row.Fact)
-					seen[row.Fact] = true
-				}
-			} else if len(projected.facts) < 4 && len(row.Fact) <= factBudget {
-				projected.facts = append(projected.facts, row.Fact)
-				factBudget -= len(row.Fact)
-				seen[row.Fact] = true
+				items, budget, limit = &projected.procedures, &procedureBudget, 2
 			}
+			if len(*items) >= limit || len(row.Fact) > *budget {
+				continue
+			}
+			text := row.Fact
+			if row.Citation != "" && len(text)+1+len(row.Citation) <= *budget {
+				text += " " + row.Citation
+			}
+			*items = append(*items, text)
+			*budget -= len(text)
+			seen[row.Fact] = true
 		}
 		if h.cfg.TemporalMemory == nil && (len(projected.facts) == 4 || factBudget <= 0) {
 			break
@@ -212,35 +211,7 @@ func (h *DynamicHarness) relevantFacts(ctx context.Context, s harness.Session, p
 }
 
 func callMemoryTerms(topics []string) []string {
-	var terms []string
-	add := func(word string) {
-		if len(terms) < 4 && utf8.RuneCountInString(word) >= 2 && len(word) <= 64 && !slices.Contains(terms, word) {
-			terms = append(terms, word)
-		}
-	}
-	for _, topic := range topics {
-		// Examine a bounded prefix even when the retained user event was large.
-		if len(topic) > 1024 {
-			topic = topic[:1024]
-		}
-		words := strings.FieldsFunc(topic, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		slices.SortStableFunc(words, func(a, b string) int { return len(b) - len(a) })
-		for _, word := range words {
-			runes := []rune(word)
-			if len(runes) > 3 && unicode.Is(unicode.Han, runes[0]) {
-				// Han words need no spaces. Query both ends so a sentence
-				// such as “周末我想去骑自行车” can match a fact about “自行车”.
-				add(string(runes[len(runes)-3:]))
-				add(string(runes[:2]))
-			} else {
-				add(word)
-			}
-			if len(terms) == 4 {
-				return terms
-			}
-		}
-	}
-	return terms
+	return temporal.QueryTerms(strings.Join(topics, " "))
 }
 
 // An observation keeps its original load identity even when compaction has

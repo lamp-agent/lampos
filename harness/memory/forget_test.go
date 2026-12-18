@@ -13,6 +13,42 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 )
 
+func TestPostgresEpisodeRecallExcludesRetiredFacts(t *testing.T) {
+	ctx := t.Context()
+	db, repo := memoryTestPostgres(t)
+	s, evidence := weaveSession(t, db, repo, api.Scope{TenantID: "episodes", UserID: "reader"})
+	other, _ := weaveSession(t, db, repo, api.Scope{TenantID: "foreign", UserID: "reader"})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest := func(seq int, text string) {
+		t.Helper()
+		lease := evidence(text, "")
+		exec(`UPDATE agent_runs SET status='COMPLETED',lease_owner=NULL,lease_expires_at=NULL WHERE id=$1`, lease.RunID)
+		exec(`INSERT INTO episodic_digests(session_id,start_seq,end_seq,content,start_at,end_at)
+ VALUES($1,$2,$2,$3,now(),now())`, s.ID, seq, text)
+	}
+	const current = "Notebook remains on Mars"
+	digest(1, current)
+	digest(2, "Notebook relocated to another city")
+	exec(`INSERT INTO memories(id,dot_id,content,source_session_id,source_start_seq,source_end_seq,superseded_at)
+ VALUES(gen_random_uuid(),$1,'I live in Oslo',$2,2,2,now())`, s.DotID, s.ID)
+	exec(`INSERT INTO memories(id,dot_id,content,superseded_at,forgotten_at) VALUES
+ (gen_random_uuid(),$1,'老王的分片方案。',now(),now()),
+ (gen_random_uuid(),$1,'Blue   notebook.',now(),NULL),
+ (gen_random_uuid(),$2,$3,now(),now())`, s.DotID, other.DotID, current)
+	// A digest created later can still cite a retired fact without its source.
+	digest(3, "Notebook about 老王的分片方案")
+	digest(4, "The blue notebook is ready")
+	episodes, err := (memory.Postgres{DB: db}).RecallEpisodes(ctx, s, true, "notebook")
+	if err != nil || len(episodes) != 1 || episodes[0] != current {
+		t.Fatalf("retired evidence in episodes: %q, %v", episodes, err)
+	}
+}
+
 type memoryVectors struct{ onEmbed func([]string) }
 
 func (v memoryVectors) Embed(_ context.Context, texts []string) ([][]float32, providers.Usage, error) {

@@ -68,7 +68,7 @@ func (h *DynamicHarness) readRequest(ctx context.Context, s harness.Session, p H
 	switch c.Name {
 	case "web_search", "web_fetch", "read_artifact", "canvas_read":
 	case "memory_search", "search_memory":
-		if h.cfg.MemoryEmbedding != nil || h.cfg.MemoryForSession != nil {
+		if h.cfg.MemoryEmbedding != nil || h.cfg.MemoryReranker != nil || h.cfg.MemoryForSession != nil {
 			return speculative.Request{}, false
 		}
 	default:

@@ -181,9 +181,11 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		installBody       = `{"endpoint":"https://mcp.example.test/github","agent_ids":["dot-default"]}`
 	)
 	requestBodies := map[string]string{
-		"POST /skills/import": `{"name":"brief","content":"# Brief","overwrite":false}`,
-		"PUT /memory/core":    coreBody,
-		"POST " + installPath: installBody,
+		"POST /skills/import":     `{"name":"brief","content":"# Brief","overwrite":false}`,
+		"PUT /memory/core":        coreBody,
+		"POST /inbox/act/approve": `{"expected_action_hash":"abc"}`,
+		"POST /memory/evidence":   `{"memory_id":"m1","modality":"artifact_chunk","artifact_uri":"artifact://notes"}`,
+		"POST " + installPath:     installBody,
 	}
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +208,9 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		}
 		if r.Method == http.MethodPut && r.URL.Path == "/v1/agent-api/triggers/trigger-1" && r.Header.Get("If-Match") != `"7"` {
 			t.Error("trigger revision precondition lost at the BFF")
+		}
+		if r.URL.Path == "/v1/agent-api/inbox/act/approve" && r.Header.Get("Idempotency-Key") != "decision" {
+			t.Error("approval idempotency key lost at the BFF")
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		switch r.URL.Path {
@@ -248,6 +253,12 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"DELETE", "/memory/items/item-1", agent, false},
 		{"GET", "/memory/graph?q=project", agent, false},
 		{"POST", "/memory/consolidate", agent, false},
+		{"POST", "/memory/evidence", agent, false},
+		{"GET", "/memory/evidence?memory_id=m1", agent, false},
+		{"GET", "/memory/m1/evidence", agent, false},
+		{"GET", "/inbox?status=PENDING_APPROVAL&limit=20", agent, false},
+		{"POST", "/inbox/act/approve", agent, false},
+		{"POST", "/inbox/act/dismiss", agent, false},
 		{"GET", "/triggers", agent, false},
 		{"POST", "/triggers", agent, false},
 		{"GET", "/triggers/trigger-1", agent, false},
@@ -296,6 +307,9 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 			}
 			if row.method == http.MethodPut && path == "/triggers/trigger-1" {
 				req.Header.Set("If-Match", `"7"`)
+			}
+			if path == "/inbox/act/approve" {
+				req.Header.Set("Idempotency-Key", "decision")
 			}
 			if row.prefix+path == callbackPath {
 				req.AddCookie(&http.Cookie{Name: "oidc-proof", Value: "example"})

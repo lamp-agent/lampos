@@ -47,6 +47,10 @@ type EmbeddingProvider interface {
 	Embed(context.Context, []string) ([][]float32, Usage, error)
 }
 
+type RerankProvider interface {
+	Rerank(ctx context.Context, query string, documents []string) ([]float64, Usage, error)
+}
+
 type CallMode = model.CallMode
 type MediaFormat = model.MediaFormat
 type VADConfig = model.VADConfig

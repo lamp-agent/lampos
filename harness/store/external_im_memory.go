@@ -133,7 +133,7 @@ func (m *Memory) Ingress(ctx context.Context, q ExternalMessage) (IngressReceipt
 			if _, ok := m.runs[run.ID]; ok {
 				return api.ErrConflict
 			}
-			if err = m.admitTurnLocked(h, run, explicitQueue(ctx)); err != nil {
+			if err = m.admitTurnLocked(ctx, h, run, explicitQueue(ctx)); err != nil {
 				return err
 			}
 		}

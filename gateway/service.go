@@ -125,6 +125,7 @@ type clients struct {
 	chat       map[string]providers.ChatProvider
 	calls      map[string]providers.RealtimeProvider
 	embeddings map[string]providers.EmbeddingProvider
+	rerankers  map[string]providers.RerankProvider
 }
 
 func newClients(cfg providers.Config, getenv func(string) string) (*clients, error) {
@@ -141,7 +142,7 @@ func newClientsWithPlugins(cfg providers.Config, getenv func(string) string, r *
 	if err != nil {
 		return nil, err
 	}
-	return &clients{registry: models.Registry, chat: models.Chat, calls: models.Realtime, embeddings: models.Embedding}, nil
+	return &clients{registry: models.Registry, chat: models.Chat, calls: models.Realtime, embeddings: models.Embedding, rerankers: models.Rerank}, nil
 }
 
 func (c *clients) chatFor(ctx context.Context, role providers.Role) (providers.ChatProvider, error) {

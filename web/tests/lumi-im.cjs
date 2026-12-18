@@ -48,6 +48,41 @@ const page = (messages, cursor, more = false, revision = 2) => Response.json({
 
 const replyRunID = "98ae2357-3ab9-4beb-b779-7793e68ce102";
 
+test("Pulse approvals bind the displayed hash and keep their operation key through a token refresh", async () => {
+  const hash = "fa".repeat(32);
+  const action = { item_id: "pending#1", action_hash: hash, status: "PENDING_APPROVAL", session_id: "s2" };
+  let attempts = 0;
+  const { gateway } = tab((path, init) => {
+    if (path === "/bff/v1/auth/refresh") return Response.json({ access_token: "second", refresh_token: "later" });
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    if (path === "/bff/v1/inbox?status=PENDING_APPROVAL&limit=100") return Response.json({ items: [action] });
+    assert.equal(init.method, "POST");
+    if (path === "/bff/v1/inbox/pending%231/dismiss") {
+      assert.equal(init.body, undefined);
+      return Response.json({ item: { ...action, status: "DISMISSED" }, session_id: "s2" });
+    }
+    assert.equal(path, "/bff/v1/inbox/pending%231/approve");
+    assert.equal(init.headers.get("Idempotency-Key"), "operation-1");
+    assert.deepEqual(JSON.parse(init.body), { expected_action_hash: hash });
+    if (!attempts++) return Response.json({}, { status: 401 });
+    assert.equal(init.headers.get("Authorization"), "Bearer second");
+    return Response.json({ item: { ...action, status: "APPROVED" }, execution_run_id: "run", session_id: "s2" }, { status: 202 });
+  });
+  const { items } = await gateway.listInbox("PENDING_APPROVAL", 100);
+  assert.deepEqual(items, [action]);
+  const response = await gateway.approveInboxItem(items[0].item_id, items[0].action_hash, "operation-1");
+  assert.equal(attempts, 2);
+  assert.equal(response.execution_run_id, "run");
+  assert.equal((await gateway.dismissInboxItem(action.item_id)).item.status, "DISMISSED");
+});
+
+test("Pulse never retries an approval after a conflict", async () => {
+  const { gateway, calls } = tab(() => Response.json({ code: "inbox_conflict" }, { status: 409 }));
+  await assert.rejects(gateway.approveInboxItem("item", "old-hash", "key"), { status: 409 });
+  assert.deepEqual(calls, ["/bff/v1/inbox/item/approve"]);
+});
+
 test("only a committed local assistant reply in a personal thread can be reported", () => {
   const { feedbackRun } = tab(() => assert.fail("a reply must never trigger an automatic vote"));
   const viewer = { user: { id: "owner", tenant_id: "personal" }, dot: { id: "dot", user_id: "owner" } };

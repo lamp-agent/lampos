@@ -230,6 +230,64 @@ export interface MemoryPage {
   evidence_time_available: boolean;
 }
 
+export type CreateMemoryEvidenceRequest = {
+  memory_id: string;
+  artifact_uri: string;
+  content_sha256: string;
+  mime_type?: string;
+  title?: string;
+  quote_excerpt?: string;
+} & (
+  | { modality: "document_page"; page_number: number }
+  | { modality: "image_region"; bbox_json: [number, number, number, number] }
+  | { modality: "audio_video_span"; start_ms: number; end_ms: number }
+  | { modality: "artifact_chunk" }
+);
+
+export type EvidenceAnchor = Required<CreateMemoryEvidenceRequest> & {
+  evidence_id: string;
+  created_at: string;
+};
+
+export interface MemoryEvidencePage {
+  items: EvidenceAnchor[];
+}
+
+export type InboxStatus = "INFO_ONLY" | "PENDING_APPROVAL" | "APPROVED" | "DISMISSED" | "EXPIRED";
+
+export interface ProactiveInboxItem {
+  item_id: string;
+  session_id: string;
+  source_run_id: string;
+  agent_id: string;
+  agent_version: number;
+  title: string;
+  summary: string;
+  urgency: "LOW" | "NORMAL" | "HIGH";
+  status: InboxStatus;
+  action_kind?: "foreground_task" | "connector_action";
+  target_connector?: string;
+  target_account_label?: string;
+  draft_payload: Record<string, unknown>;
+  foreground_prompt?: string;
+  source_events: string[];
+  action_hash?: string;
+  approval_run_id?: string;
+  created_at: string;
+  expires_at?: string;
+  decided_at?: string;
+}
+
+export interface InboxPage {
+  items: ProactiveInboxItem[];
+}
+
+export interface InboxActionResponse {
+  item: ProactiveInboxItem;
+  execution_run_id?: string;
+  session_id: string;
+}
+
 export interface ConnectorMetadata {
   id: string;
   provider: string;

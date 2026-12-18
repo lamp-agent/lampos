@@ -1,0 +1,129 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
+)
+
+func pgInsertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.ProactiveInboxItem) error {
+	events, err := json.Marshal(i.SourceEvents)
+	if err != nil {
+		return err
+	}
+	var expires any
+	if !i.ExpiresAt.IsZero() {
+		expires = i.ExpiresAt
+	}
+	// Keep the prompt apart from model-defined keys in the preview object.
+	_, err = tx.ExecContext(ctx, `INSERT INTO proactive_inbox_items
+		(tenant_id,user_id,item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,status,
+		 action_kind,target_connector,target_account_label,draft_payload,source_events,action_hash,created_at,expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+		 jsonb_build_object('foreground_prompt',$15::text,'preview',$16::jsonb),$17,$18,$19,$20)`,
+		owner.TenantID, owner.UserID, i.ItemID, i.SessionID, i.SourceRunID, i.AgentID, i.AgentVersion,
+		i.Title, i.Summary, i.Urgency, i.Status, i.ActionKind, i.TargetConnector, i.TargetAccountLabel,
+		i.ForegroundPrompt, string(i.DraftPayload), string(events), i.ActionHash, i.CreatedAt, expires)
+	return pgError(err)
+}
+
+// Project expiry at read time so filters and limits see the same snapshot.
+const pgInboxStatus = `CASE WHEN status='PENDING_APPROVAL' AND expires_at <= statement_timestamp()
+	THEN 'EXPIRED' ELSE status END`
+const pgInboxCols = `item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,` + pgInboxStatus + `,
+	action_kind,target_connector,target_account_label,COALESCE(draft_payload->>'foreground_prompt',''),COALESCE(draft_payload->'preview','{}'::jsonb),
+	source_events,action_hash,approval_run_id,created_at,expires_at,decided_at`
+const pgInboxOwner = `tenant_id=$1 AND user_id=$2 AND EXISTS(SELECT 1 FROM users WHERE tenant_id=$3 AND subject=$2 AND NOT erasing)`
+const pgInboxSelect = `SELECT ` + pgInboxCols + ` FROM proactive_inbox_items WHERE ` + pgInboxOwner
+
+func scanInboxItem(row scanner) (api.ProactiveInboxItem, error) {
+	var i api.ProactiveInboxItem
+	var expires, decided sql.NullTime
+	var draft, events []byte
+	err := row.Scan(&i.ItemID, &i.SessionID, &i.SourceRunID, &i.AgentID, &i.AgentVersion, &i.Title,
+		&i.Summary, &i.Urgency, &i.Status, &i.ActionKind, &i.TargetConnector, &i.TargetAccountLabel,
+		&i.ForegroundPrompt, &draft, &events, &i.ActionHash, &i.ApprovalRunID, &i.CreatedAt, &expires, &decided)
+	if err != nil {
+		return api.ProactiveInboxItem{}, pgError(err)
+	}
+	i.ExpiresAt, i.DecidedAt, i.DraftPayload = expires.Time, decided.Time, draft
+	if err := json.Unmarshal(events, &i.SourceEvents); err != nil {
+		return api.ProactiveInboxItem{}, err
+	}
+	return i, nil
+}
+
+func (p *Postgres) ListInbox(ctx context.Context, owner api.Scope, status string, limit int) ([]api.ProactiveInboxItem, error) {
+	limit, err := inboxPage(owner, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := p.db.QueryContext(ctx, pgInboxSelect+` AND ($4='' OR `+pgInboxStatus+`=$4)
+		ORDER BY created_at DESC,item_id DESC LIMIT $5`, owner.TenantID, owner.UserID, tenantDigest(owner.TenantID), status, limit)
+	if err != nil {
+		return nil, pgError(err)
+	}
+	defer rows.Close()
+	out := make([]api.ProactiveInboxItem, 0, limit)
+	for rows.Next() {
+		i, err := scanInboxItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, pgError(rows.Err())
+}
+
+func (p *Postgres) GetInboxItem(ctx context.Context, owner api.Scope, id string) (api.ProactiveInboxItem, error) {
+	if err := owner.Validate(); err != nil {
+		return api.ProactiveInboxItem{}, err
+	}
+	return scanInboxItem(p.db.QueryRowContext(ctx, pgInboxSelect+" AND item_id=$4", owner.TenantID, owner.UserID, tenantDigest(owner.TenantID), id))
+}
+
+func (p *Postgres) DismissInboxItem(ctx context.Context, owner api.Scope, id string) (api.ProactiveInboxItem, error) {
+	if err := owner.Validate(); err != nil {
+		return api.ProactiveInboxItem{}, err
+	}
+	if err := defcon.CheckWrite(); err != nil {
+		return api.ProactiveInboxItem{}, err
+	}
+	i, err := scanInboxItem(p.db.QueryRowContext(ctx, `UPDATE proactive_inbox_items
+		SET status='DISMISSED', decided_at=clock_timestamp() WHERE `+pgInboxOwner+` AND item_id=$4
+		AND (status='INFO_ONLY' OR (status='PENDING_APPROVAL' AND expires_at > clock_timestamp())) RETURNING `+pgInboxCols,
+		owner.TenantID, owner.UserID, tenantDigest(owner.TenantID), id))
+	if err == ErrNotFound {
+		if _, err := p.GetInboxItem(ctx, owner, id); err != nil {
+			return i, err
+		}
+		return i, api.ErrConflict
+	}
+	return i, err
+}
+
+func pgApproveInbox(ctx context.Context, tx *sql.Tx, r Run, in queueContent) error {
+	i, err := scanInboxItem(tx.QueryRowContext(ctx, pgInboxSelect+" AND item_id=$4 FOR UPDATE",
+		r.Owner.TenantID, r.Owner.UserID, tenantDigest(r.Owner.TenantID), in.InboxApproval.ItemID))
+	if err != nil {
+		return err
+	}
+	if err := checkInboxApproval(r, in, i); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE proactive_inbox_items SET status='APPROVED',
+		approval_run_id=$4, decided_at=clock_timestamp() WHERE tenant_id=$1 AND user_id=$2 AND item_id=$3
+		AND status='PENDING_APPROVAL' AND expires_at > clock_timestamp()`, r.Owner.TenantID, r.Owner.UserID, i.ItemID, r.ID)
+	if err != nil {
+		return pgError(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return api.ErrConflict
+	}
+	return nil
+}

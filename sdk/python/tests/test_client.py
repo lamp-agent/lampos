@@ -33,7 +33,7 @@ class TestLamposClient(unittest.TestCase):
         def submit(req, timeout):
             case = cases.pop(0)
             prefix = "" if case["path"].startswith("/v1/") else "/v1/agent-api"
-            path = case["path"].format(session_id=session, run_id=run, campaign_id=key,
+            path = case["path"].format(session_id=session, run_id=run, campaign_id=key, item_id=case.get("item_id"),
                                        agent_id="writer", operation_id="restore", job_id=FIXTURE["job"]["job_id"])
             self.assertEqual(req.selector, prefix + path + case.get("query", ""))
             self.assertEqual(req.get_method(), case.get("method", "POST"))
@@ -77,6 +77,19 @@ class TestLamposClient(unittest.TestCase):
                 window={"axis": "evidence", "from": "2026-01-01T00:00:00Z", "until": "2026-01-08T00:00:00Z"},
             )
             self.assertEqual(page, FIXTURE["memories"])
+            inbox = client.list_inbox(status="PENDING_APPROVAL", limit=10)
+            self.assertEqual(inbox, FIXTURE["inbox"])
+            proposal = inbox["items"][0]
+            receipt = client.approve_inbox_item(proposal["item_id"], proposal["action_hash"], idempotency_key="approve-1")
+            self.assertEqual(receipt["execution_run_id"], receipt["item"]["approval_run_id"])
+            self.assertEqual(receipt["execution_run_id"], run)
+            dismissed = client.dismiss_inbox_item(FIXTURE["dismissedItem"]["item"]["item_id"])
+            self.assertEqual(dismissed["item"]["status"], "DISMISSED")
+            self.assertNotIn("execution_run_id", dismissed)
+            source = {k: v for k, v in FIXTURE["pageAnchor"].items() if k not in ("evidence_id", "created_at")}
+            anchor = client.create_memory_evidence(source)
+            self.assertEqual(anchor, FIXTURE["pageAnchor"])
+            self.assertEqual(client.list_memory_evidence(anchor["memory_id"]), FIXTURE["evidencePage"])
             suite = client.creator.publish_eval_suite("writer", [
                 {"id": "context", "prompt": "Remember project 42.", "followups": ["Use project_name to reply with its name only."],
                  "turn_checks": [{"turn": 1, "answer": "Acknowledged."}],
@@ -101,6 +114,41 @@ class TestLamposClient(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires axis"):
                 client.list_memories(window={"axis": "valid"})
         self.assertFalse(cases)
+
+    def test_approval_preserves_key_and_hash_on_refresh_and_surfaces_conflict(self):
+        client = LamposClient("http://localhost", access_token="old", refresh_token="rotate")
+        item = FIXTURE["inbox"]["items"][0]
+        with patch("urllib.request.urlopen", side_effect=[
+            HTTPError("http://localhost", 401, "", {}, Response()),
+            Response(b'{"access_token":"new","refresh_token":"next","expires_in":60,"token_type":"Bearer"}'),
+            HTTPError("http://localhost", 409, "", {}, Response()),
+        ]) as send:
+            with self.assertRaises(LamposError) as conflict:
+                client.approveInboxItem(item["item_id"], item["action_hash"])
+            self.assertEqual(conflict.exception.status, 409)
+            first, _, retry = [call.args[0] for call in send.call_args_list]
+            self.assertTrue(first.get_header("Idempotency-key"))
+            self.assertEqual(first.get_header("Idempotency-key"), retry.get_header("Idempotency-key"))
+            self.assertEqual(json.loads(first.data), {"expected_action_hash": item["action_hash"]})
+            self.assertEqual(first.data, retry.data)
+
+    def test_reject_unrelated_inbox_and_evidence_receipts(self):
+        client = LamposClient("http://localhost")
+        proposal = FIXTURE["inbox"]["items"][0]
+        cases = [
+            (client.list_inbox, (), {"items": None}),
+            (client.approve_inbox_item, (proposal["item_id"], "0" * 64), FIXTURE["approvedItem"]),
+            (client.approve_inbox_item, (proposal["item_id"], proposal["action_hash"]),
+             {**FIXTURE["approvedItem"], "execution_run_id": "unrelated"}),
+            (client.dismissInboxItem, (proposal["item_id"],), FIXTURE["dismissedItem"]),
+            (client.list_memory_evidence, ("unrelated",), FIXTURE["evidencePage"]),
+        ]
+        for method, args, reply in cases:
+            response = Response(json.dumps(reply).encode())
+            with self.subTest(method=method), patch("urllib.request.urlopen", return_value=response):
+                with self.assertRaises(LamposError) as invalid:
+                    method(*args)
+                self.assertEqual((invalid.exception.status, invalid.exception.code), (502, "invalid_response"))
 
     def test_feedback_categories_are_closed_for_both_clients(self):
         client = LamposClient("https://example.test")
@@ -182,6 +230,14 @@ class TestLamposClient(unittest.TestCase):
                 client.approve_hitl("run", "review", "MODIFY_AND_APPROVE", call_id="clock")
             with self.assertRaises(ValueError):
                 client.trigger_evolution("writer", idempotency_key="bad")
+            with self.assertRaises(ValueError):
+                client.approve_inbox_item("item", "")
+            with self.assertRaises(ValueError):
+                client.approve_inbox_item("item", "f" * 64, idempotency_key="")
+            with self.assertRaises(ValueError):
+                client.list_inbox(limit=0)
+            with self.assertRaises(ValueError):
+                client.list_memory_evidence("")
             with self.assertRaises(TypeError):
                 client.send_message("s", "Hi", metadata={})
             with self.assertRaises(TypeError):
@@ -273,6 +329,7 @@ class TestLamposClient(unittest.TestCase):
         self.assertEqual(restored["stage"], "COMPLETED")
         self.assertEqual(client.me()["primary_session"]["active_head_seq_no"], 0)
         self.assertEqual(client.list_connectors(), [])
+        self.assertEqual(client.listInbox(), {"items": []})
         self.assertEqual(client.list_memories(), {"items": [], "evidence_time_available": False})
         req = Request(LIVE + "/v1/agent-api/memory/items", data=json.dumps({"fact": "Project 蓝"}).encode(),
                       headers={"Authorization": "Bearer " + client.access_token, "Content-Type": "application/json"})
@@ -283,6 +340,17 @@ class TestLamposClient(unittest.TestCase):
             "axis": "recorded", "from": item["ingested_at"], "until": end.isoformat(),
         })
         self.assertEqual(page["items"], [item])
+        anchor = client.createMemoryEvidence({
+            "memory_id": item["id"], "modality": "audio_video_span", "start_ms": 0, "end_ms": 1200,
+            "artifact_uri": FIXTURE["pageAnchor"]["artifact_uri"], "content_sha256": "a" * 64,
+            "mime_type": "audio/wav", "title": "Kickoff",
+        })
+        self.assertEqual(anchor["start_ms"], 0)
+        self.assertEqual(client.listMemoryEvidence(item["id"]), {"items": [anchor]})
+        delete = Request(req.full_url + "/" + item["id"], headers=req.headers, method="DELETE")
+        with urlopen(delete, timeout=10) as response:
+            self.assertEqual(response.status, 204)
+        self.assertEqual(client.list_memory_evidence(item["id"]), {"items": []})
         with self.assertRaises(LamposError) as invalid_window:
             client.list_memories(window={"axis": "valid", "from": "2026-01-01T00:00:00Z", "until": "2025-01-01T00:00:00Z"})
         self.assertEqual(invalid_window.exception.status, 400)

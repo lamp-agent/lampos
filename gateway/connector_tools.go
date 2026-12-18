@@ -57,6 +57,16 @@ type connectorTool struct {
 	scopes []string
 }
 
+// A proposal can name a provider, a Google product, or a single operation.
+func (op connectorTool) matchesTarget(target string) bool {
+	return target == op.provider || target == op.definition.Name ||
+		op.provider == "google" && (target == "gmail" || target == "gcal") &&
+			strings.HasPrefix(op.definition.Name, target+"_")
+}
+
+type inboxConnectorKey struct{}
+type inboxConnector struct{ target, account string }
+
 func connectorSchema(required, optional string) json.RawMessage {
 	id := map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]+$", "maxLength": 128}
 	uuid := map[string]any{"type": "string", "pattern": "^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"}
@@ -167,6 +177,14 @@ func (c *connectorTools) leaseRequest(ctx context.Context, owner api.Scope, op c
 	bound, actor, err := identity.BoundPersonalRun(ctx, "tool:"+op.definition.Name)
 	if err != nil || bound != owner {
 		return vault.Request{}, api.ErrForbidden
+	}
+	// Reapply the approved account on every dispatch, including after a
+	// checkpoint or an edited tool call. A connection ID must match it too.
+	if approved, ok := ctx.Value(inboxConnectorKey{}).(inboxConnector); ok {
+		if !op.matchesTarget(approved.target) || args.AccountLabel != nil && *args.AccountLabel != approved.account {
+			return vault.Request{}, api.ErrForbidden
+		}
+		args.AccountLabel = &approved.account
 	}
 	connections, err := c.connections(ctx, owner)
 	if err != nil {

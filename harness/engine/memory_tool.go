@@ -38,6 +38,7 @@ func memorySearchDefinition(name string) providers.ToolDefinition {
 type memoryMatch struct {
 	ID           string               `json:"id"`
 	Fact         string               `json:"fact"`
+	Citation     string               `json:"citation,omitempty"`
 	Scope        string               `json:"scope,omitempty"`
 	Kind         string               `json:"memory_kind,omitempty"`
 	SupersededAt *time.Time           `json:"superseded_at,omitempty"`
@@ -95,7 +96,7 @@ func (h *DynamicHarness) memoryTool(ctx context.Context, s harness.Session, p Ha
 	matches := make([]memoryMatch, 0, len(memories))
 	for _, m := range memories {
 		matches = append(matches, memoryMatch{
-			ID: m.ID, Fact: m.Fact, Scope: m.Scope, Kind: m.Kind, SupersededBy: m.SupersededByID,
+			ID: m.ID, Fact: m.Fact, Citation: m.Citation, Scope: m.Scope, Kind: m.Kind, SupersededBy: m.SupersededByID,
 			Retraction: m.RetractionReason, ValidFrom: m.ValidFrom, ValidTo: m.ValidTo,
 			IngestedAt: m.IngestedAt, Invalidated: m.InvalidatedAt, SupersededAt: m.SupersededAt,
 		})

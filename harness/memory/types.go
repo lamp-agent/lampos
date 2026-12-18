@@ -38,6 +38,7 @@ type CoreSlots struct {
 type Query struct {
 	Text                     string
 	Embedding                []float32
+	Reranker                 Reranker
 	IncludeSupersededHistory bool
 	Range                    *harness.MemoryRange
 	Limit                    int

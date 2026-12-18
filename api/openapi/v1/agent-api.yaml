@@ -23,6 +23,85 @@ servers:
   - url: /v1/agent-api
 security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
 paths:
+  '/inbox':
+    get:
+      operationId: listInbox
+      summary: List Pulse reports and proposals across the owner's sessions
+      security: [{bearer: []}]
+      parameters:
+        - {in: query, name: status, schema: {$ref: '#/components/schemas/InboxStatus'}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: Pulse items, newest first.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InboxPage'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/inbox/{item_id}/approve':
+    post:
+      operationId: approveInboxItem
+      summary: Approve the reviewed action and start a foreground run
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: item_id, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ApproveInboxItemRequest'}}}
+      responses:
+        '202':
+          description: The approved item and its foreground run. Retry with the same key to recover this receipt.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InboxActionResponse'}}}
+        '409': {description: 'This item has expired, has already been decided or does not match the reviewed action.'}
+        default: {$ref: '#/components/responses/Error'}
+  '/inbox/{item_id}/dismiss':
+    post:
+      operationId: dismissInboxItem
+      summary: Dismiss a report or a pending proposal
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: item_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The dismissed item.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InboxActionResponse'}}}
+        '409': {description: 'This item has expired, has already been decided or does not match the reviewed action.'}
+        default: {$ref: '#/components/responses/Error'}
+  '/memory/evidence':
+    get:
+      operationId: listMemoryEvidence
+      summary: List sources for a memory
+      security: [{bearer: []}]
+      parameters:
+        - {in: query, name: memory_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Evidence visible to this owner.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryEvidencePage'}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createMemoryEvidence
+      summary: Attach a source to a memory
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CreateMemoryEvidenceRequest'}}}
+      responses:
+        '201':
+          description: The saved evidence anchor.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvidenceAnchor'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/memory/{memory_id}/evidence':
+    get:
+      operationId: listEvidenceForMemory
+      summary: List sources by memory ID
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: memory_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Evidence visible to this owner.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryEvidencePage'}}}
+        default: {$ref: '#/components/responses/Error'}
   /memory/items:
     get:
       operationId: listMemories
@@ -2085,6 +2164,89 @@ components:
         canary_enabled: {type: boolean}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    InboxStatus:
+      type: string
+      enum: [INFO_ONLY, PENDING_APPROVAL, APPROVED, DISMISSED, EXPIRED]
+    ProactiveInboxItem:
+      type: object
+      required: [item_id, session_id, source_run_id, agent_id, agent_version, title, summary, urgency, status, draft_payload, source_events, created_at]
+      properties:
+        item_id: {type: string}
+        session_id: {type: string}
+        source_run_id: {type: string}
+        agent_id: {type: string}
+        agent_version: {type: integer}
+        title: {type: string}
+        summary: {type: string}
+        urgency: {type: string, enum: [LOW, NORMAL, HIGH]}
+        status: {$ref: '#/components/schemas/InboxStatus'}
+        action_kind: {type: string, enum: [foreground_task, connector_action]}
+        target_connector: {type: string}
+        target_account_label: {type: string}
+        draft_payload: {type: object}
+        foreground_prompt: {type: string}
+        source_events: {type: array, items: {type: string}}
+        action_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: 'SHA-256 of the owner, Agent and canonical action fields.'}
+        approval_run_id: {type: string}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        decided_at: {type: string, format: date-time}
+    InboxPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ProactiveInboxItem'}}
+    ApproveInboxItemRequest:
+      type: object
+      required: [expected_action_hash]
+      additionalProperties: false
+      properties:
+        expected_action_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+    InboxActionResponse:
+      type: object
+      required: [item, session_id]
+      properties:
+        item: {$ref: '#/components/schemas/ProactiveInboxItem'}
+        session_id: {type: string}
+        execution_run_id: {type: string}
+    CreateMemoryEvidenceRequest:
+      type: object
+      required: [memory_id, modality, artifact_uri, content_sha256]
+      properties:
+        memory_id: {type: string}
+        modality: {type: string, enum: [document_page, image_region, audio_video_span, artifact_chunk]}
+        artifact_uri: {type: string}
+        mime_type: {type: string}
+        title: {type: string}
+        page_number: {type: integer, minimum: 1}
+        bbox_json:
+          description: Normalized x, y, width and height of the source region.
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: {type: number, minimum: 0, maximum: 1}
+        start_ms: {type: integer, minimum: 0}
+        end_ms: {type: integer, minimum: 1}
+        quote_excerpt: {type: string}
+        content_sha256: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+      oneOf:
+        - {properties: {modality: {const: document_page}}, required: [page_number]}
+        - {properties: {modality: {const: image_region}}, required: [bbox_json]}
+        - {properties: {modality: {const: audio_video_span}}, required: [start_ms, end_ms]}
+        - {properties: {modality: {const: artifact_chunk}}}
+    EvidenceAnchor:
+      allOf:
+        - {$ref: '#/components/schemas/CreateMemoryEvidenceRequest'}
+        - type: object
+          required: [evidence_id, created_at, title, mime_type, quote_excerpt]
+          properties:
+            evidence_id: {type: string}
+            created_at: {type: string, format: date-time}
+    MemoryEvidencePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/EvidenceAnchor'}}
     MemoryPage:
       type: object
       required: [items, evidence_time_available]
@@ -2105,6 +2267,7 @@ components:
         ingested_at: {type: [string, 'null'], format: date-time}
         superseded_at: {type: string, format: date-time}
         merged: {type: boolean, description: True only for a consolidated duplicate.}
+        evidence_count: {type: integer, minimum: 0, description: Number of attached evidence anchors.}
         evidence:
           type: object
           description: Same-owner conversation reference. Contains no message content.

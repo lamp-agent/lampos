@@ -72,10 +72,11 @@ func (e Endpoint) Validate() error {
 	compatible := e.Protocol == "openai-chat" || e.Protocol == "ollama"
 	httpChat := NativeHTTPChat(e.Protocol)
 	httpEmbedding := NativeHTTPEmbedding(e.Protocol)
+	rerank := e.Protocol == "rerank"
 	chat := httpChat || e.Protocol == "plugin-chat" || e.Protocol == "loopback"
 	embedding := httpEmbedding || e.Protocol == "plugin-embeddings"
-	if e.Pricing != nil && (!e.Pricing.valid() || (!chat && !embedding)) {
-		return errors.New("token pricing requires non-negative rates on a chat or embedding endpoint")
+	if e.Pricing != nil && (!e.Pricing.valid() || (!chat && !embedding && !rerank)) {
+		return errors.New("token pricing requires non-negative rates on a chat, embedding or rerank endpoint")
 	}
 	if e.ThinkingBudgetTokens != 0 && (!anthropic || e.ThinkingBudgetTokens < 1024) {
 		return errors.New("thinking_budget_tokens requires Anthropic and a budget of at least 1024")
@@ -106,15 +107,15 @@ func (e Endpoint) Validate() error {
 		return errors.New("first_token_timeout requires a chat endpoint")
 	}
 	if e.ConnectTimeout != 0 {
-		if !httpChat && !httpEmbedding {
-			return errors.New("connect_timeout requires an HTTP chat or embedding endpoint")
+		if !httpChat && !httpEmbedding && !rerank {
+			return errors.New("connect_timeout requires an HTTP chat, embedding or rerank endpoint")
 		}
 		if chat && e.FirstTokenTimeout == 0 && e.ConnectTimeout >= min(15*time.Second, e.Timeout) {
 			return errors.New("connect_timeout must be shorter than the effective first token timeout")
 		}
 	}
 	if e.FailureThreshold < 0 || e.FailureThreshold > 1024 || e.FailureWindow < 0 || e.CircuitCooldown < 0 ||
-		(e.FailureThreshold != 0 || e.FailureWindow != 0 || e.CircuitCooldown != 0) && !chat && !embedding {
+		(e.FailureThreshold != 0 || e.FailureWindow != 0 || e.CircuitCooldown != 0) && !chat && !embedding && !rerank {
 		return errors.New("invalid model circuit breaker configuration")
 	}
 	if strings.HasPrefix(e.Protocol, "plugin-") {
@@ -188,7 +189,7 @@ func (e Endpoint) Validate() error {
 		if (u.Scheme == "ws" || u.Scheme == "http") && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
 			return nil
 		}
-	} else if httpChat || httpEmbedding {
+	} else if httpChat || httpEmbedding || rerank {
 		if u.Scheme == "http" || u.Scheme == "https" {
 			return nil
 		}

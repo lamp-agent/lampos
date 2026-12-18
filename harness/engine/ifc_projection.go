@@ -53,6 +53,11 @@ func (s *runStep) inputSource() string {
 	if s.in.UntrustedInterop {
 		return harness.InteropSource
 	}
+	// Approval authorizes a run. Keep the model-written prompt and any
+	// quoted external input out of owner-authored evidence.
+	if s.in.InboxApproval != nil {
+		return "pulse_proposal"
+	}
 	if s.delegatedInput() {
 		if s.run.TaintState.IsTainted {
 			return "delegated_task"

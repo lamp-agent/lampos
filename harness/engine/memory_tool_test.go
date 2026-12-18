@@ -36,8 +36,24 @@ func TestMemoryToolReceiptsExpireAfterForget(t *testing.T) {
 	if n, err := db.ConsolidateStudio(ctx, s.Owner); n != 1 || err != nil {
 		t.Fatalf("consolidated %d: %v", n, err)
 	}
+	page := 2
+	anchor, err := db.CreateMemoryEvidence(ctx, s.Owner, api.CreateMemoryEvidenceRequest{
+		MemoryID: latest.ID, Modality: api.EvidenceDocumentPage, ArtifactURI: "artifact://handbook",
+		Title: "Handbook", PageNumber: &page, QuoteExcerpt: "Private paragraph", ContentSHA256: strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	citation := "[source: Handbook#p2 | " + anchor.EvidenceID + "]"
+	projection, err := h.relevantMemory(ctx, s, p, []string{"Lunar"})
+	if err != nil || len(projection.facts) != 1 || projection.facts[0] != fact.Fact+" "+citation {
+		t.Fatalf("missing document citation: %+v, %v", projection, err)
+	}
 	c := call("recall", "search_memory", `{"query":"Lunar","include_superseded_history":true,"time_range":{"axis":"valid","from":"2025-02-03T12:00:00+08:00","until":"2025-02-03T14:00:00+08:00"}}`)
 	raw, err := h.memoryTool(ctx, s, p, c)
+	if !strings.Contains(string(raw), citation) || strings.Contains(string(raw), "Private paragraph") {
+		t.Fatalf("expected only a concise citation: %s", raw)
+	}
 	if err != nil || strings.Count(string(raw), "Lunar") != 2 || !strings.Contains(string(raw), "superseded_at") {
 		t.Fatalf("missing history: %s (%v)", raw, err)
 	}

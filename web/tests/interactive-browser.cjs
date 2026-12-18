@@ -28,6 +28,7 @@ function samplePDF() {
 
 async function installFixture(page) {
   const log = [], journal = [], history = [], queue = [], errors = [], streams = [];
+  const inbox = [];
   const changed = new EventEmitter();
   const localMount = { mount_id: "mount-one", device_id: "device-one", alias: "lamp-repo", root_path_display: "lamp-repo", exec_policy: "READ_ONLY", status: "ACTIVE", online: true };
   const localDevice = { device_id: "device-one", device_name: "Development laptop", os_arch: "darwin/arm64", status: "ACTIVE", online: true,
@@ -64,6 +65,27 @@ async function installFixture(page) {
     if (p === "/media/specialist.txt") return route.fulfill({ contentType: "text/plain", body: "Complete specialist evidence\n" + "source\n".repeat(600) });
     if (p === "/media/clip.webm") return route.fulfill({ contentType: "video/webm", body: video });
     assert.equal(request.headers().authorization, "Bearer fixture");
+    if (p === "/inbox") {
+      assert.equal(method, "GET");
+      return json({ items: inbox.filter(item => item.status === url.searchParams.get("status")) });
+    }
+    if (p.startsWith("/inbox/")) {
+      const [, , id, decision] = p.split("/");
+      const item = inbox.find(row => row.item_id === id);
+      assert.equal(method, "POST");
+      if (decision === "approve") {
+        assert.equal(item.status, "PENDING_APPROVAL");
+        assert(request.headers()["idempotency-key"]);
+        assert.deepEqual(request.postDataJSON(), { expected_action_hash: item.action_hash });
+        item.status = "APPROVED";
+        item.approval_run_id = "foreground";
+      } else {
+        assert.equal(decision, "dismiss");
+        item.status = "DISMISSED";
+      }
+      log.push({ p, method });
+      return json({ item, session_id: item.session_id, execution_run_id: item.approval_run_id }, decision === "approve" ? 202 : 200);
+    }
     if (p === "/edge/pair/lookup" || p === "/edge/pair/approve") {
       const body = request.postDataJSON();
       assert.equal(method, "POST"); log.push({ p, body });
@@ -175,7 +197,7 @@ async function installFixture(page) {
       errors.push(err.message); await route.abort().catch(() => {});
     }
   });
-  return { emit, status, run, history, journal, log, errors, streams };
+  return { emit, status, run, history, journal, log, errors, streams, inbox };
 }
 
 async function main() {
@@ -412,6 +434,36 @@ async function main() {
     await button("Show in conversation").click();
     await page.locator(".turn-block.located").waitFor();
     await page.setViewportSize({ width: 375, height: 740 });
+    const originItem = { session_id: "other", agent_id: "dot-default", agent_version: 1,
+      created_at: new Date().toISOString(), source_events: [] };
+    ui.inbox.push(
+      { ...originItem, item_id: "report", source_run_id: "pulse-1", title: "Release notes", summary: "All checks passed.",
+        urgency: "NORMAL", status: "INFO_ONLY" },
+      { ...originItem, item_id: "proposal", source_run_id: "pulse-2", title: "Send release notes", summary: "Share the changes with product.",
+        urgency: "HIGH", status: "PENDING_APPROVAL", action_kind: "connector_action", target_connector: "gmail",
+        target_account_label: "Work", foreground_prompt: "Send the reviewed email.", action_hash: "ab".repeat(32),
+        draft_payload: { subject: "New release", body: plain }, expires_at: new Date(Date.now() + 3600000).toISOString() },
+    );
+    await button("Pulse inbox").click();
+    await inbox.getByRole("tab", { name: "This Conversation", selected: true }).press("ArrowRight");
+    const globalTab = inbox.getByRole("tab", { name: "Global Inbox & Approvals", selected: true });
+    await globalTab.getByText("1").waitFor();
+    await inbox.getByText("High priority").waitFor();
+    await inbox.getByText("gmail", { exact: true }).waitFor();
+    await inbox.getByText("Work", { exact: true }).waitFor();
+    await inbox.getByText("Send the reviewed email.").waitFor();
+    await inbox.getByText(plain, { exact: true }).waitFor();
+    assert.equal(await inbox.locator("a,img,order").count(), 0);
+    assert(await inbox.locator(".pulse-results").evaluate(node => node.scrollWidth <= node.clientWidth));
+    await button("Approve & Run").click();
+    await inbox.getByText("Approved and queued").waitFor();
+    assert.equal(await globalTab.getByText("1").count(), 0);
+    assert.equal(await button("Approve & Run").count(), 0);
+    await button("Dismiss").click();
+    await inbox.getByText("Item dismissed.").waitFor();
+    assert.deepEqual(ui.log.filter(entry => entry.p.startsWith("/inbox/")).map(entry => entry.p),
+      ["/inbox/proposal/approve", "/inbox/report/dismiss"]);
+    await button("Close inbox").click();
     await button("Open sessions").click();
     await button("Close sessions").waitFor();
     await page.keyboard.press("Escape");

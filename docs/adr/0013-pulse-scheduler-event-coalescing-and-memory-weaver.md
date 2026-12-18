@@ -53,11 +53,15 @@ Use `schedule_wakeup` in reminder mode for an independent future action. Give it
 
 ## Proactive output
 
-A personal run analyzes its instruction and the current event batch or explicitly selected snapshot. The model can report a finding to the owner or suppress it. It has no general tool access and cannot send messages to third parties. Only a personal cron trigger can request a fixed snapshot of Gmail unread counts or the next 24 hours of Calendar events. Runtime verifies the account, trigger revision and Agent grant before reading.
+A personal run analyzes its instruction and the current event batch or explicitly selected snapshot. Only a personal cron trigger can request a fixed snapshot of Gmail unread counts or the next 24 hours of Calendar events. Runtime verifies the account, trigger revision and Agent grant before reading. Event batches and snapshots retain their external provenance. The analysis has no access to general tools, remote MCP servers or conversation history.
+
+The owner can review results across conversations at `GET /v1/inbox`. A text report commits an `INFO_ONLY` item with the assistant message. A single `propose_owner_action` call commits a `PENDING_APPROVAL` item with the run's terminal checkpoint. The owner has 72 hours to approve the proposal. The analysis never executes the proposed task.
+
+To approve, send the displayed `action_hash` as `expected_action_hash` to `POST /v1/inbox/{item_id}/approve` with an `Idempotency-Key`. The hash binds the owner, Agent, action kind, connector, account label, foreground prompt and canonical draft. Approval and admission of the foreground run commit together. Reuse the same key to recover its `execution_run_id` after a lost response. The owner can dismiss a report or pending proposal at `POST /v1/inbox/{item_id}/dismiss`. The browser uses the matching `/bff/v1/inbox` routes.
 
 A business watch may use the Agent's current tools under its application grant and normal approval and quota checks. Tools that require a committed user-origin event cannot treat a scheduled instruction as that user input. The runtime keeps drafts and tool traffic out of visible history and SSE. Numeric model usage remains available.
 
-Calling `suppress_proactive_output(reason)` completes the run with `COMPLETED_SUPPRESSED`. A valid suppression takes precedence over sibling proposals in the same tool batch, so they cause no external effects. The user sees no assistant message and the business app receives no `proactive.message` notification.
+Calling `suppress_proactive_output(reason)` completes the run with `COMPLETED_SUPPRESSED`. Isolated analyses reject mixed tool batches. On tool-enabled business watches, a valid suppression discards sibling proposals in the same batch. Suppression produces no inbox item, assistant message or `proactive.message` notification.
 
 An actionable reply produces a canonical assistant event. For a subscribed app, its `proactive.message` notification commits with that event and the terminal transition. The callback contains the final text, assistant event ID, external reply ID, hop count and origin. A trigger with no causal IM message has an empty `trigger_external_message_id`. The receiver can insert this reply using the signed, deduplicated inbox described in ADR 0012. Memory maintenance keeps extraction instructions, outputs and receipts out of the business IM feed.
 

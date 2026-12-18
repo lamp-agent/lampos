@@ -7,6 +7,16 @@ servers:
   - url: /bff/v1
 security: [{bearer: []}]
 paths:
+  '/inbox':
+    $ref: './agent-api.yaml#/paths/~1inbox'
+  '/inbox/{item_id}/approve':
+    $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1approve'
+  '/inbox/{item_id}/dismiss':
+    $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1dismiss'
+  '/memory/evidence':
+    $ref: './agent-api.yaml#/paths/~1memory~1evidence'
+  '/memory/{memory_id}/evidence':
+    $ref: './agent-api.yaml#/paths/~1memory~1%7Bmemory_id%7D~1evidence'
   '/system/Capabilities':
     $ref: './gateway.yaml#/paths/~1v1~1system~1Capabilities'
   '/memory/items':

@@ -41,7 +41,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 
 ## Direct production edges
 
-154 production packages and 765 distinct internal edges. A dash denotes an empty dependency set.
+154 production packages and 766 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `harness/skills` | yes | `api`, `api/browserflow`, `api/hands`, `api/skillbundle`, `harness/skills/bundler`, `providers` |
 | `harness/skills/bundler` | yes | `api`, `api/skillbundle` |
 | `harness/speculative` | yes | `api`, `harness/security/ifc`, `pkg/telemetry` |
-| `harness/store` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/hands`, `api/outbox`, `api/ownerkeys`, `api/rewind`, `api/traffic`, `harness`, `harness/artifacts`, `harness/canvas`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/tools`, `pkg/fault`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/runqueue`, `pkg/telemetry`, `providers` |
+| `harness/store` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/hands`, `api/outbox`, `api/ownerkeys`, `api/rewind`, `api/traffic`, `harness`, `harness/artifacts`, `harness/canvas`, `harness/memory`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/tools`, `pkg/fault`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/runqueue`, `pkg/telemetry`, `providers` |
 | `harness/swarm` | yes | `api` |
 | `harness/tools` | yes | `api`, `api/hands`, `pkg/boundary`, `pkg/plugin`, `pkg/plugin/extension`, `providers` |
 | `harness/tools/media` | yes | `api`, `harness`, `harness/artifacts`, `providers`, `providers/mediagen` |

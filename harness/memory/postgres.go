@@ -7,10 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
@@ -74,6 +71,8 @@ func (p Postgres) ReadCore(ctx context.Context, s harness.Session, global bool) 
 
 // RecallEpisodes uses only matching digests of this session's active, locally
 // authored lineage. A rewind must never expose a digest from the discarded tail.
+// Drop a digest when its sources overlap a retired fact, even if it paraphrases
+// the fact. Also check the text for copied facts without a source range.
 func (p Postgres) RecallEpisodes(ctx context.Context, s harness.Session, global bool, text string) ([]string, error) {
 	terms := boundedTerms(text)
 	if len(terms) == 0 {
@@ -84,9 +83,11 @@ func (p Postgres) RecallEpisodes(ctx context.Context, s harness.Session, global 
  SELECT e.content FROM owner JOIN sessions s ON s.dot_id=owner.dot_id AND s.id=$3
  JOIN episodic_digests e ON e.session_id=s.id JOIN terms ON e.search_tokens @@ terms.q
  WHERE e.end_seq<=owner.active_head AND octet_length(e.content)<=1024
- AND NOT EXISTS (SELECT 1 FROM memories f WHERE f.dot_id=owner.dot_id AND f.forgotten_at IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM memories f WHERE f.dot_id=owner.dot_id
+    AND (f.forgotten_at IS NOT NULL OR f.superseded_at IS NOT NULL)
     AND ((f.source_session_id=s.id AND f.source_start_seq<=e.end_seq AND f.source_end_seq>=e.start_seq)
-      OR (e.created_at<=f.forgotten_at AND strpos(lower(e.content),lower(f.content))>0)))
+      OR strpos(regexp_replace(lower(e.content),'[[:space:]]+',' ','g'),
+                nullif(rtrim(btrim(regexp_replace(lower(f.content),'[[:space:]]+',' ','g')),'.。'),''))>0))
  AND (e.start_seq>=s.tail_start_seq_no OR EXISTS (
     SELECT 1 FROM session_event_segments g WHERE g.view_session_id=s.id AND g.source_session_id=s.id
       AND e.start_seq>=g.first_seq AND e.end_seq<=g.last_seq))
@@ -128,32 +129,17 @@ func vectorParam(v []float32) (any, error) {
 	return string(b), e
 }
 
-// LexicalTerms normalizes case and punctuation for indexing and recall.
-// PostgreSQL's simple dictionary keeps a Han phrase as one lexeme. Adjacent
-// Han character pairs allow a shorter query to select evidence in that phrase.
-func LexicalTerms(text string) []string {
-	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	var terms []string
-	for _, w := range words {
-		terms = append(terms, w)
-		var prev rune
-		for _, r := range w {
-			if unicode.Is(unicode.Han, r) {
-				if prev != 0 {
-					terms = append(terms, string([]rune{prev, r}))
-				}
-				prev = r
-			} else {
-				prev = 0
-			}
-		}
-	}
-	return terms
-}
-
-const lexicalRanking = `terms AS (SELECT DISTINCT plainto_tsquery('simple',t) q FROM unnest($7::text[]) t),
+// Direct saves from earlier releases can lack normalized_search. Match
+// multibyte spans in those rows while keeping indexed lookups independent.
+const lexicalRanking = `terms AS (SELECT t,plainto_tsquery('simple',t) q FROM unnest($7::text[]) t),
+ matches AS (
+   SELECT id,valid_from,ts_rank_cd(search_tokens,q) weight FROM docs JOIN terms ON search_tokens @@ q
+   UNION ALL
+   SELECT id,valid_from,0.1 FROM docs JOIN terms ON octet_length(t)>length(t)
+     AND normalized_search='' AND strpos(lower(content),t)>0 AND NOT search_tokens @@ q
+ ),
  lex AS (SELECT id,row_number() OVER(ORDER BY score DESC,valid_from DESC,id) r FROM
- (SELECT id,valid_from,sum(ts_rank_cd(search_tokens,q)) score FROM docs JOIN terms ON search_tokens @@ q GROUP BY id,valid_from) scored ORDER BY r LIMIT 100)`
+ (SELECT id,valid_from,sum(weight) score FROM matches GROUP BY id,valid_from) scored ORDER BY r LIMIT 100)`
 
 const memoryVisibility = `(($6 AND m.scope='USER_GLOBAL') OR (m.scope='AGENT_SCOPED' AND m.agent_id=$4))`
 
@@ -183,13 +169,13 @@ const indexedRecall = `WITH owner AS MATERIALIZED (
    ELSE set_config('hnsw.iterative_scan','relaxed_order',true) END
  FROM (` + authorized + ` AND s.dot_id=$12) a),
  docs AS NOT MATERIALIZED (
- SELECT m.id,m.valid_from,m.search_tokens FROM owner JOIN memories m ON m.dot_id=owner.dot_id
- WHERE ` + memoryVisibility + ` AND m.superseded_at IS NULL AND ` + factRange + `),
+ SELECT m.id,m.valid_from,m.search_tokens,m.normalized_search,m.content FROM owner JOIN memories m ON m.dot_id=owner.dot_id
+ WHERE ` + memoryVisibility + ` AND m.forgotten_at IS NULL AND m.superseded_at IS NULL AND ` + factRange + `),
  nearest AS MATERIALIZED (
  SELECT candidate.* FROM owner CROSS JOIN LATERAL (
    SELECT m.id,m.embedding_hnsw <=> l2_normalize($8::vector)::halfvec AS distance
    FROM memories m WHERE m.dot_id=owner.dot_id AND ` + memoryVisibility + `
-    AND m.embedding_hnsw IS NOT NULL AND m.superseded_at IS NULL AND ` + factRange + `
+    AND m.embedding_hnsw IS NOT NULL AND m.forgotten_at IS NULL AND m.superseded_at IS NULL AND ` + factRange + `
    ORDER BY distance LIMIT 100
  ) candidate),
  sem AS (SELECT id,row_number() OVER(ORDER BY distance,id) r FROM nearest WHERE distance<'Infinity'::float8), `
@@ -208,18 +194,12 @@ const indexedResults = fusedRanking + `
  FROM scores JOIN memories m USING(id)
  WHERE NOT $9 ORDER BY scores.score*(1+0.0125*m.salience) DESC,m.valid_from DESC,m.id LIMIT $11`
 
-func boundedTerms(text string) []string {
-	text = text[:min(len(text), 8192)]
-	terms := LexicalTerms(text)
-	return terms[:min(64, len(terms))]
-}
-
 // PrefetchLexical ranks the exact same 100 lexical candidates used by RRF.
 // Drafts never need an embedding call and the cache never needs fact content.
 func (p Postgres) PrefetchLexical(ctx context.Context, s harness.Session, global bool, text string) ([]string, error) {
 	rows, err := p.DB.QueryContext(ctx, `WITH owner AS (`+authorized+` AND s.dot_id=$8),
- docs AS (SELECT m.id,m.valid_from,m.search_tokens FROM owner JOIN memories m ON m.dot_id=owner.dot_id
- WHERE `+memoryVisibility+` AND m.superseded_at IS NULL), `+lexicalRanking+` SELECT id FROM lex ORDER BY r`,
+ docs AS NOT MATERIALIZED (SELECT m.id,m.valid_from,m.search_tokens,m.normalized_search,m.content FROM owner JOIN memories m ON m.dot_id=owner.dot_id
+ WHERE `+memoryVisibility+` AND m.forgotten_at IS NULL AND m.superseded_at IS NULL), `+lexicalRanking+` SELECT id FROM lex ORDER BY r`,
 		append(scopeArgs(s, global), pq.Array(boundedTerms(text)), s.DotID)...)
 	if err != nil {
 		return nil, err
@@ -254,6 +234,7 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	lexicalOnly := defcon.Current() >= defcon.CoreSurvival
 	if lexicalOnly {
 		q.Embedding = nil
+		q.Reranker = nil
 	}
 	v, err := vectorParam(q.Embedding)
 	if err != nil {
@@ -289,9 +270,10 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	for _, match := range graph {
 		graphIDs = append(graphIDs, match.sourceID)
 	}
-	queryLimit := q.Limit
-	if q.ProceduralLimit > 0 || len(graph) > 0 {
-		queryLimit = 100
+	// Rerank a bounded candidate pool before applying the caller's limit.
+	queryLimit := 100
+	if lexicalOnly && q.ProceduralLimit == 0 {
+		queryLimit = q.Limit
 	}
 	args := append(scopeArgs(s, global), pq.Array(terms), v, q.IncludeSupersededHistory, pq.Array(graphIDs), queryLimit, s.DotID)
 	args = append(args, rangeArgs(q.Range)...)
@@ -321,10 +303,42 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	if err != nil {
 		return nil, err
 	}
+	if err := loadCitations(ctx, tx, s.Owner, facts, graph); err != nil {
+		return nil, err
+	}
+	// A configured model may be slow. Keep its network call outside the
+	// snapshot and check both authorization and deletion epochs on return.
+	const generations = `WITH owner AS (` + authorized + ` AND s.dot_id=$7)
+ SELECT u.memory_gen,u.memory_forget_gen FROM owner JOIN users u ON u.id=owner.uid`
+	var before, after [2]uint64
+	var generationArgs []any
+	if q.Reranker != nil && !q.SkipAccessTracking && len(facts)+len(graph) > 1 {
+		generationArgs = append(scopeArgs(s, global), s.DotID)
+		if err := tx.QueryRowContext(ctx, generations, generationArgs...).Scan(&before[0], &before[1]); err != nil {
+			return nil, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	ranked := mergeRecall(facts, graph, q)
+	ranked := mergeRecall(ctx, facts, graph, q)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if generationArgs != nil {
+		err := p.DB.QueryRowContext(ctx, generations, generationArgs...).Scan(&after[0], &after[1])
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if before != after {
+			// Refresh once from current rows, without another inference.
+			q.Reranker, q.LexicalIDs = nil, nil
+			return p.HybridSearch(ctx, s, global, q)
+		}
+	}
 	ids, scores, accesses := make([]string, 0, len(ranked)), make([]float64, 0, len(ranked)), make([]string, 0, len(ranked))
 	for _, candidate := range ranked {
 		result = append(result, candidate.Memory)
@@ -350,7 +364,10 @@ const memoryColumns = `m.id,m.content,m.scope,coalesce(m.agent_id,''),m.valid_fr
            AND f.scope=m.scope AND f.agent_id IS NOT DISTINCT FROM m.agent_id AND f.forgotten_at IS NULL),''),
  coalesce(m.retraction_reason,''),coalesce(m.source_session_id::text,''),coalesce(m.source_start_seq,0),coalesce(m.source_end_seq,0)`
 
-const recallColumns = memoryColumns + `,m.memory_kind,m.created_at`
+// Refine approximate neighbors against the full-precision vector.
+const recallColumns = memoryColumns + `,m.memory_kind,m.created_at,
+ CASE WHEN vector_dims(m.embedding)=vector_dims($8::vector)
+ THEN greatest(0, least(1, 1-(m.embedding <=> $8::vector))) ELSE 0 END`
 
 func scanMemories(s harness.Session, rows *sql.Rows, err error) ([]rankedMemory, error) {
 	if err != nil {
@@ -360,42 +377,32 @@ func scanMemories(s harness.Session, rows *sql.Rows, err error) ([]rankedMemory,
 	var result []rankedMemory
 	for rows.Next() {
 		m := harness.Memory{Owner: s.Owner, DotID: s.DotID}
-		var rrf, salience float64
-		err = rows.Scan(&m.ID, &m.Fact, &m.Scope, &m.AgentID, &m.ValidFrom, &m.SupersededAt, &m.SupersededByID, &m.RetractionReason, &m.SourceSessionID, &m.SourceStart, &m.SourceEnd, &m.Kind, &m.IngestedAt, &rrf, &salience)
+		var rrf, salience, vector float64
+		err = rows.Scan(&m.ID, &m.Fact, &m.Scope, &m.AgentID, &m.ValidFrom, &m.SupersededAt, &m.SupersededByID, &m.RetractionReason, &m.SourceSessionID, &m.SourceStart, &m.SourceEnd, &m.Kind, &m.IngestedAt, &vector, &rrf, &salience)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, rankedMemory{m, rrf, salience, m.ID})
+		result = append(result, rankedMemory{Memory: m, rrf: rrf, salience: salience, sourceID: m.ID, vector: vector})
 	}
 	return result, rows.Err()
 }
 
-func mergeRecall(facts, graph []rankedMemory, q Query) []rankedMemory {
-	byID := make(map[string]rankedMemory, len(facts))
-	for _, fact := range facts {
-		byID[fact.ID] = fact
+func mergeRecall(ctx context.Context, facts, graph []rankedMemory, q Query) []rankedMemory {
+	byID := make(map[string]int, len(facts))
+	for i, fact := range facts {
+		byID[fact.ID] = i
 	}
 	for _, edge := range graph {
-		if fact, ok := byID[edge.sourceID]; ok && !q.IncludeSupersededHistory &&
-			fact.Fact == edge.Fact && fact.Scope == edge.Scope && fact.AgentID == edge.AgentID {
-			continue
+		if i, ok := byID[edge.sourceID]; ok {
+			fact := &facts[i]
+			fact.ppr = max(fact.ppr, edge.ppr)
+			if !q.IncludeSupersededHistory && fact.Fact == edge.Fact && fact.Scope == edge.Scope && fact.AgentID == edge.AgentID {
+				continue
+			}
 		}
 		facts = append(facts, edge)
 	}
-	slices.SortFunc(facts, func(a, b rankedMemory) int {
-		aScore, bScore := a.rrf*(1+0.0125*a.salience), b.rrf*(1+0.0125*b.salience)
-		switch {
-		case aScore > bScore:
-			return -1
-		case aScore < bScore:
-			return 1
-		default:
-			if order := b.ValidFrom.Compare(a.ValidFrom); order != 0 {
-				return order
-			}
-			return strings.Compare(a.ID, b.ID)
-		}
-	})
+	rerank(ctx, facts, q)
 	n := min(q.Limit, len(facts))
 	results := facts[:n:n]
 	if q.ProceduralLimit > 0 {

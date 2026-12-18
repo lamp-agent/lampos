@@ -28,18 +28,33 @@ func (m *Memory) activeTurnLocked(h *history) (Run, bool) {
 	return Run{}, false
 }
 
-func (m *Memory) admitTurnLocked(h *history, r Run, explicit bool) error {
+func (m *Memory) admitTurnLocked(ctx context.Context, h *history, r Run, explicit bool) error {
 	if m.currentTimelineLocked(h.session.ID) != "" {
 		return api.ErrConflict
 	}
 	_, busy := m.activeTurnLocked(h)
-	if !explicit && !busy {
-		return nil
-	}
-	if len(h.queue) >= maxPendingTurns {
+	if (explicit || busy) && len(h.queue) >= maxPendingTurns {
 		return api.ErrConflict
 	}
 	v := contentOf(r)
+	if v.InboxApproval != nil {
+		item, err := m.inboxLocked(ctx, r.Owner, v.InboxApproval.ItemID)
+		if err != nil {
+			return err
+		}
+		if err := checkInboxApproval(r, v, item); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if !now.Before(item.ExpiresAt) {
+			return api.ErrConflict
+		}
+		item.Status, item.ApprovalRunID, item.DecidedAt = api.InboxApproved, r.ID, now
+		m.putInboxLocked(r.Owner, item)
+	}
+	if !explicit && !busy {
+		return nil
+	}
 	q := QueueItem{ID: r.ID, SessionID: r.SessionID, Text: v.Text, AttachmentCount: len(v.Images), Position: len(h.queue) + 1, Status: "DISPATCHED"}
 	if busy {
 		q.Status = "PENDING"
@@ -127,7 +142,7 @@ func (m *Memory) EditQueue(ctx context.Context, o api.Scope, sid, id string, pat
 	if patch.unchanged(q) {
 		return q, nil
 	}
-	if patch.Text != nil && *patch.Text != q.Text && m.runs[id].OriginEventSeq > 0 {
+	if patch.Text != nil && *patch.Text != q.Text && (m.runs[id].OriginEventSeq > 0 || contentOf(m.runs[id]).InboxApproval != nil) {
 		return q, api.ErrConflict
 	}
 	if patch.Text != nil {

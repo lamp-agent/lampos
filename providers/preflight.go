@@ -18,7 +18,7 @@ import (
 
 // EndpointProbeMode describes the read-only check used by ProbeEndpoint.
 func EndpointProbeMode(e Endpoint) string {
-	if e.Protocol == "async-video" || e.Protocol == "gemini-live" || e.Protocol == "gemini_live" ||
+	if e.Protocol == "rerank" || e.Protocol == "async-video" || e.Protocol == "gemini-live" || e.Protocol == "gemini_live" ||
 		isGemini(e.Protocol) && strings.HasSuffix(strings.TrimRight(e.BaseURL, "/"), "/publishers/google") {
 		return "transport"
 	}

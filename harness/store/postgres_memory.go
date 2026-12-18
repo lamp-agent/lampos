@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/memory"
 )
 
 func (p *Postgres) Put(ctx context.Context, f harness.Memory) error {
@@ -39,16 +41,16 @@ func (p *Postgres) Put(ctx context.Context, f harness.Memory) error {
 	// Conditional conflict updates prevent reassigning a fact to another Dot.
 	// Editing a fact invalidates any vector derived from its previous contents.
 	var id string
-	err = tx.QueryRowContext(ctx, `INSERT INTO memories(id,dot_id,content,scope,agent_id,source_session_id,source_start_seq,source_end_seq)
-		VALUES($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7::bigint,0),NULLIF($7::bigint,0))
-		ON CONFLICT(id) DO UPDATE SET content=EXCLUDED.content,
+	err = tx.QueryRowContext(ctx, `INSERT INTO memories(id,dot_id,content,scope,agent_id,source_session_id,source_start_seq,source_end_seq,normalized_search)
+		VALUES($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7::bigint,0),NULLIF($7::bigint,0),$8)
+		ON CONFLICT(id) DO UPDATE SET content=EXCLUDED.content,normalized_search=EXCLUDED.normalized_search,
 		embedding=CASE WHEN memories.content=EXCLUDED.content THEN memories.embedding END
 		WHERE memories.superseded_at IS NULL AND memories.dot_id=EXCLUDED.dot_id AND memories.scope=EXCLUDED.scope
 		AND memories.agent_id IS NOT DISTINCT FROM EXCLUDED.agent_id
 		AND memories.source_session_id IS NOT DISTINCT FROM EXCLUDED.source_session_id
 		AND memories.source_start_seq IS NOT DISTINCT FROM EXCLUDED.source_start_seq
 		AND memories.source_end_seq IS NOT DISTINCT FROM EXCLUDED.source_end_seq
-		RETURNING id`, f.ID, dot, f.Fact, f.Scope, f.AgentID, nilID(f.SourceSessionID), f.SourceStart).Scan(&id)
+		RETURNING id`, f.ID, dot, f.Fact, f.Scope, f.AgentID, nilID(f.SourceSessionID), f.SourceStart, strings.Join(memory.LexicalTerms(f.Fact), " ")).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ErrConflict
 	}
@@ -68,8 +70,13 @@ func (p *Postgres) SearchAgent(ctx context.Context, o api.Scope, dotID, agentID 
 	if !validID(dotID) {
 		return nil, ErrNotFound
 	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	// strpos performs a literal match, including SQL wildcard characters.
-	rows, err := p.db.QueryContext(ctx, `SELECT m.id,m.content,m.scope,m.agent_id FROM dots d LEFT JOIN memories m
+	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.content,m.scope,m.agent_id FROM dots d LEFT JOIN memories m
 		ON m.dot_id=d.id AND m.superseded_at IS NULL AND strpos(m.content,$4)>0 AND (($6 AND m.scope='USER_GLOBAL') OR (m.scope='AGENT_SCOPED' AND m.agent_id=$7))
 	 WHERE d.id=(`+pgOwnedDot+`) AND d.id=$3 ORDER BY m.id LIMIT $5`,
 		tenantDigest(o.TenantID), o.UserID, dotID, query, MemorySearchLimit, includeGlobal, agentID)
@@ -94,6 +101,20 @@ func (p *Postgres) SearchAgent(ctx context.Context, o api.Scope, dotID, agentID 
 	}
 	if !owned {
 		return nil, ErrNotFound
+	}
+	ids := make([]string, len(out))
+	for i := range out {
+		ids[i] = out[i].ID
+	}
+	citations, err := memory.ReadCitations(ctx, tx, o, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Citation = citations[out[i].ID]
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

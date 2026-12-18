@@ -267,11 +267,20 @@ export function Thread({
             )}
           </div>
           <div className="spacer" />
-          {!session.app_id && <PulseInbox items={updates} onLocate={id => {
-            follow.current = false;
-            setCount(n => Math.max(n, events.length - events.findIndex(event => event.id === id)));
-            setLocated(id);
-          }} onManage={onOpenAutomations} />}
+          {!session.app_id && <PulseInbox
+            items={updates}
+            onLocate={id => {
+              follow.current = false;
+              setCount(n => Math.max(n, events.length - events.findIndex(event => event.id === id)));
+              setLocated(id);
+            }}
+            onManage={onOpenAutomations}
+            onSession={onSession}
+            onApproved={sessionID => {
+              if (session.id === sessionID) thread.refresh();
+              onRefresh();
+            }}
+          />}
           {!primary && !archived && (
             <button
               className="icon-btn"

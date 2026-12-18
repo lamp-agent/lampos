@@ -378,11 +378,20 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim Run, step RunStep) (
 	if err := pgCheckExpiry(ctx, tx, locked.LeaseExpiresAt); err != nil {
 		return Run{}, err
 	}
-	if (len(step.Events) > 0 || step.WorkspaceCheckpoint != nil) && session.LastSeq != step.ExpectedHead {
+	if (len(step.Events) > 0 || step.WorkspaceCheckpoint != nil || step.InboxItem != nil) && session.LastSeq != step.ExpectedHead {
 		return Run{}, api.ErrConflict
 	}
 	if step.ExpectedLineageRevision != nil && session.LineageRevision != *step.ExpectedLineageRevision {
 		return Run{}, api.ErrConflict
+	}
+	if step.InboxItem != nil {
+		item, err := prepareInboxItem(locked, session, step)
+		if err != nil {
+			return Run{}, err
+		}
+		if err := pgInsertInbox(ctx, tx, locked.Owner, item); err != nil {
+			return Run{}, err
+		}
 	}
 	if step.BrowserTraceIncomplete || len(step.BrowserActions) != 0 || len(step.WorkflowReceipts) != 0 {
 		if err := pgSaveBrowserEvidence(ctx, tx, locked, session, step); err != nil {

@@ -5,6 +5,95 @@ info:
   description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
 security: [{"bearer":[]}]
 paths:
+  '/v1/agent-api/inbox':
+    $ref: './agent-api.yaml#/paths/~1inbox'
+  '/v1/agent-api/inbox/{item_id}/approve':
+    $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1approve'
+  '/v1/agent-api/inbox/{item_id}/dismiss':
+    $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1dismiss'
+  '/v1/agent-api/memory/evidence':
+    $ref: './agent-api.yaml#/paths/~1memory~1evidence'
+  '/v1/agent-api/memory/{memory_id}/evidence':
+    $ref: './agent-api.yaml#/paths/~1memory~1%7Bmemory_id%7D~1evidence'
+  '/v1/inbox':
+    get:
+      operationId: listInboxV1
+      summary: List Pulse reports and proposals across the owner's sessions
+      security: [{bearer: []}]
+      parameters:
+        - {in: query, name: status, schema: {$ref: './agent-api.yaml#/components/schemas/InboxStatus'}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: Pulse items, newest first.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/InboxPage'}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/v1/inbox/{item_id}/approve':
+    post:
+      operationId: approveInboxItemV1
+      summary: Approve the reviewed action and start a foreground run
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: item_id, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/ApproveInboxItemRequest'}}}
+      responses:
+        '202':
+          description: The approved item and its foreground run. Retry with the same key to recover this receipt.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/InboxActionResponse'}}}
+        '409': {description: 'This item has expired, has already been decided or does not match the reviewed action.'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/v1/inbox/{item_id}/dismiss':
+    post:
+      operationId: dismissInboxItemV1
+      summary: Dismiss a report or a pending proposal
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: item_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The dismissed item.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/InboxActionResponse'}}}
+        '409': {description: 'This item has expired, has already been decided or does not match the reviewed action.'}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/v1/memory/evidence':
+    get:
+      operationId: listMemoryEvidenceV1
+      summary: List sources for a memory
+      security: [{bearer: []}]
+      parameters:
+        - {in: query, name: memory_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Evidence visible to this owner.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/MemoryEvidencePage'}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+    post:
+      operationId: createMemoryEvidenceV1
+      summary: Attach a source to a memory
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/CreateMemoryEvidenceRequest'}}}
+      responses:
+        '201':
+          description: The saved evidence anchor.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/EvidenceAnchor'}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/v1/memory/{memory_id}/evidence':
+    get:
+      operationId: listEvidenceForMemoryV1
+      summary: List sources by memory ID
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: memory_id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Evidence visible to this owner.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/MemoryEvidencePage'}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
   '/v1/agent-api/skills/import':
     $ref: './agent-api.yaml#/paths/~1skills~1import'
   '/v1/agent-api/admin/resilience/defcon':
@@ -3211,6 +3300,9 @@ components:
             not promise scheduling. pulse_personal_snapshots additionally indicates support for
             at least one read-only Google snapshot. Each use still requires an eligible connection,
             an authorized personal session and the current Agent grant.
+            proactive_inbox lets owners review Pulse reports and approve or dismiss proposals
+            across conversations. memory_evidence lets owners attach and inspect source anchors
+            on their memories. Both features use the configured Runtime.
           items:
             type: "string"
             minLength: 1

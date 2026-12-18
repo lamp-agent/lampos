@@ -39,6 +39,10 @@ type embeddingAdapter struct {
 	plugin.Base
 	EmbeddingProvider
 }
+type rerankAdapter struct {
+	plugin.Base
+	RerankProvider
+}
 type realtimeAdapter struct {
 	plugin.Base
 	RealtimeProvider
@@ -72,6 +76,7 @@ type Models struct {
 	Registry  *Registry
 	Chat      map[string]ChatProvider
 	Embedding map[string]EmbeddingProvider
+	Rerank    map[string]RerankProvider
 	Realtime  map[string]RealtimeProvider
 }
 
@@ -85,7 +90,7 @@ func RegisterModels(r *plugin.Registry, cfg Config, client *http.Client, lookup 
 	if err != nil {
 		return nil, err
 	}
-	out := &Models{Registry: routes, Chat: make(map[string]ChatProvider), Embedding: make(map[string]EmbeddingProvider)}
+	out := &Models{Registry: routes, Chat: make(map[string]ChatProvider), Embedding: make(map[string]EmbeddingProvider), Rerank: make(map[string]RerankProvider)}
 	for name, e := range cfg.Endpoints {
 		var chat ChatProvider
 		var embed EmbeddingProvider
@@ -108,6 +113,16 @@ func RegisterModels(r *plugin.Registry, cfg Config, client *http.Client, lookup 
 			embed, err = NewOpenAIHTTP(e, client, lookup)
 		case "gemini-embeddings":
 			embed, err = gemini.New(e, client, lookup)
+		case "rerank":
+			p, err := NewOpenAIHTTP(e, client, lookup)
+			if err != nil {
+				return nil, fmt.Errorf("initialize endpoint %s: %w", name, err)
+			}
+			a := rerankAdapter{BuiltinBase("rerank", e.Protocol, name), p}
+			if err := r.Register(a, nil, plugin.WithTimeout(e.Timeout)); err != nil {
+				return nil, err
+			}
+			out.Rerank[name] = guardedRerank{binding: newBinding(r, a.ID(), e), p: p}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("initialize endpoint %s: %w", name, err)
@@ -285,6 +300,24 @@ type guardedEmbedding struct {
 	binding
 	p EmbeddingPlugin
 }
+
+type guardedRerank struct {
+	binding
+	p RerankProvider
+}
+
+func (g guardedRerank) Rerank(ctx context.Context, query string, docs []string) ([]float64, Usage, error) {
+	type result struct {
+		scores []float64
+		usage  Usage
+	}
+	out, err := plugin.Invoke(ctx, g.r, g.id, "rerank", func(c context.Context) (v result, err error) {
+		v.scores, v.usage, err = g.p.Rerank(c, query, docs)
+		return v, err
+	})
+	return out.scores, out.usage, err
+}
+
 type embeddingResult struct {
 	vectors [][]float32
 	usage   Usage

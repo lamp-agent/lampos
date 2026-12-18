@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,9 +22,17 @@ func testStudioHistory(t *testing.T, h http.Handler, postgres bool) {
 	t.Helper()
 	const path = studioPath + "/items?"
 	const fact = "Only a cobalt umbrella"
-	a := createStudioItem(t, h, "owner", fact, "SEMANTIC", harness.UserGlobal, "", 5)
-	createStudioItem(t, h, "owner", fact, "SEMANTIC", harness.UserGlobal, "", 5)
+	a := createStudioItem(t, h, "owner", "Only a   COBALT umbrella.", "SEMANTIC", harness.UserGlobal, "", 8)
+	const anchors = "/v1/memory/evidence"
+	anchor := studioJSON[api.EvidenceAnchor](t, studioRequest(t, h, "POST", anchors, "owner", api.CreateMemoryEvidenceRequest{
+		MemoryID: a.ID, Modality: api.EvidenceArtifactChunk, ArtifactURI: "artifact://umbrella", ContentSHA256: strings.Repeat("a", 64),
+	}, 201))
+	b := createStudioItem(t, h, "owner", fact, "SEMANTIC", harness.UserGlobal, "", 5)
 	studioRequest(t, h, "POST", studioPath+"/consolidate", "owner", nil, 200)
+	evidence := func(id string) []api.EvidenceAnchor {
+		t.Helper()
+		return studioJSON[api.MemoryEvidenceList](t, studioRequest(t, h, "GET", anchors+"?memory_id="+id, "owner", nil, 200)).Items
+	}
 	page := func(query string, n int) []studioItem {
 		t.Helper()
 		rec := studioRequest(t, h, "GET", path+query, "owner", nil, 200)
@@ -34,6 +43,12 @@ func testStudioHistory(t *testing.T, h http.Handler, postgres bool) {
 		return got.Items
 	}
 	active := page("", 1)[0]
+	if active.ID != b.ID || active.Fact != fact || active.Salience != 8 || active.EvidenceCount != 1 {
+		t.Fatalf("expected the newest fact with merged salience and evidence, got %+v", active)
+	}
+	if got := evidence(active.ID); len(got) != 1 || got[0].EvidenceID != anchor.EvidenceID || got[0].MemoryID != b.ID || len(evidence(a.ID)) != 0 {
+		t.Fatalf("expected the original citation on the newest fact, got %+v", got)
+	}
 	if active.SupersededAt != nil || active.Evidence != nil {
 		t.Fatal("a manual entry must not report supersession or evidence")
 	}
@@ -67,6 +82,9 @@ func testStudioHistory(t *testing.T, h http.Handler, postgres bool) {
 	}
 	studioRequest(t, h, "DELETE", studioPath+"/items/"+active.ID, "owner", nil, 204)
 	page("history=true", 0)
+	if len(evidence(active.ID))+len(evidence(a.ID)) != 0 {
+		t.Fatal("forget retained merged citations")
+	}
 }
 
 func TestMemoryStudioHistory(t *testing.T) {

@@ -257,6 +257,8 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		"GET /bff/v1/memory/core", "PUT /bff/v1/memory/core", "GET /bff/v1/memory/core/export", "POST /bff/v1/memory/core/import",
 		"GET /bff/v1/memory/items", "POST /bff/v1/memory/items", "DELETE /bff/v1/memory/items/{memory_id}",
 		"GET /bff/v1/memory/graph", "POST /bff/v1/memory/consolidate",
+		"GET /bff/v1/memory/evidence", "POST /bff/v1/memory/evidence", "GET /bff/v1/memory/{memory_id}/evidence",
+		"GET /bff/v1/inbox", "POST /bff/v1/inbox/{item_id}/approve", "POST /bff/v1/inbox/{item_id}/dismiss",
 		"GET /bff/v1/triggers", "POST /bff/v1/triggers", "GET /bff/v1/triggers/{trigger_id}",
 		"PUT /bff/v1/triggers/{trigger_id}", "DELETE /bff/v1/triggers/{trigger_id}", "POST /bff/v1/triggers/{trigger_id}/events",
 		"GET /bff/v1/connectors", "POST /bff/v1/connectors/{provider}/authorize", "DELETE /bff/v1/connectors/{connection_id}",
@@ -483,7 +485,7 @@ func upstreamPath(p string) string {
 			if p == "/auth/token" {
 				return "/v1/agent-api" + p
 			}
-		case "specialists", "agents", "developer", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "triggers", "channels", "skills":
+		case "specialists", "agents", "developer", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "inbox", "triggers", "channels", "skills":
 			return "/v1/agent-api" + p
 		case "me":
 			if len(parts) > 1 && parts[1] == "agents" {

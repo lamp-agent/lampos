@@ -282,6 +282,9 @@ func (h *DynamicHarness) projectBudget(ctx context.Context, session harness.Sess
 		// Budget-only admission has no model step or external callbacks.
 		reminder = dynamicTail(ctx)
 	}
+	if draft, ok := ctx.Value(inboxDraftKey{}).(providers.Message); ok {
+		reminder = append([]providers.Message{draft}, reminder...)
+	}
 	p.MaxContextTokens -= estimateMessages(prefix) + estimateMessages(reminder)
 	if p.MaxContextTokens <= 0 {
 		return nil, ErrContextLimit

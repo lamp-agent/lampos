@@ -181,8 +181,46 @@ func exerciseCallChat(t *testing.T, repo callTimelineRepo) {
 
 func TestCallMemoryTermsFindChineseTopic(t *testing.T) {
 	terms := callMemoryTerms([]string{"周末我想去骑自行车。"})
-	if len(terms) > 4 || !slices.Contains(terms, "自行车") {
+	if !slices.Contains(terms, "自行车") {
 		t.Fatal(terms)
+	}
+}
+
+func TestCallMemoryTermsKeepMiddleEntities(t *testing.T) {
+	var passage strings.Builder
+	for r := '一'; r < '一'+400; r++ {
+		passage.WriteRune(r)
+	}
+	for _, prefix := range []string{"", strings.Repeat("earlier ", 256), passage.String()} {
+		terms := callMemoryTerms([]string{prefix + "上周二和老王讨论的PG分片方案，" + prefix})
+		for _, want := range []string{"上周二", "老王", "讨论", "PG", "PG分片", "分片方案", "分片", "方案"} {
+			if !slices.Contains(terms, want) {
+				t.Errorf("missing %q in %q", want, terms)
+			}
+		}
+	}
+	terms := callMemoryTerms([]string{"one two three four five six seven eight nine ten one eleven twelve thirteen fourteen fifteen sixteen seventeen"})
+	if len(terms) != 16 || !slices.Contains(terms, "sixteen") {
+		t.Fatal(terms)
+	}
+}
+
+func TestCallMemoryHybridSearchGetsOriginalUtterance(t *testing.T) {
+	probe := &checkpointMemoryProbe{}
+	h, s := setup(t, Config{TemporalMemory: probe, Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+		return providers.Loopback{}, nil
+	}})
+	h.cfg.Memory = h.cfg.Store.(harness.AgentMemoryStore)
+	p, err := h.ResolveExecutionSpec(t.Context(), s, RunOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "Do you remember 上周二和老王讨论的PG分片方案, including the alternatives?"
+	if _, err := h.relevantMemory(t.Context(), s, p, []string{text}); err != nil {
+		t.Fatal(err)
+	}
+	if probe.searches != 1 || probe.query != text {
+		t.Fatalf("search count %d, query %q", probe.searches, probe.query)
 	}
 }
 

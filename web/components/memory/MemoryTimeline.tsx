@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { agentName } from "../../lib/agents";
 import { Icon } from "../workbench/Symbol";
+import { MemoryEvidence } from "./MemoryEvidence";
 
 export type Kind = "SEMANTIC" | "PROCEDURAL";
 export type Scope = "USER_GLOBAL" | "AGENT_SCOPED";
@@ -17,6 +18,7 @@ export interface MemoryItem {
   ingested_at: string | null;
   superseded_at?: string;
   merged?: boolean;
+  evidence_count?: number;
   evidence?: { session_id: string; start_seq: number; end_seq: number };
 }
 
@@ -127,6 +129,7 @@ export function MemoryCard({ item, deleting, remove }: {
         {ended && <span>Superseded {stamp(ended)}</span>}
         {item.ingested_at && <span>Recorded {stamp(item.ingested_at)}</span>}
       </div>
+      {(!ended || !!item.evidence_count) && <MemoryEvidence memoryID={item.id} count={item.evidence_count ?? 0} readOnly={!!ended} />}
       <div className="memory-card-footer">
         <span className="memory-salience"><meter min={0} max={10} value={item.salience} aria-label="Memory salience" /><span>{item.salience}/10</span></span>
         {evidence ? (

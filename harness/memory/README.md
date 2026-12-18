@@ -6,8 +6,9 @@ merged copies and attached edges in the same transaction. A graph-only edge
 with the same normalized text is closed within its original scope. Ordinary
 corrections retain their lineage for an explicit historical read.
 
-The reader filters forgotten facts before scoring and graph expansion. It also
-excludes episodic digests covering their source ranges. Shared graph endpoints
+The reader filters forgotten facts before scoring and graph expansion. It drops
+an episodic digest if it overlaps the source range of a superseded or forgotten
+fact or repeats its text after case and spacing normalization. Shared graph endpoints
 retain independent edges. A deletion suppresses their previous summaries and
 aliases until the owner supplies fresh evidence. Owner generation
 changes invalidate draft ranks and prior tool receipts. The weaver verifies
@@ -19,6 +20,39 @@ conversation events, prior generated summaries, separately maintained profile
 blocks, backups and independent statements follow their own retention rules.
 Use the owner erasure process for account-wide removal. A schema downgrade
 that would re-expose forgotten items fails closed.
+
+## Consolidation
+
+Studio and scheduled maintenance retain the fact with the latest valid start
+time in each owner, scope, Agent and memory kind. Ties use creation time and
+then ID. Matching ignores case, extra spaces and a final English or Chinese
+period. Future facts wait until their validity begins.
+
+Live evidence anchors and active graph links follow the retained fact. It
+inherits a source range if it lacks one. Each superseded copy keeps its own
+source range in history. Forgetting the retained fact closes its merged copies
+and their citations in the same transaction.
+
+## Evidence anchors
+
+Use `POST /v1/memory/evidence` to attach a source to an active memory. Supply
+`memory_id`, `modality`, `artifact_uri` and the 64 hexadecimal digits of
+`content_sha256`. The service records the owner's digest and source reference
+without downloading the file. Use an `artifact://` reference or a stable
+`https://` URL free of credentials, query parameters and fragments.
+
+| Modality | Location |
+| --- | --- |
+| `document_page` | `page_number` starts at 1. Use `quote_excerpt` for a passage. |
+| `image_region` | `bbox_json` holds normalized left, top, width and height. The region must fit inside the image. |
+| `audio_video_span` | `start_ms` starts at zero or later. `end_ms` must be greater. |
+| `artifact_chunk` | The URI and digest identify the chunk. |
+
+`GET /v1/memory/{memory_id}/evidence` and
+`GET /v1/memory/evidence?memory_id=...` return live sources for the
+authenticated owner, newest first. Recall uses the latest citation for each
+authorized fact within the available context budget. Quotes, file contents
+and source URLs stay out of the citation.
 
 ## Time ranges
 
@@ -90,6 +124,37 @@ when they are updated. Existing entities gain vectors on their next update.
 The graph reader admits at most four semantic seeds below cosine distance
 0.3, checks scope for both endpoints, then performs bounded two-hop ranking.
 Vector proximity never changes entity identity.
+
+## Hybrid ranking
+
+The reader embeds the original utterance and extracts up to 16 distinct
+Latin words plus CJK phrases, bigrams and trigrams for lexical matching.
+It combines reciprocal ranks with full-precision cosine similarity, exact
+span coverage, personalized PageRank and overlap with the requested
+validity window. Ties use validity time and the memory ID.
+
+To add a cross-encoder, merge a `memory.rerank` route into the provider
+configuration. For example, a local server can use this configuration.
+
+```yaml
+providers:
+  endpoints:
+    local-rerank:
+      protocol: rerank
+      model: multilingual-reranker
+      base_url: http://127.0.0.1:8082
+      timeout: 2s
+      max_concurrency: 4
+  routes:
+    memory.rerank: [local-rerank]
+```
+
+The adapter posts the query and up to 32 authorized candidate texts to
+`/v1/rerank` after closing the read transaction. The endpoint returns
+`results` with a zero-based `index` and `relevance_score` between 0 and 1
+for each document. The reader retains the deterministic ranking when the
+route is absent, unavailable or returns an invalid batch. Draft prewarming
+uses local lexical matching only.
 
 Run the following against a disposable PostgreSQL database with pgvector
 installed in `public` and `LAMP_TEST_POSTGRES_DSN` set.

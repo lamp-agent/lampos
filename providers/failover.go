@@ -268,6 +268,28 @@ type routedEmbedding struct {
 	clients  map[string]EmbeddingProvider
 }
 
+type routedRerank struct {
+	registry *Registry
+	clients  map[string]RerankProvider
+}
+
+func (r *Registry) RerankFor(clients map[string]RerankProvider) (RerankProvider, error) {
+	if _, err := r.Resolve(MemoryRerank, func(t Target) bool { return clients[t.Name] != nil }); err != nil {
+		return nil, err
+	}
+	return routedRerank{r, clients}, nil
+}
+
+func (p routedRerank) Rerank(ctx context.Context, query string, docs []string) (scores []float64, usage Usage, err error) {
+	err = dispatch(ctx, p.registry, MemoryRerank, p.clients, func(client RerankProvider, pricing *TokenPricing, _ ChatSelection) attempt {
+		var callErr error
+		scores, usage, callErr = client.Rerank(ctx, query, docs)
+		usage = usage.WithPricing(pricing)
+		return attempt{err: callErr, committed: len(scores) > 0 || usage != (Usage{})}
+	})
+	return scores, usage, err
+}
+
 func (r *Registry) EmbeddingFor(clients map[string]EmbeddingProvider) (EmbeddingProvider, error) {
 	if _, err := r.Resolve(MemoryEmbedding, func(t Target) bool { return clients[t.Name] != nil }); err != nil {
 		return nil, err

@@ -38,6 +38,7 @@ type Memory struct {
 	ID, DotID, Fact  string
 	AgentID, Scope   string
 	Owner            api.Scope
+	Citation         string     `json:"citation,omitempty"`
 	Kind             string     `json:"memory_kind,omitempty"`
 	ValidFrom        time.Time  `json:"valid_from,omitzero"`
 	ValidTo          *time.Time `json:"valid_to,omitempty"`

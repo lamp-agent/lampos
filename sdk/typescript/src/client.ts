@@ -23,6 +23,12 @@ import type {
   CallAccess,
   MemoryPage,
   MemorySearchOptions,
+  CreateMemoryEvidenceRequest,
+  EvidenceAnchor,
+  MemoryEvidencePage,
+  InboxStatus,
+  InboxPage,
+  InboxActionResponse,
   ConnectorMetadata,
   ConnectorCatalog,
   EvolutionAction,
@@ -346,6 +352,65 @@ export class LamposClient {
     }
     const path = this.apiPrefix + "/memory/items" + (params.size ? "?" + params : "");
     return readJSON(await this.rawFetch(path), ["items", "evidence_time_available"]);
+  }
+
+  async createMemoryEvidence(request: CreateMemoryEvidenceRequest): Promise<EvidenceAnchor> {
+    const anchor = await this.post<EvidenceAnchor>(this.apiPrefix + "/memory/evidence", request);
+    if (!anchor.evidence_id || anchor.memory_id !== request.memory_id || anchor.modality !== request.modality ||
+        anchor.artifact_uri !== request.artifact_uri || anchor.content_sha256 !== request.content_sha256.toLowerCase()) {
+      throw new LamposError(502, "Invalid evidence receipt", "invalid_response");
+    }
+    return anchor;
+  }
+
+  async listMemoryEvidence(memoryId: string): Promise<MemoryEvidencePage> {
+    if (!memoryId?.trim()) throw new TypeError("A memory ID is required");
+    const query = new URLSearchParams({ memory_id: memoryId });
+    const page = await this.json<MemoryEvidencePage>(this.apiPrefix + "/memory/evidence?" + query);
+    if (!Array.isArray(page.items) || page.items.some(a => !a?.evidence_id || a.memory_id !== memoryId)) {
+      throw new LamposError(502, "Invalid evidence list", "invalid_response");
+    }
+    return page;
+  }
+
+  async listInbox({ status, limit }: { status?: InboxStatus; limit?: number } = {}): Promise<InboxPage> {
+    const params = new URLSearchParams();
+    if (status !== undefined) params.set("status", status);
+    if (limit !== undefined) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new TypeError("Invalid inbox limit");
+      params.set("limit", String(limit));
+    }
+    const path = this.apiPrefix + "/inbox" + (params.size ? "?" + params : "");
+    const page = await this.json<InboxPage>(path);
+    if (!Array.isArray(page.items) || page.items.some(i => !i?.item_id || (status && i.status !== status))) {
+      throw new LamposError(502, "Invalid inbox list", "invalid_response");
+    }
+    return page;
+  }
+
+  /** Retry the reviewed item with the same hash and idempotency key. */
+  async approveInboxItem(
+    itemId: string, expectedActionHash: string, options: { idempotencyKey?: string } = {},
+  ): Promise<InboxActionResponse> {
+    if (!/^[a-f0-9]{64}$/.test(expectedActionHash)) throw new TypeError("Invalid action hash");
+    const result = await this.post<InboxActionResponse>(`${this.apiPrefix}/inbox/${encodeURIComponent(itemId)}/approve`,
+      { expected_action_hash: expectedActionHash }, options.idempotencyKey ?? crypto.randomUUID());
+    const { item, session_id, execution_run_id } = result;
+    if (item?.item_id !== itemId || item.status !== "APPROVED" || item.action_hash !== expectedActionHash ||
+        !session_id || item.session_id !== session_id || !execution_run_id || item.approval_run_id !== execution_run_id) {
+      throw new LamposError(502, "Invalid inbox approval receipt", "invalid_response");
+    }
+    return result;
+  }
+
+  async dismissInboxItem(itemId: string): Promise<InboxActionResponse> {
+    const path = `${this.apiPrefix}/inbox/${encodeURIComponent(itemId)}/dismiss`;
+    const result = await this.json<InboxActionResponse>(path, { method: "POST" });
+    if (result.item?.item_id !== itemId || result.item.status !== "DISMISSED" || result.execution_run_id ||
+        !result.session_id || result.item.session_id !== result.session_id) {
+      throw new LamposError(502, "Invalid inbox dismissal receipt", "invalid_response");
+    }
+    return result;
   }
 
   async connectorCatalog(): Promise<ConnectorCatalog> {

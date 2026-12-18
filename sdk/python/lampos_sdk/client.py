@@ -21,10 +21,16 @@ from .types import (
     CallAccess,
     ConnectorCatalog,
     ConnectorMetadata,
+    CreateMemoryEvidenceRequest,
+    EvidenceAnchor,
     EvolutionAction,
     EvolutionCampaign,
     FeedbackReason,
     HitlDecision,
+    InboxActionResponse,
+    InboxPage,
+    InboxStatus,
+    MemoryEvidencePage,
     MemoryPage,
     MemoryRange,
     MeResponse,
@@ -448,6 +454,70 @@ class LamposClient:
             params.update({"axis": window["axis"], "from": window["from"], "until": window["until"]})
         suffix = "?" + urllib.parse.urlencode(params) if params else ""
         return self._request_json(MemoryPage, "GET", f"{self.api_prefix}/memory/items{suffix}")
+
+    def create_memory_evidence(self, request: CreateMemoryEvidenceRequest) -> EvidenceAnchor:
+        anchor = self._request_json(EvidenceAnchor, "POST", f"{self.api_prefix}/memory/evidence", dict(request))
+        if (not anchor["evidence_id"] or anchor["memory_id"] != request["memory_id"]
+                or anchor["modality"] != request["modality"] or anchor["artifact_uri"] != request["artifact_uri"]
+                or anchor["content_sha256"] != request["content_sha256"].lower()):
+            raise LamposError(502, "Invalid evidence receipt", "invalid_response")
+        return anchor
+
+    def list_memory_evidence(self, memory_id: str) -> MemoryEvidencePage:
+        if not memory_id.strip():
+            raise ValueError("A memory ID is required")
+        query = urllib.parse.urlencode({"memory_id": memory_id})
+        page = self._request_json(MemoryEvidencePage, "GET", f"{self.api_prefix}/memory/evidence?{query}")
+        if not isinstance(page["items"], list) or any(
+            not isinstance(a, dict) or not a.get("evidence_id") or a.get("memory_id") != memory_id for a in page["items"]
+        ):
+            raise LamposError(502, "Invalid evidence list", "invalid_response")
+        return page
+
+    def list_inbox(self, *, status: InboxStatus | None = None, limit: int | None = None) -> InboxPage:
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 200):
+            raise ValueError("Invalid inbox limit")
+        params = _body(status=status, limit=limit)
+        suffix = "?" + urllib.parse.urlencode(params) if params else ""
+        page = self._request_json(InboxPage, "GET", f"{self.api_prefix}/inbox{suffix}")
+        if not isinstance(page["items"], list) or any(
+            not isinstance(i, dict) or not i.get("item_id") or (status and i.get("status") != status) for i in page["items"]
+        ):
+            raise LamposError(502, "Invalid inbox list", "invalid_response")
+        return page
+
+    def approve_inbox_item(
+        self, item_id: str, expected_action_hash: str, *, idempotency_key: str | None = None,
+    ) -> InboxActionResponse:
+        """Retry the reviewed item with the same hash and idempotency key."""
+        if not re.fullmatch(r"[a-f0-9]{64}", expected_action_hash):
+            raise ValueError("Invalid action hash")
+        key = str(uuid.uuid4()) if idempotency_key is None else idempotency_key
+        path = f"{self.api_prefix}/inbox/{_id(item_id)}/approve"
+        result = self._request_json(InboxActionResponse, "POST", path,
+                                    {"expected_action_hash": expected_action_hash}, headers=_key(key))
+        item = result["item"]
+        if (not isinstance(item, dict) or item.get("item_id") != item_id or item.get("status") != "APPROVED"
+                or item.get("action_hash") != expected_action_hash or not result["session_id"]
+                or item.get("session_id") != result["session_id"] or not result.get("execution_run_id")
+                or item.get("approval_run_id") != result["execution_run_id"]):
+            raise LamposError(502, "Invalid inbox approval receipt", "invalid_response")
+        return result
+
+    def dismiss_inbox_item(self, item_id: str) -> InboxActionResponse:
+        path = f"{self.api_prefix}/inbox/{_id(item_id)}/dismiss"
+        result = self._request_json(InboxActionResponse, "POST", path)
+        item = result["item"]
+        if (not isinstance(item, dict) or item.get("item_id") != item_id or item.get("status") != "DISMISSED"
+                or result.get("execution_run_id") or not result["session_id"] or item.get("session_id") != result["session_id"]):
+            raise LamposError(502, "Invalid inbox dismissal receipt", "invalid_response")
+        return result
+
+    listInbox = list_inbox
+    approveInboxItem = approve_inbox_item
+    dismissInboxItem = dismiss_inbox_item
+    createMemoryEvidence = create_memory_evidence
+    listMemoryEvidence = list_memory_evidence
 
     def connector_catalog(self) -> ConnectorCatalog:
         return self._request_json(ConnectorCatalog, "GET", "/v1/connectors")

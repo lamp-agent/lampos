@@ -56,6 +56,7 @@ type memoryStudioState struct {
 	cores     map[coreBlockKey]MemoryCoreBlock
 	salience  map[string]int
 	forgotten map[string]struct{}
+	anchors   map[evidenceKey][]api.EvidenceAnchor
 }
 
 func (m *Memory) studioStateLocked() *memoryStudioState {
@@ -64,6 +65,7 @@ func (m *Memory) studioStateLocked() *memoryStudioState {
 			cores:     make(map[coreBlockKey]MemoryCoreBlock),
 			salience:  make(map[string]int),
 			forgotten: make(map[string]struct{}),
+			anchors:   make(map[evidenceKey][]api.EvidenceAnchor),
 		}
 	}
 	return m.studio
@@ -148,7 +150,8 @@ func (m *Memory) WriteMemoryCore(ctx context.Context, owner api.Scope, agentID s
 // StudioMemoryRecord pairs an active memory fact with its salience score.
 type StudioMemoryRecord struct {
 	harness.Memory
-	Salience int `json:"salience"`
+	Salience      int `json:"salience"`
+	EvidenceCount int `json:"evidence_count,omitempty"`
 }
 
 func normalizeStudioKind(raw string) (string, error) {
@@ -169,6 +172,15 @@ func storedStudioKind(kind string) string {
 		return harness.MemorySemantic
 	}
 	return kind
+}
+
+func (m *Memory) studioSalienceLocked(id string) int {
+	if m.studio != nil {
+		if score, ok := m.studio.salience[id]; ok {
+			return score
+		}
+	}
+	return 5
 }
 
 // ListFacts returns active memories belonging solely to owner, filtered by query and kind.
@@ -211,13 +223,7 @@ func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kin
 		if q != "" && !strings.Contains(strings.ToLower(f.Fact), q) && !strings.Contains(strings.ToLower(f.AgentID), q) {
 			continue
 		}
-		sal := 5
-		if m.studio != nil {
-			if s, ok := m.studio.salience[f.ID]; ok {
-				sal = s
-			}
-		}
-		out = append(out, StudioMemoryRecord{Memory: f, Salience: sal})
+		out = append(out, StudioMemoryRecord{Memory: f, Salience: m.studioSalienceLocked(f.ID), EvidenceCount: len(m.evidenceLocked(owner, f.ID))})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].ValidFrom.Equal(out[j].ValidFrom) {
@@ -322,6 +328,7 @@ func (m *Memory) DeleteFact(ctx context.Context, owner api.Scope, id string) err
 		}
 		delete(m.facts, next)
 		delete(st.salience, next)
+		delete(st.anchors, evidenceKey{owner, next})
 		st.forgotten[next] = struct{}{}
 		pending = append(pending, copies[next]...)
 	}
@@ -425,12 +432,6 @@ func (m *Memory) deriveGraphLocked(owner api.Scope) ([]MemoryGraphEntity, []Memo
 				AgentID:       f.AgentID,
 			})
 		}
-		sal := 5.0
-		if m.studio != nil {
-			if s, ok := m.studio.salience[f.ID]; ok {
-				sal = float64(s)
-			}
-		}
 		vf := f.ValidFrom
 		if vf.IsZero() {
 			vf = time.Now().UTC()
@@ -441,7 +442,7 @@ func (m *Memory) deriveGraphLocked(owner api.Scope) ([]MemoryGraphEntity, []Memo
 			TargetEntityID: targetID,
 			Relation:       strings.ToLower(k),
 			Fact:           f.Fact,
-			Weight:         sal,
+			Weight:         float64(m.studioSalienceLocked(f.ID)),
 			ValidFrom:      vf,
 			ValidTo:        f.ValidTo,
 		})
@@ -459,9 +460,10 @@ func (m *Memory) ConsolidateStudio(ctx context.Context, owner api.Scope) (int, e
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	var owned []harness.Memory
 	for _, f := range m.facts {
-		if f.Owner != owner || f.SupersededAt != nil {
+		if f.Owner != owner || f.SupersededAt != nil || f.ValidFrom.After(now) || (f.ValidTo != nil && !now.Before(*f.ValidTo)) {
 			continue
 		}
 		owned = append(owned, f)
@@ -470,15 +472,38 @@ func (m *Memory) ConsolidateStudio(ctx context.Context, owner api.Scope) (int, e
 		if !owned[i].ValidFrom.Equal(owned[j].ValidFrom) {
 			return owned[i].ValidFrom.After(owned[j].ValidFrom)
 		}
+		a, b := owned[i].IngestedAt, owned[j].IngestedAt
+		if a == nil || b == nil {
+			if a != b {
+				return a != nil
+			}
+		} else if !a.Equal(*b) {
+			return a.After(*b)
+		}
 		return owned[i].ID > owned[j].ID
 	})
 	type factKey struct{ text, scope, agent, kind string }
 	seen := make(map[factKey]string)
-	now := time.Now().UTC()
 	consolidated := 0
 	for _, f := range owned {
-		key := factKey{text: strings.ToLower(strings.TrimSpace(f.Fact)), scope: f.Scope, agent: f.AgentID, kind: storedStudioKind(f.Kind)}
+		text := strings.Join(strings.Fields(strings.ToLower(f.Fact)), " ")
+		if strings.HasSuffix(text, "。") {
+			text = strings.TrimSuffix(text, "。")
+		} else {
+			text = strings.TrimSuffix(text, ".")
+		}
+		if text == "" {
+			continue
+		}
+		key := factKey{text: text, scope: f.Scope, agent: f.AgentID, kind: storedStudioKind(f.Kind)}
 		if winner := seen[key]; winner != "" {
+			current := m.facts[winner]
+			if current.SourceSessionID == "" && f.SourceSessionID != "" {
+				current.SourceSessionID, current.SourceStart, current.SourceEnd = f.SourceSessionID, f.SourceStart, f.SourceEnd
+				m.facts[winner] = current
+			}
+			m.studioStateLocked().salience[winner] = max(m.studioSalienceLocked(winner), m.studioSalienceLocked(f.ID))
+			m.mergeEvidenceLocked(owner, f.ID, winner)
 			f.SupersededAt, f.SupersededByID, f.RetractionReason = &now, winner, "duplicate"
 			m.facts[f.ID] = f
 			consolidated++

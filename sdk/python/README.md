@@ -121,6 +121,29 @@ elif choice == "yes":
 
 The optional `reason` takes a `FeedbackReason` literal. Omit it for an unclassified rating. Explicit `None`, empty strings and unsupported values raise `ValueError`. The first accepted reason is fixed. Repeating the vote with a different reason raises `LamposError` with `status == 409`. See the [five choices and retry rules](../README.md#give-feedback-without-copying-conversations).
 
+## Review the global inbox
+
+Use the owner's personal client. Omit `status` to include reports and past decisions. Show the owner the draft, prompt, connector and account before asking for approval.
+
+```python
+from uuid import uuid4
+
+pending = client.list_inbox(status="PENDING_APPROVAL", limit=10)
+for proposal in pending["items"]:
+    print(proposal["title"], proposal["summary"], proposal["urgency"])
+    print(proposal.get("target_connector"), proposal.get("target_account_label"))
+    print(proposal.get("foreground_prompt"), proposal["draft_payload"])
+    choice = input("Approve and run, dismiss or skip? ")
+    if choice == "approve" and proposal.get("action_hash"):
+        key = str(uuid4())
+        result = client.approve_inbox_item(proposal["item_id"], proposal["action_hash"], idempotency_key=key)
+        print(result["execution_run_id"])
+    elif choice == "dismiss":
+        client.dismiss_inbox_item(proposal["item_id"])
+```
+
+Keep the item ID, reviewed hash and key together for retries. If the response is lost, the same request recovers the foreground run. On HTTP 409, refresh the inbox before asking for another decision.
+
 ## Search Memory Bank
 
 ```python
@@ -132,6 +155,21 @@ previous = [item for item in page["items"] if "superseded_at" in item]
 ```
 
 Use `valid` for facts in effect during the period, `recorded` for ingestion time and `evidence` for conversation time. Check `page["evidence_time_available"]` before interpreting empty evidence results. Each window spans at most 366 days and excludes its end. Omit `history` for current facts. Deleted memories stay hidden.
+
+## Attach a source
+
+Use a current memory ID and the URI and SHA-256 digest from the source artifact. For a PDF, provide the one-based page number and an optional quote.
+
+```python
+anchor = client.create_memory_evidence({
+    "memory_id": memory_id, "artifact_uri": artifact_uri, "content_sha256": sha256,
+    "modality": "document_page", "mime_type": "application/pdf", "title": "Launch plan",
+    "page_number": 3, "quote_excerpt": "Launch in April",
+})
+sources = client.list_memory_evidence(memory_id)["items"]
+```
+
+For `image_region`, pass normalized `bbox_json` coordinates as `[x, y, width, height]`. For `audio_video_span`, supply `start_ms` and `end_ms`. An `artifact_chunk` needs only the source reference, digest, memory ID and modality. Forgetting the memory hides its sources.
 
 ## Publish and evaluate a private Agent
 
@@ -243,7 +281,7 @@ This checks the format and nonnegative range. Use a known value with `json_equal
 
 - Supply `modified_args` only with `MODIFY_AND_APPROVE`. Only `REJECT` accepts the `feedback` argument on an approval decision. Decisions and cancellation return the current run.
 - Use `attachment_ids`, `canvas_selection`, `response_directives`, `mode` or `overrides` for message options. The Gateway rejects arbitrary metadata.
-- `steer_session` and `trigger_evolution` generate an idempotency key. To handle application-level retries, create it once and reuse `idempotency_key=key` with the same input. An evolution key must be a lowercase UUID. Campaign fields include `campaign_id` and `rollout_status`.
+- `steer_session`, `approve_inbox_item` and `trigger_evolution` generate an idempotency key. To handle application-level retries, create it once and reuse `idempotency_key=key` with the same input. An evolution key must be a lowercase UUID. Campaign fields include `campaign_id` and `rollout_status`.
 - `start_call()` requests a voice call on the primary session. Use `start_call(mode="VIDEO_CALL", transport="auto")` for video with negotiated transport. Omit `sync_call_context` to inherit the server setting. Keep the resulting access ticket private.
 - `connector_catalog()` distinguishes configured providers from supported ones. Each connection has `id` and `account_label`.
 - `fork_session` returns the original `session_id` and a separate `child_session_id`. Use `preview_rewind` and pass `expected_revision` and `expected_head_seq_no` to a subsequent write. After an uncertain result, use `get_timeline_operation` with the original operation ID.

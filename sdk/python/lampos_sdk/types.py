@@ -197,6 +197,80 @@ class MemoryPage(TypedDict):
     evidence_time_available: bool
 
 
+class _EvidenceSource(TypedDict):
+    memory_id: str
+    modality: Literal["document_page", "image_region", "audio_video_span", "artifact_chunk"]
+    artifact_uri: str
+    content_sha256: str
+
+
+class _EvidenceLocation(_EvidenceSource, total=False):
+    page_number: int
+    bbox_json: list[float]
+    start_ms: int
+    end_ms: int
+
+
+class CreateMemoryEvidenceRequest(_EvidenceLocation, total=False):
+    mime_type: str
+    title: str
+    quote_excerpt: str
+
+
+class EvidenceAnchor(_EvidenceLocation):
+    evidence_id: str
+    mime_type: str
+    title: str
+    quote_excerpt: str
+    created_at: str
+
+
+class MemoryEvidencePage(TypedDict):
+    items: list[EvidenceAnchor]
+
+
+InboxStatus = Literal["INFO_ONLY", "PENDING_APPROVAL", "APPROVED", "DISMISSED", "EXPIRED"]
+
+
+class _InboxAction(TypedDict, total=False):
+    action_kind: Literal["foreground_task", "connector_action"]
+    target_connector: str
+    target_account_label: str
+    foreground_prompt: str
+    action_hash: str
+    approval_run_id: str
+    expires_at: str
+    decided_at: str
+
+
+class ProactiveInboxItem(_InboxAction):
+    item_id: str
+    session_id: str
+    source_run_id: str
+    agent_id: str
+    agent_version: int
+    title: str
+    summary: str
+    urgency: Literal["LOW", "NORMAL", "HIGH"]
+    status: InboxStatus
+    draft_payload: dict[str, Any]
+    source_events: list[str]
+    created_at: str
+
+
+class InboxPage(TypedDict):
+    items: list[ProactiveInboxItem]
+
+
+class _InboxExecution(TypedDict, total=False):
+    execution_run_id: str
+
+
+class InboxActionResponse(_InboxExecution):
+    item: ProactiveInboxItem
+    session_id: str
+
+
 class _Expiration(TypedDict, total=False):
     expires_at: str
 

@@ -129,6 +129,9 @@ type rankedMemory struct {
 	rrf      float64
 	salience float64
 	sourceID string
+	vector   float64
+	ppr      float64
+	score    float64
 }
 
 func graphSeedNames(text string) []string {
@@ -167,8 +170,9 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 	if text == "" {
 		text = q.Text
 	}
-	text = text[:min(len(text), 8192)]
 	names := graphSeedNames(text)
+	terms := boundedTerms(text)
+	names = append(names, terms...)
 	var embedding any
 	if len(q.Embedding) == 1536 {
 		var err error
@@ -180,7 +184,7 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 	if len(names) == 0 && embedding == nil {
 		return nil, nil
 	}
-	args := append(scopeArgs(s, global), pq.Array(names), pq.Array(boundedTerms(text)), q.IncludeSupersededHistory, s.DotID)
+	args := append(scopeArgs(s, global), pq.Array(names), pq.Array(terms), q.IncludeSupersededHistory, s.DotID)
 	args = append(args, rangeArgs(q.Range)...)
 	rows, err := tx.QueryContext(ctx, graphNeighborhood, append(args, embedding)...)
 	if err != nil {
@@ -208,9 +212,10 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 		return nil, err
 	}
 	ranked := make([]rankedMemory, 0, len(edges))
-	for pos, i := range rankGraph(edges) {
+	for pos, match := range rankGraph(edges) {
+		i := match.index
 		e := edges[i]
-		ranked = append(ranked, rankedMemory{Memory: e.memory, rrf: reciprocalRank(pos + 1), sourceID: sourceIDs[i]})
+		ranked = append(ranked, rankedMemory{Memory: e.memory, rrf: reciprocalRank(pos + 1), sourceID: sourceIDs[i], ppr: match.score})
 	}
 	return ranked, nil
 }
@@ -222,10 +227,15 @@ type graphNeighbor struct {
 	weight float64
 }
 
+type graphMatch struct {
+	index int
+	score float64
+}
+
 // rankGraph applies personalized PageRank to the bounded undirected
 // neighborhood. Direction is retained on the evidence, while recall can reach
 // a subject from its object. Redistribute dangling mass to the query seeds.
-func rankGraph(edges []graphEdge) []int {
+func rankGraph(edges []graphEdge) []graphMatch {
 	nodes := make(map[string]int, maxGraphNodes)
 	neighbors := make([][]graphNeighbor, 0, maxGraphNodes)
 	seeds := make([]bool, 0, maxGraphNodes)
@@ -298,18 +308,22 @@ func rankGraph(edges []graphEdge) []int {
 		}
 		current, next = next, current
 	}
-	edgeScore := func(i int) float64 {
+	ranked := make([]graphMatch, 0, len(positions))
+	for _, i := range positions {
 		e := edges[i]
-		return current[nodes[e.sourceID]] + current[nodes[e.targetID]]
+		mass := current[nodes[e.sourceID]] + current[nodes[e.targetID]]
+		if mass > 0 {
+			ranked = append(ranked, graphMatch{i, mass})
+		}
 	}
-	return slices.DeleteFunc(slices.SortedStableFunc(slices.Values(positions), func(i, j int) int {
-		a, b := edgeScore(i), edgeScore(j)
+	slices.SortFunc(ranked, func(a, b graphMatch) int {
 		switch {
-		case a > b:
+		case a.score > b.score:
 			return -1
-		case a < b:
+		case a.score < b.score:
 			return 1
 		}
-		return strings.Compare(edges[i].memory.ID, edges[j].memory.ID)
-	}), func(i int) bool { return edgeScore(i) == 0 })
+		return strings.Compare(edges[a.index].memory.ID, edges[b.index].memory.ID)
+	})
+	return ranked
 }

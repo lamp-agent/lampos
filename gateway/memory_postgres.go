@@ -99,7 +99,7 @@ func scanPgStudioItem(row interface{ Scan(...any) error }) (studioItem, error) {
 	var item studioItem
 	var evidence studioEvidence
 	err := row.Scan(&item.ID, &item.Scope, &item.AgentID, &item.Kind, &item.Fact, &item.Salience, &item.ValidFrom, &item.IngestedAt,
-		&item.SupersededAt, &item.Merged, &evidence.SessionID, &evidence.Start, &evidence.End)
+		&item.SupersededAt, &item.Merged, &evidence.SessionID, &evidence.Start, &evidence.End, &item.EvidenceCount)
 	if evidence.SessionID != "" {
 		item.Evidence = &evidence
 	}
@@ -113,7 +113,9 @@ func (s *service) pgStudioList(ctx context.Context, owner api.Scope, query, kind
 	digest := sha256.Sum256([]byte(owner.TenantID))
 	// Match harness/memory.factRange before applying the page limit.
 	rows, err := s.db.QueryContext(ctx, `WITH owner AS (`+pgStudioOwner+`)
- SELECT `+pgStudioItemFields+` FROM owner JOIN memories m USING(dot_id)
+ SELECT `+pgStudioItemFields+`,(SELECT count(*) FROM memory_evidence_anchors a
+   WHERE a.tenant_id=$10 AND a.user_id=$2 AND a.memory_id=m.id::text AND a.forgotten_at IS NULL)
+ FROM owner JOIN memories m USING(dot_id)
  WHERE m.forgotten_at IS NULL AND ($6::boolean OR m.superseded_at IS NULL) AND ($4='' OR m.memory_kind=$4)
  AND ($3='' OR strpos(lower(m.content),lower($3))>0 OR strpos(lower(COALESCE(m.agent_id,'')),lower($3))>0)
  AND ($7::text='' OR
@@ -122,7 +124,7 @@ func (s *service) pgStudioList(ctx context.Context, owner api.Scope, query, kind
    ($7='evidence' AND EXISTS (SELECT 1 FROM session_events ev JOIN sessions ss ON ss.id=ev.session_id
      WHERE ss.dot_id=m.dot_id AND ev.session_id=m.source_session_id AND ev.seq_no BETWEEN m.source_start_seq AND m.source_end_seq
        AND ev.created_at>=$8 AND ev.created_at<$9)))
- ORDER BY m.valid_from DESC,m.id DESC LIMIT $5`, digest[:], owner.UserID, query, kind, limit, history, window.Axis, window.From, window.Until)
+ ORDER BY m.valid_from DESC,m.id DESC LIMIT $5`, digest[:], owner.UserID, query, kind, limit, history, window.Axis, window.From, window.Until, owner.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +147,7 @@ func (s *service) pgStudioCreate(ctx context.Context, f harness.Memory, salience
 		item, err = scanPgStudioItem(tx.QueryRowContext(ctx, `INSERT INTO memories AS m
  (id,dot_id,scope,agent_id,memory_kind,content,salience,valid_from,normalized_search)
  VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,clock_timestamp(),$8)
- RETURNING `+pgStudioItemFields, f.ID, dot, f.Scope, f.AgentID, f.Kind, f.Fact, salience, strings.Join(memory.LexicalTerms(f.Fact), " ")))
+ RETURNING `+pgStudioItemFields+`,0`, f.ID, dot, f.Scope, f.AgentID, f.Kind, f.Fact, salience, strings.Join(memory.LexicalTerms(f.Fact), " ")))
 		return err
 	})
 	return item, err
@@ -166,7 +168,10 @@ func (s *service) pgStudioDelete(ctx context.Context, owner api.Scope, id string
  UPDATE memories m SET forgotten_at=statement_timestamp(),
    superseded_at=coalesce(m.superseded_at,greatest(m.valid_from,statement_timestamp()))
  FROM forgotten f WHERE m.dot_id=$2 AND m.id=f.id RETURNING m.id
-) SELECT id FROM closed WHERE id=$1`, id, dot).Scan(&deleted)
+), retired AS (
+ UPDATE memory_evidence_anchors a SET forgotten_at=clock_timestamp()
+ FROM closed c WHERE a.tenant_id=$3 AND a.user_id=$4 AND a.memory_id=c.id::text AND a.forgotten_at IS NULL
+) SELECT id FROM closed WHERE id=$1`, id, dot, owner.TenantID, owner.UserID).Scan(&deleted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrNotFound
 		}
@@ -175,25 +180,16 @@ func (s *service) pgStudioDelete(ctx context.Context, owner api.Scope, id string
 }
 
 func (s *service) pgStudioConsolidate(ctx context.Context, owner api.Scope) (int, error) {
-	var count int64
+	var count int
 	err := s.withPgStudioOwner(ctx, owner, "", func(tx *sql.Tx, _, dot string) error {
-		result, err := tx.ExecContext(ctx, `WITH ranked AS (
- SELECT id,first_value(id) OVER (PARTITION BY scope,agent_id,memory_kind,
-   lower(regexp_replace(content,'^[[:space:]]+|[[:space:]]+$','','g'))
- ORDER BY valid_from DESC,id DESC) AS winner
- FROM memories WHERE dot_id=$1 AND superseded_at IS NULL)
- UPDATE memories m SET superseded_at=now(),superseded_by_id=r.winner,retraction_reason='duplicate'
- FROM ranked r WHERE m.dot_id=$1 AND m.id=r.id AND r.id<>r.winner AND m.superseded_at IS NULL`, dot)
-		if err != nil {
-			return err
-		}
-		count, err = result.RowsAffected()
+		var err error
+		count, err = memory.ConsolidateOwnerFacts(ctx, tx, owner, dot)
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		err = nil // A principal without a live Dot has no active facts to consolidate.
 	}
-	return int(count), err
+	return count, err
 }
 
 func (s *service) pgStudioGraph(ctx context.Context, owner api.Scope, query string, limit int) (studioGraph, error) {
