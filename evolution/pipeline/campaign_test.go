@@ -18,8 +18,8 @@ import (
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/miner"
 	"github.com/lamp-agent/lampos/evolution/mutator"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -163,12 +163,12 @@ func TestCampaignCrystallizesSkillAndGradesIndependentAnchor(t *testing.T) {
 	cas := skillbundle.NewMemory()
 	arch := &architectureFixture{}
 	model := &editingFixture{}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("edit-fixture", model)
+	env.Trial = env.Trial.WithChatFixture("edit-fixture", model)
 	w := Worker{ID: "test-worker", LeaseTTL: time.Minute, Store: ck,
 		Miner: miner.Miner{Harvest: func(ctx context.Context, s wire.Signal) (eval.Case, error) {
 			// The second attempt completed after the user's correction.

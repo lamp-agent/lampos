@@ -16,8 +16,8 @@ import (
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/pipeline"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/lamp-agent/lampos/scheduler"
 )
@@ -94,12 +94,12 @@ func TestPostgresAgentSuiteDiagnosticOnly(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO friction_signals(id,user_id,agent_id,agent_version,session_id,run_id,kind) VALUES('waiting',$1,$2,1,$3,$4,'USER_REWIND')", a.user, a.agent, a.sid, run); err != nil {
 		t.Fatal(err)
 	}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("suite", &suiteReplay{})
+	env.Trial = env.Trial.WithChatFixture("suite", &suiteReplay{})
 	worker := pipeline.Worker{ID: "diagnosis", Store: s, Miner: noDiagnosticTraining{t}, Mutator: noDiagnosticTraining{t},
 		Arena: arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))}
 	for i, rows := range [][]wire.AgentSuiteCase{
@@ -360,12 +360,12 @@ func completeAgentSuiteForApproval(t *testing.T, db *sql.DB, s *Postgres, a fund
 		l.Campaign.FeedbackGate != c.FeedbackGate || len(l.Cases) > 0 || len(l.Signals) > 0 {
 		t.Fatal("suite-only admission", err)
 	}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("suite", &suiteReplay{publishUnverified: c.FeedbackGate&wire.RequireIncorrectBriefing != 0})
+	env.Trial = env.Trial.WithChatFixture("suite", &suiteReplay{publishUnverified: c.FeedbackGate&wire.RequireIncorrectBriefing != 0})
 	engine := arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))
 	l.Campaign.TrainingPartition = arena.ConversationPartition
 	q := wire.ArenaRequest{CampaignID: c.ID, AgentID: a.agent, Owner: a.scope, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline, Policy: c.Policy, AgentSuite: l.AgentSuite, TrainingPartition: l.Campaign.TrainingPartition}
@@ -496,12 +496,12 @@ func checkPersonalScoreBinding(t *testing.T, withHoldout bool) {
 	if err != nil || len(cs) != 2 || cs[0].Version != 2 || cs[1].Version != 3 {
 		t.Fatal("proposals", err)
 	}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("suite", &suiteReplay{})
+	env.Trial = env.Trial.WithChatFixture("suite", &suiteReplay{})
 	engine := arena.New(env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy))
 	q := wire.ArenaRequest{CampaignID: c.ID, AgentID: a.agent, Owner: a.scope, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline, Policy: c.Policy,
 		TrainingPartition: l.Campaign.TrainingPartition, Cases: rows, CandidateVersion: 2, Candidate: cs[0].Blueprint}

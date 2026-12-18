@@ -10,7 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/benchmarks/adapters/taubench"
 	"github.com/lamp-agent/lampos/eval"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -52,9 +52,9 @@ func tauHistory(h []taubench.Message) []providers.Message {
 	}
 	return out
 }
-func tauDriver(ctx context.Context, dir string, env *gateway.EvalEnvironment) (taubench.Driver, error) {
+func tauDriver(ctx context.Context, dir string, env *evalhost.EvalEnvironment) (taubench.Driver, error) {
 	d := taubench.Driver{DatasetDir: dir}
-	agent := env.Native
+	agent := env.Native()
 	if env.Chat == nil {
 		agent = agent.WithChatFixture("tau-scripted-candidate", tauFixtureChat{})
 	}

@@ -77,19 +77,19 @@ func TestNativeToolFixtureIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := eval.EpisodeRequest{AgentTarget: eval.AgentTarget{AgentID: id, AgentVersion: 1}, Input: selected.Input, CaseID: c.ID, Category: selected.Category}
-	d, err := NewNativeEvalDriver(NativeEvalOptions{agent: &snap, fixture: fixtureProbeModel{}, checkAgent: func(context.Context) error { return nil }})
+	d, err := NewTrialDriver(TrialOptions{agent: &snap, fixture: fixtureProbeModel{}, checkAgent: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.RunEpisode(ctx, request); !errors.Is(err, api.ErrForbidden) {
 		t.Fatalf("unscoped fixture: %v", err)
 	}
-	d.opts.arena = true
-	d.opts.profiles.Primary.Tools = []string{"other_catalog_choice"}
+	d.Options.arena = true
+	d.Options.Profiles.Primary.Tools = []string{"other_catalog_choice"}
 	if _, err := d.RunEpisode(ctx, request); !errors.Is(err, api.ErrUnauthorizedForAgent) {
 		t.Fatalf("denied catalog: %v", err)
 	}
-	d.opts.profiles.Primary.Tools = nil
+	d.Options.Profiles.Primary.Tools = nil
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)

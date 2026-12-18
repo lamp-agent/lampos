@@ -150,10 +150,10 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 	ledger := s.trialLedger(c)
 	// A suppressed briefing charges its local decision exactly once.
 	ledger.fixtureTools = hasTools || briefing
-	driver, err := NewNativeEvalDriver(NativeEvalOptions{
+	driver, err := NewTrialDriver(TrialOptions{
 		creatorTrial: true, toolContinuationMode: mode,
 		trialQuota: ledger, trialLimits: s.config.Quota, trialCost: &cost,
-		Storage: "hermetic", agent: &snap, profiles: profiles, checkAgent: check,
+		Storage: "hermetic", agent: &snap, Profiles: profiles, checkAgent: check,
 		Chat: func(ctx context.Context, role providers.Role) (providers.ChatProvider, error) {
 			if err := check(ctx); err != nil {
 				return nil, err

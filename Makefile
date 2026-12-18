@@ -68,7 +68,7 @@ cross-build:
 .PHONY: plugin-e2e
 plugin-e2e:
 	go test -race -count=1 ./pkg/plugin/... ./harness/middleware ./scheduler/adapters ./app/enrichers ./internal/archtest
-	go test -race -count=1 -run 'Plugin|Middleware|CompiledToolPack|AppInventory|RuntimeEnricher|TriggerAdapterHotInstall|SchedulerPublishesTriggerHealth|BusinessTriggerUsesOnlyCurrentApplicationPackage' ./gateway ./app ./cmd/lamp-app ./harness/engine ./scheduler ./providers/... ./computer/...
+	go test -race -count=1 -run 'Plugin|Middleware|CompiledToolPack|AppInventory|RuntimeEnricher|TriggerAdapterHotInstall|SchedulerPublishesTriggerHealth|BusinessTriggerUsesOnlyCurrentApplicationPackage' ./gateway ./internal/evalhost ./app ./cmd/lamp-app ./harness/engine ./scheduler ./providers/... ./computer/...
 
 .PHONY: observability-e2e
 observability-e2e:
@@ -88,7 +88,7 @@ specialists-primary-e2e:
 	@test -n "$$LAMP_TEST_ARENA_SEPARATE_DSN" && test -n "$$LAMP_TEST_POSTGRES_DSN" && test -n "$$LAMP_TEST_VALKEY_ADDR" && test -n "$$LAMP_TEST_S3_ENDPOINT" && test -n "$$LAMP_TEST_S3_BUCKET" && test -n "$$LAMP_TEST_S3_ACCESS_KEY" && test -n "$$LAMP_TEST_S3_SECRET_KEY" || { echo 'Configure a disposable PostgreSQL primary with the current schema, a separate evaluation database, Valkey and S3 for specialist verification.' >&2; exit 1; }
 	go run ./cmd/lamp-eval specialists --baseline-check
 	go test -race -count=1 ./benchmarks/specialists ./harness/catalog ./harness/registry
-	go test -race -count=1 -p 1 -v -run 'Phase28|Specialist|SystemDelegation|PlatformDelegation|PlatformRelease' ./gateway ./harness/store ./harness/engine ./cmd/lamp-eval ./internal/evolved ./evolution/...
+	go test -race -count=1 -p 1 -v -run 'Phase28|Specialist|SystemDelegation|PlatformDelegation|PlatformRelease' ./gateway ./internal/evalhost ./harness/store ./harness/engine ./cmd/lamp-eval ./internal/evolved ./evolution/...
 
 .PHONY: planes-fuzz
 # Each target gets its own bounded mutation run. Unit and race tests also
@@ -104,4 +104,4 @@ resilience-e2e:
 	@test -n "$$LAMP_TEST_POSTGRES_DSN" && test -n "$$LAMP_TEST_VALKEY_ADDR" && test -n "$$LAMP_TEST_S3_ENDPOINT" && test -n "$$LAMP_TEST_S3_REGION" && test -n "$$LAMP_TEST_S3_BUCKET" && test -n "$$LAMP_TEST_S3_ACCESS_KEY" && test -n "$$LAMP_TEST_S3_SECRET_KEY" || { echo 'Configure disposable PostgreSQL, Valkey and S3 services as described in docs/RUNBOOK_INCIDENT_AND_DEGRADATION.md.' >&2; exit 1; }
 	go run ./cmd/lamp-eval drill --format json
 	go test -race -count=1 -p 1 ./pkg/resilience/... ./api/traffic ./eval/drills ./internal/archtest
-	go test -race -count=1 -p 1 -run 'Drill|Defcon|DEFCON|Shadow|Chaos' ./cmd/lamp-eval ./gateway ./pkg/outbox ./pkg/identity ./providers ./app ./app/enrichers ./harness/engine ./harness/store ./harness/quota ./computer/hands ./scheduler
+	go test -race -count=1 -p 1 -run 'Drill|Defcon|DEFCON|Shadow|Chaos' ./cmd/lamp-eval ./internal/evalhost ./gateway ./pkg/outbox ./pkg/identity ./providers ./app ./app/enrichers ./harness/engine ./harness/store ./harness/quota ./computer/hands ./scheduler

@@ -41,7 +41,7 @@ jobs:
       - name: Verify architecture and local resilience controls
         run: go test -race -count=1 ./internal/archtest ./pkg/resilience/...
       - name: Exercise gateway concurrency, isolation, and goroutine cleanup
-        run: go test -race -count=1 -run 'Test(PublicDEFCONOperator|PublicDrill.*|ResilienceDrillScorecard|StaticSyntheticBearerRequiresSignedCompartment)$' ./gateway
+        run: go test -race -count=1 -run 'Test(PublicDEFCONOperator|PublicDrill.*|ResilienceDrillScorecard|StaticSyntheticBearerRequiresSignedCompartment)$' ./gateway ./internal/evalhost
       - name: Exercise dispatch, outbox, cache, and CLI drill paths
         run: >-
           go test -race -count=1

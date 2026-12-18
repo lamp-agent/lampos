@@ -90,7 +90,7 @@ func verifySeparateArenaDatabase(ctx context.Context, primary, arena *sql.DB) er
 // revision in the source user's registry.
 func (e *EvalEnvironment) ArenaDrivers(catalog registry.Store, cas skills.BundlePublisher, managerPolicy func(context.Context, api.Scope, string) (evo.Policy, error)) func(context.Context, api.Scope, eval.AgentTarget, json.RawMessage) (eval.EpisodeDriver, error) {
 	return func(ctx context.Context, owner api.Scope, target eval.AgentTarget, raw json.RawMessage) (eval.EpisodeDriver, error) {
-		if e == nil || e.Native == nil || catalog == nil || cas == nil || managerPolicy == nil || owner.Validate() != nil || !target.Valid() || target.AgentID == "" || len(raw) > 2<<20 {
+		if e == nil || e.Trial == nil || catalog == nil || cas == nil || managerPolicy == nil || owner.Validate() != nil || !target.Valid() || target.AgentID == "" || len(raw) > 2<<20 {
 			return nil, api.ErrInvalid
 		}
 		authorize := func(ctx context.Context, revision int) (registry.Snapshot, error) {
@@ -151,7 +151,7 @@ func (e *EvalEnvironment) ArenaDrivers(catalog registry.Store, cas skills.Bundle
 		if err != nil {
 			return nil, fmt.Errorf("resolve immutable arena skills: %w", err)
 		}
-		opts := e.Native.opts
+		opts := e.Trial.Options
 		opts.agent = &source
 		opts.agentSkills = mounted
 		opts.arena = true
@@ -167,7 +167,7 @@ func (e *EvalEnvironment) ArenaDrivers(catalog registry.Store, cas skills.Bundle
 				return e.scratchAgentSchema(ctx, o, s, true)
 			}
 		}
-		return &NativeEvalDriver{opts: opts}, nil
+		return &TrialDriver{Options: opts}, nil
 	}
 }
 
@@ -246,17 +246,17 @@ func sameTrialVersion(a, b registry.Version) bool {
 	return ok && reflect.DeepEqual(a, b)
 }
 
-func (e *nativeEpisode) replayCapabilities() (tools, mounts []string) {
+func (e *EvalTrial) replayCapabilities() (tools, mounts []string) {
 	if e.fixtures != nil {
 		return slices.Clone(e.fixtures.catalog.names), []string{}
 	}
 	tools = slices.Clone(replayTools)
 	mounts = []string{}
-	if e.opts.arena && e.opts.agent != nil {
+	if e.Options.arena && e.Options.agent != nil {
 		// Only documentation and references are readable; no computer or
 		// skill-script execution handle is attached to a harvested trial.
 		tools = append(tools, "load_skills")
-		for _, skill := range e.opts.agent.Version.MountedSkills {
+		for _, skill := range e.Options.agent.Version.MountedSkills {
 			mounts = append(mounts, skill.SkillName)
 		}
 	}

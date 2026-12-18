@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 )
 
 func drillCommand(ctx context.Context, args []string, out, log io.Writer) error {
@@ -21,7 +21,7 @@ func drillCommand(ctx context.Context, args []string, out, log io.Writer) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	card := gateway.ResilienceDrillLab().Run(ctx)
+	card := evalhost.ResilienceDrillLab().Run(ctx)
 	if err := export(*path, out, func(w io.Writer) error { return card.Write(w, *format) }); err != nil {
 		return err
 	}

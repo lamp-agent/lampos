@@ -55,7 +55,7 @@ func TestSpecialistFixedNativeAnchorsMeasureBothRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native, err = gateway.NewNativeEvalDriver(gateway.NativeEvalOptions{DefaultModel: "metered", Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+	env.Trial, err = gateway.NewTrialDriver(gateway.TrialOptions{DefaultModel: "metered", Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
 		return meteredAnchorFixture{}, nil
 	}})
 	if err != nil {

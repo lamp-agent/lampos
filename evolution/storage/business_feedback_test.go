@@ -15,9 +15,9 @@ import (
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/mutator"
 	"github.com/lamp-agent/lampos/evolution/pipeline"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -339,12 +339,12 @@ func testBusinessFeedbackFrozenThroughTakeover(t *testing.T, scenario string) {
 		return rows[0]
 	}
 	c := snapshot(wire.Queued)
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("vote", &suiteReplay{})
+	env.Trial = env.Trial.WithChatFixture("vote", &suiteReplay{})
 	driver := env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy)
 	arch := &voteArchitect{t: t, expected: expected}
 	resolve := func(_ context.Context, role providers.Role) (providers.ChatProvider, error) {

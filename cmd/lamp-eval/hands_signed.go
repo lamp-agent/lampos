@@ -16,12 +16,12 @@ import (
 	wire "github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/benchmarks/adapters/osworld"
 	"github.com/lamp-agent/lampos/eval"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 )
 
 type leasedEvalHands struct {
 	*wire.Client
-	authority *gateway.EvalHandsAuthority
+	authority *evalhost.EvalHandsAuthority
 }
 
 func (c *leasedEvalHands) CloseEval(ctx context.Context, owner api.Scope, session, run string) error {
@@ -105,7 +105,7 @@ func configureSignedHands(d *osworld.Driver, origin string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	authority, err := gateway.OpenEvalHandsAuthority(idle, maximum)
+	authority, err := evalhost.OpenEvalHandsAuthority(idle, maximum)
 	if err != nil {
 		return nil, err
 	}

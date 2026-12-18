@@ -1,4 +1,4 @@
-"""Rehearse 0030 -> 0034 and 0034 -> current upgrades against a fresh disposable PostgreSQL 17."""
+"""Rehearse upgrades through 0042 and rolling binary compatibility on disposable PostgreSQL 17."""
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ TESTS = {
     "TestUpgrade0039BriefingReviews",
     "TestUpgrade0039ManagedEventReceipts",
     "TestUpgrade0040BriefingContentVerdicts",
+    "TestUpgrade0041FencesInboxAndEvidence",
+    "TestPostgresSchemaCompatibility",
     "TestMemoryForgetMigrationProtectsLegacyRows",
 }
 
@@ -50,7 +52,7 @@ def main():
         settings = dict(env, LAMP_TEST_POSTGRES_DSN=f"postgres://postgres:{password}@{address}/upgrade?sslmode=disable")
         # A skipped or renamed test must not pass a release gate.
         result = subprocess.run(
-            ["go", "test", "-json", "-count=1", "-p", "3", "./gateway",
+            ["go", "test", "-json", "-count=1", "-p", "3", "./gateway", "./pkg/lifecycle",
              "-run", "^(" + "|".join(sorted(TESTS)) + ")$"],
             env=settings, cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=600,
         )

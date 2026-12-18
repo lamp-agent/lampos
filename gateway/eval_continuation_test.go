@@ -85,7 +85,7 @@ func TestEmbeddedToolReplayUsesRuntimeMode(t *testing.T) {
 
 func TestToolTrialRejectsSharedQueue(t *testing.T) {
 	for _, repo := range []store.Repository{store.NewMemory(), store.NewPostgres(nil)} {
-		e := nativeEpisode{repo: repo, opts: NativeEvalOptions{Repository: repo, agent: &registry.Snapshot{}, arena: true, checkAgent: func(context.Context) error { return nil }}}
+		e := EvalTrial{Repository: repo, Options: TrialOptions{Repository: repo, agent: &registry.Snapshot{}, arena: true, checkAgent: func(context.Context) error { return nil }}}
 		var cfg engine.Config
 		if err := e.configureFixtureQueue(&cfg); err == nil || cfg.Durable != nil {
 			t.Fatal("admitted fixture on shared store")
@@ -184,8 +184,8 @@ func TestCreatorToolContinuationReceipts(t *testing.T) {
 				if err := env.VerifyArenaIsolation(ctx, s.db); err != nil {
 					t.Fatal(err)
 				}
-				env.Native.opts.toolContinuationMode = mode
-				env.Native.opts.Chat = cl.chatFor
+				env.Trial.Options.toolContinuationMode = mode
+				env.Trial.Options.Chat = cl.chatFor
 				bind := env.ArenaDrivers(s.agents, skillbundle.NewMemory(), func(context.Context, api.Scope, string) (wire.Policy, error) { return wire.Policy{Enabled: true}, nil })
 				cases, err := claim.suite.TargetedCases()
 				var selected eval.Case

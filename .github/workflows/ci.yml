@@ -196,7 +196,7 @@ jobs:
           LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
           LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
         run: |
-          go test -p 1 -race -count=1 -v ./computer/lifecycle ./computer/scheduler ./eval/storage ./evolution/storage ./harness/store ./harness/engine ./gateway \
+          go test -p 1 -race -count=1 -v ./computer/lifecycle ./computer/scheduler ./eval/storage ./evolution/storage ./harness/store ./harness/engine ./gateway ./internal/evalhost ./pkg/lifecycle \
             -run '^TestPostgres|^TestSharedTenantRateLimitAcrossTwoGateways$|^TestBrowserWorkflow|^TestBrowserEvolution|^TestSpeculativeHoldAcrossReplicas$|^TestSpeculativeNodePressure$|^TestDraftRecallPostgresValkeyAcrossReplicas$|^TestRunOutboxAtomicDeliveryAndDelegatedCorrelation$|^TestOutboxPostgres|^TestLongMemEvalPostgresValkey$|^TestNativePostgres|^TestNativePlatformBusinessAndPulsePostgres$|^TestSwarm|^TestValkeyRewindSameHeadLateFill$|^TestMissionOwnerFleetProjection$'
           go test -p 1 -race -count=1 -v ./scheduler/... ./harness/memory ./harness/quota ./gateway/preview
           go test -race -count=1 -v ./gateway -run '^(TestInteropMCPValkey|TestMCPValkey|TestPublicDrillAcrossReplicas|TestSharedDrill|TestEdgeDiscovery)'

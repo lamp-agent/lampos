@@ -70,12 +70,12 @@ func fixtureTools(s registry.Snapshot, profiles ProfileConfig, cases []wire.Agen
 // Build a private evaluation copy before installing anything in the trial
 // registry. A fixture run has neither live transports nor executable mounts.
 // Never change the driver's published revision, including across concurrent K.
-func (d *NativeEvalDriver) fixtureDriver(in *replayInput) (*NativeEvalDriver, error) {
-	if (!d.opts.arena && !d.opts.creatorTrial) || d.opts.agent == nil || d.opts.checkAgent == nil {
+func (d *TrialDriver) fixtureDriver(in *replayInput) (*TrialDriver, error) {
+	if (!d.Options.arena && !d.Options.creatorTrial) || d.Options.agent == nil || d.Options.checkAgent == nil {
 		return nil, api.ErrForbidden
 	}
-	snap := *d.opts.agent
-	catalog, err := fixtureTools(snap, d.opts.profiles, in.ToolFixtures, len(in.Followups)+1, in.OfferTools)
+	snap := *d.Options.agent
+	catalog, err := fixtureTools(snap, d.Options.Profiles, in.ToolFixtures, len(in.Followups)+1, in.OfferTools)
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +83,8 @@ func (d *NativeEvalDriver) fixtureDriver(in *replayInput) (*NativeEvalDriver, er
 	return d.isolatedTrial(catalog.names), nil
 }
 
-func (d *NativeEvalDriver) isolatedTrial(names []string) *NativeEvalDriver {
-	snap := *d.opts.agent
+func (d *TrialDriver) isolatedTrial(names []string) *TrialDriver {
+	snap := *d.Options.agent
 	// The same sanitized revision is materialized in a private SQL schema
 	// when using the PostgreSQL Arena. Those grants are non-null arrays.
 	snap.Version.RemoteTools = []api.RemoteToolSpec{}
@@ -93,15 +93,15 @@ func (d *NativeEvalDriver) isolatedTrial(names []string) *NativeEvalDriver {
 	snap.Version.MountedSkills = []registry.MountedSkill{}
 	snap.Version.SandboxPolicy = registry.NoSandbox
 	snap.Version.HarnessDefaults.CodeModeEnabled = false
-	opts := d.opts
+	opts := d.Options
 	opts.agent = &snap
 	opts.agentSkills = nil
 	opts.Plugins = nil
-	return &NativeEvalDriver{opts: opts}
+	return &TrialDriver{Options: opts}
 }
 
 type fixtureReplay struct {
-	ep                *nativeEpisode
+	ep                *EvalTrial
 	catalog           fixtureCatalog
 	calls             []wire.AgentToolFixture
 	mu                sync.Mutex
@@ -170,33 +170,33 @@ func (q *fixtureQueue) bind(ctx context.Context, _ store.Run) (context.Context, 
 	return ctx, func() { q.finished <- nil }
 }
 
-// Each episode created by NativeEvalDriver.episode has its own registry and
+// Each episode created by TrialDriver.episode has its own registry and
 // queue. Never allow a fixture to claim work from the general evaluation DB.
-func (e *nativeEpisode) configureFixtureQueue(cfg *engine.Config) error {
-	if e.opts.agent == nil || (!e.opts.creatorTrial && !e.opts.arena) || e.opts.checkAgent == nil {
+func (e *EvalTrial) configureFixtureQueue(cfg *engine.Config) error {
+	if e.Options.agent == nil || (!e.Options.creatorTrial && !e.Options.arena) || e.Options.checkAgent == nil {
 		return api.ErrForbidden
 	}
-	switch e.repo.(type) {
+	switch e.Repository.(type) {
 	case *store.Memory:
-		if e.opts.Repository != nil {
+		if e.Options.Repository != nil {
 			return api.ErrForbidden
 		}
 	case *store.Postgres:
-		if e.opts.scratchAgent == nil || e.repo == e.opts.Repository {
+		if e.Options.scratchAgent == nil || e.Repository == e.Options.Repository {
 			return api.ErrForbidden
 		}
 	default:
 		return api.ErrForbidden
 	}
 	cfg.DisableUserQuestions = true
-	q := &fixtureQueue{RunStore: e.repo.(store.RunStore), submitted: make(chan store.Run), finished: make(chan error, 1)}
+	q := &fixtureQueue{RunStore: e.Repository.(store.RunStore), submitted: make(chan store.Run), finished: make(chan error, 1)}
 	e.trialQueue = q
 	cfg.Durable, cfg.MaxWorkers, cfg.BindClaim = q, 1, q.bind
 	if e.fixtures == nil {
 		// A briefing has no tool loop or private provider replay.
 		return nil
 	}
-	switch e.opts.toolContinuationMode {
+	switch e.Options.toolContinuationMode {
 	case "", continuationDisabled:
 		return nil
 	case continuationCheckpoint:
@@ -210,8 +210,8 @@ func (e *nativeEpisode) configureFixtureQueue(cfg *engine.Config) error {
 	}
 }
 
-func (e *nativeEpisode) fixtureTurn(ctx context.Context, prompt string) error {
-	submitted, err := e.h.SubmitRun(ctx, e.owner, e.session.ID, newUUID(), engine.TurnInput{Text: prompt, Overrides: e.overrides})
+func (e *EvalTrial) fixtureTurn(ctx context.Context, prompt string) error {
+	submitted, err := e.Harness.SubmitRun(ctx, e.Owner, e.Session.ID, newUUID(), engine.TurnInput{Text: prompt, Overrides: e.Overrides})
 	if err != nil {
 		return err
 	}
@@ -225,9 +225,9 @@ func (e *nativeEpisode) fixtureTurn(ctx context.Context, prompt string) error {
 	return nil
 }
 
-func (e *nativeEpisode) awaitTrial(ctx context.Context, submitted store.Run) (store.Run, error) {
+func (e *EvalTrial) awaitTrial(ctx context.Context, submitted store.Run) (store.Run, error) {
 	q := e.trialQueue
-	e.durableRunID = submitted.ID
+	e.DurableRunID = submitted.ID
 	select {
 	case <-ctx.Done():
 		return store.Run{}, ctx.Err()
@@ -241,11 +241,11 @@ func (e *nativeEpisode) awaitTrial(ctx context.Context, submitted store.Run) (st
 			return store.Run{}, err
 		}
 	}
-	run, err := q.GetRun(ctx, e.owner, submitted.ID)
+	run, err := q.GetRun(ctx, e.Owner, submitted.ID)
 	if err != nil {
 		return store.Run{}, err
 	}
-	if run.ID != submitted.ID || run.Owner != e.owner || run.SessionID != e.session.ID || run.Origin != submitted.Origin {
+	if run.ID != submitted.ID || run.Owner != e.Owner || run.SessionID != e.Session.ID || run.Origin != submitted.Origin {
 		return store.Run{}, api.ErrForbidden
 	}
 	return run, nil
@@ -264,7 +264,7 @@ func (t *fixtureReplay) currentTurn() int {
 }
 
 func (t *fixtureReplay) List(ctx context.Context, owner api.Scope) ([]providers.ToolDefinition, error) {
-	if owner != t.ep.owner {
+	if owner != t.ep.Owner {
 		return nil, api.ErrForbidden
 	}
 	return slices.Clone(t.catalog.defs), ctx.Err()
@@ -273,17 +273,17 @@ func (t *fixtureReplay) List(ctx context.Context, owner api.Scope) ([]providers.
 // This local operation only reads synthetic test data. There is no dispatch
 // path to a remote implementation, even for a simulated write.
 func (t *fixtureReplay) SideEffect(ctx context.Context, owner api.Scope, name string) (api.SideEffectClass, error) {
-	if owner != t.ep.owner || !slices.Contains(t.catalog.names, name) {
+	if owner != t.ep.Owner || !slices.Contains(t.catalog.names, name) {
 		return api.ExternalMutation, api.ErrForbidden
 	}
 	return api.ReadOnly, ctx.Err()
 }
 
 func (t *fixtureReplay) Invoke(ctx context.Context, owner api.Scope, c providers.ToolCall) (json.RawMessage, error) {
-	if owner != t.ep.owner || c.ID == "" {
+	if owner != t.ep.Owner || c.ID == "" {
 		return nil, api.ErrForbidden
 	}
-	if err := t.ep.opts.checkAgent(ctx); err != nil {
+	if err := t.ep.Options.checkAgent(ctx); err != nil {
 		return nil, err
 	}
 	t.mu.Lock()
@@ -291,7 +291,7 @@ func (t *fixtureReplay) Invoke(ctx context.Context, owner api.Scope, c providers
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	step := t.ep.currentStep()
+	step := t.ep.CurrentStep()
 	if step < 1 {
 		return nil, api.ErrInvalid
 	}
@@ -305,12 +305,12 @@ func (t *fixtureReplay) Invoke(ctx context.Context, owner api.Scope, c providers
 			if !t.ready(i, step) {
 				// Only the evaluator sees the distinction. A blocked call
 				// never consumes a result or reveals a future stage.
-				t.ep.observe(eval.ToolStageBlockedEvent, receipt)
+				t.ep.Observe(eval.ToolStageBlockedEvent, receipt)
 				break
 			}
 		}
 		t.matchedAt[i] = step
-		t.ep.observe(eval.ToolExecutedEvent, receipt)
+		t.ep.Observe(eval.ToolExecutedEvent, receipt)
 		return json.RawMessage(f.Result), nil
 	}
 	// A wrong call is a measured miss, not an infrastructure outage. Do not
@@ -365,5 +365,5 @@ func (t *fixtureReplay) finish() {
 		}
 	}
 	ep.mu.Unlock()
-	ep.observe(eval.ToolFixtureEvent, count)
+	ep.Observe(eval.ToolFixtureEvent, count)
 }

@@ -32,7 +32,7 @@ func (e *EvalEnvironment) scratchAgentSchema(ctx context.Context, owner api.Scop
 			<-e.scratchSlots
 		}
 	}()
-	db, rescue, drop, err := openEvalSchema(ctx, e.Native.opts.CrashPostgresDSN, arena)
+	db, rescue, drop, err := openEvalSchema(ctx, e.Trial.Options.CrashPostgresDSN, arena)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (e *EvalEnvironment) scratchAgentSchema(ctx context.Context, owner api.Scop
 	return db, nil
 }
 
-// db belongs exclusively to the trial schema just created by isolatedEvalSchema.
+// db belongs exclusively to the trial schema just created by openEvalSchema.
 func importEvalVersion(ctx context.Context, db *sql.DB, o api.Scope, s registry.Snapshot) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

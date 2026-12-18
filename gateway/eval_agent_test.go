@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -56,13 +55,13 @@ func TestEvalRunsAuthorizedCurrentAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			peer := api.Scope{TenantID: owner.TenantID, UserID: "other"}
-			if _, err := env.selectCatalogAgent(ctx, catalog, peer, cur.AgentID, 0); !errors.Is(err, registry.ErrNotFound) {
+			if _, err := env.SelectCatalogAgent(ctx, catalog, peer, cur.AgentID, 0); !errors.Is(err, registry.ErrNotFound) {
 				t.Fatal("foreign private agent", err)
 			}
-			if _, err := env.selectCatalogAgent(ctx, catalog, owner, cur.AgentID, 1); !errors.Is(err, api.ErrConflict) {
+			if _, err := env.SelectCatalogAgent(ctx, catalog, owner, cur.AgentID, 1); !errors.Is(err, api.ErrConflict) {
 				t.Fatal("stale revision", err)
 			}
-			target, err := env.selectCatalogAgent(ctx, catalog, owner, cur.AgentID, 0)
+			target, err := env.SelectCatalogAgent(ctx, catalog, owner, cur.AgentID, 0)
 			if err != nil || target.AgentVersion != 2 {
 				t.Fatal(target, err)
 			}
@@ -71,31 +70,31 @@ func TestEvalRunsAuthorizedCurrentAgent(t *testing.T) {
 			}
 			for range 2 {
 				trial, cancel := context.WithCancel(ctx)
-				ep, err := env.Native.episode(trial, eval.EpisodeRequest{AgentTarget: target})
+				ep, err := env.Trial.BeginTrial(trial, eval.EpisodeRequest{AgentTarget: target})
 				if err != nil {
 					cancel()
 					t.Fatal(err)
 				}
-				if ep.owner == owner || ep.session.AgentID != cur.AgentID || ep.session.Kind != harness.Task {
+				if ep.Owner == owner || ep.Session.AgentID != cur.AgentID || ep.Session.Kind != harness.Task {
 					cancel()
-					t.Fatal("source/session isolation", ep.session)
+					t.Fatal("source/session isolation", ep.Session)
 				}
 				var request providers.ChatRequest
-				ep.onRequest = func(req providers.ChatRequest) { request = req }
-				if err := ep.openReplay(trial, ep.overrides, nil); err != nil {
+				ep.OnRequest = func(req providers.ChatRequest) { request = req }
+				if err := ep.openReplay(trial, ep.Overrides, nil); err != nil {
 					cancel()
 					t.Fatal(err)
 				}
-				profile, err := ep.h.ResolveExecutionSpec(trial, ep.session, ep.overrides)
+				profile, err := ep.Harness.ResolveExecutionSpec(trial, ep.Session, ep.Overrides)
 				if err != nil || profile.IFCPolicy != draft.IFCPolicy || !profile.BlockUnaligned || !slices.Equal(profile.AllowedEgressDomains, draft.AllowedEgressDomains) {
 					cancel()
 					t.Fatal("trial lost the selected Agent's IFC policy", err)
 				}
-				if err := ep.turn(trial, "What is the evidence?"); err != nil {
+				if err := ep.Turn(trial, "What is the evidence?"); err != nil {
 					cancel()
 					t.Fatal(err)
 				}
-				result, err := ep.result()
+				result, err := ep.Result()
 				cancel()
 				if err != nil || result.AgentTarget != target {
 					t.Fatal(result.AgentTarget, err)
@@ -116,56 +115,4 @@ func TestEvalRunsAuthorizedCurrentAgent(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Exercise the CLI environment's read-only catalog path, including authentication
-// scope and optimistic revision checks, against the PostgreSQL registry.
-func TestEvalSelectsPrivateDeploymentAgent(t *testing.T) {
-	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("LAMP_TEST_POSTGRES_DSN")
-		if dsn == "" {
-			t.Skip("deployment registry integration fixture required")
-		}
-		db, err := sql.Open("postgres", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		owner := api.Scope{TenantID: "eval-source-" + newUUID(), UserID: "author"}
-		ctx := t.Context()
-		r := store.NewPostgres(db)
-		if _, _, err = r.EnsureDot(ctx, owner); err != nil {
-			t.Fatal(err)
-		}
-		catalog := r.AgentRegistry()
-		id := "eval-" + strings.ReplaceAll(newUUID(), "-", "")
-		if _, err = catalog.Create(ctx, owner, registry.Definition{ID: id, Visibility: registry.Private}, registry.Version{SystemPrompt: "Use only case evidence."}); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("LAMP_EVAL_AGENT_DRIVER", "postgres")
-		t.Setenv("LAMP_EVAL_AGENT_DSN", dsn)
-		t.Setenv("LAMP_EVAL_TENANT_ID", owner.TenantID)
-		t.Setenv("LAMP_EVAL_USER_ID", "foreign-user")
-		env, err := OpenEvalEnvironment(ctx, "", "hermetic")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer env.Close()
-		if _, err := env.SelectAgent(ctx, id, 1); !errors.Is(err, registry.ErrNotFound) {
-			t.Fatal("foreign private agent", err)
-		}
-		t.Setenv("LAMP_EVAL_USER_ID", owner.UserID)
-		got, err := env.SelectAgent(ctx, id, 1)
-		if err != nil || got.AgentID != id || got.AgentVersion != 1 {
-			t.Fatal(got, err)
-		}
-		s, err := env.Native.NewChatSession(ctx, eval.EpisodeRequest{AgentTarget: got})
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := s.Turn(ctx, "Summarize the evidence.")
-		if err != nil || result.AgentTarget != got {
-			t.Fatal(result.AgentTarget, err)
-		}
-	})
 }

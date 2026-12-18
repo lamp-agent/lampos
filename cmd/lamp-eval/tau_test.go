@@ -11,13 +11,13 @@ import (
 	"github.com/lamp-agent/lampos/benchmarks/adapters/taubench"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/runner"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
 func TestTauCLIUsesRealHarnessWithBothCandidateOutcomes(t *testing.T) {
 	for _, configured := range []bool{false, true} {
-		env, err := gateway.OpenEvalEnvironment(t.Context(), "", "hermetic")
+		env, err := evalhost.OpenEvalEnvironment(t.Context(), "", "hermetic")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -31,10 +31,7 @@ func TestTauCLIUsesRealHarnessWithBothCandidateOutcomes(t *testing.T) {
 				return closed, nil
 			}
 			env.Chat = resolve
-			env.Native, err = gateway.NewNativeEvalDriver(gateway.NativeEvalOptions{Chat: resolve, DefaultModel: "lying-candidate"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			env.Trial.Options.Chat, env.Trial.Options.DefaultModel = resolve, "lying-candidate"
 		}
 		d, err := tauDriver(t.Context(), "", env)
 		if err != nil {
@@ -86,7 +83,7 @@ func TestTauCLIUsesRealHarnessWithBothCandidateOutcomes(t *testing.T) {
 type lyingTauChat struct{}
 
 func TestTauUserSimulatorActuallyUsesConfiguredRole(t *testing.T) {
-	env, err := gateway.OpenEvalEnvironment(t.Context(), "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(t.Context(), "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,10 +100,7 @@ func TestTauUserSimulatorActuallyUsesConfiguredRole(t *testing.T) {
 		}
 		return tauFixtureChat{}, nil
 	}
-	env.Native, err = gateway.NewNativeEvalDriver(gateway.NativeEvalOptions{Chat: env.Chat, ModelForRole: env.ModelForRole})
-	if err != nil {
-		t.Fatal(err)
-	}
+	env.Trial.Options.Chat, env.Trial.Options.ModelForRole = env.Chat, env.ModelForRole
 	d, err := tauDriver(t.Context(), "", env)
 	if err != nil {
 		t.Fatal(err)

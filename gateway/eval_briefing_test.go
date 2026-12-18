@@ -104,13 +104,13 @@ func TestCreatorJobBriefingDecisions(t *testing.T) {
 
 func TestBriefingRejectsUnpinnedOrMixedInput(t *testing.T) {
 	req := eval.EpisodeRequest{Input: json.RawMessage(`{"scenario":"harvested","prompt":"read","event_payload":"{}"}`)}
-	d := &NativeEvalDriver{}
+	d := &TrialDriver{}
 	if _, err := d.RunEpisode(t.Context(), req); !errors.Is(err, api.ErrForbidden) {
 		t.Fatal("unrestricted driver accepted an event", err)
 	}
-	d.opts.creatorTrial = true
-	d.opts.agent = &registry.Snapshot{}
-	d.opts.checkAgent = func(context.Context) error { t.Fatal("invalid case reached execution"); return api.ErrForbidden }
+	d.Options.creatorTrial = true
+	d.Options.agent = &registry.Snapshot{}
+	d.Options.checkAgent = func(context.Context) error { t.Fatal("invalid case reached execution"); return api.ErrForbidden }
 	for _, additional := range []string{`"history":[]`, `"expect_suppressed":true`, `"answer":"secret"`, `"tool_fixtures":[]`, `"overrides":{}`} {
 		req.Input = json.RawMessage(`{"scenario":"harvested","prompt":"read","event_payload":"{}",` + additional + `}`)
 		if _, err := d.RunEpisode(t.Context(), req); !errors.Is(err, api.ErrInvalid) {

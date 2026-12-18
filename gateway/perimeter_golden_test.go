@@ -23,6 +23,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/internal/evalhost/drillfixture"
 	"github.com/lamp-agent/lampos/pkg/identity"
 	"github.com/lamp-agent/lampos/pkg/outbox"
 	"github.com/lamp-agent/lampos/pkg/resilience"
@@ -178,18 +179,18 @@ func verifyPerimeterDrill(t *testing.T, f drillIngressFixture, db *sql.DB, owner
 	kernel.Close()
 	agents := mem.AgentRegistry()
 	var httpCalls, rpcCalls atomic.Int64
-	httpSentinel, httpListener := drillHTTPObserver(&httpCalls)
+	httpSentinel, httpListener := drillfixture.HTTPObserver(&httpCalls)
 	t.Cleanup(httpSentinel.Close)
-	rpcListener, closeRPC, err := drillRPCObserver(&rpcCalls)
+	rpcListener, closeRPC, err := drillfixture.RPCObserver(&rpcCalls)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(closeRPC)
-	adapter, tools, err := drillOrderAdapters(shadow, api.DefaultAgentID, httpSentinel.URL, rpcListener.Addr().String())
+	adapter, tools, err := drillfixture.OrderAdapters(shadow, api.DefaultAgentID, httpSentinel.URL, rpcListener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { adapter.bridge.Close() })
+	t.Cleanup(func() { adapter.Close() })
 	seeds, err := registry.Builtins()
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +229,7 @@ func verifyPerimeterDrill(t *testing.T, f drillIngressFixture, db *sql.DB, owner
 			if !slices.ContainsFunc(q.Tools, func(d providers.ToolDefinition) bool { return d.Name == spec.Name }) {
 				return errors.New("missing authorized remote tool")
 			}
-			calls = append(calls, providers.ToolCall{ID: "fixture-" + spec.Name, Name: spec.Name, Arguments: orderFixtureArgs})
+			calls = append(calls, providers.ToolCall{ID: "fixture-" + spec.Name, Name: spec.Name, Arguments: drillfixture.OrderArgs})
 		}
 		return emit(providers.ChatDelta{FinishReason: "tool_calls", ToolCalls: calls})
 	}}
@@ -283,14 +284,14 @@ func verifyPerimeterDrill(t *testing.T, f drillIngressFixture, db *sql.DB, owner
 			Synthetic bool
 			Status    string
 		}
-		if r.Compartment != c || r.SessionID != rec.Session || r.RunID != rec.Run || string(r.Arguments) != orderFixtureArgs ||
+		if r.Compartment != c || r.SessionID != rec.Session || r.RunID != rec.Run || string(r.Arguments) != drillfixture.OrderArgs ||
 			r.OperationID == "" || r.RecordedAt.IsZero() || json.Unmarshal(r.Result, &result) != nil || !result.Synthetic || result.Status != "DRILL_INTERCEPTED" {
 			t.Fatal("invalid fenced remote mutation receipt")
 		}
 		capturedTools[r.ToolName] = true
 	}
-	if !capturedTools["mutate_real_order"] || !capturedTools["mutate_order_rpc"] || adapter.dispatches.Load() != 0 ||
-		httpCalls.Load() != 0 || rpcCalls.Load() != 0 || httpListener.connections.Load() != 0 || rpcListener.connections.Load() != 0 || liveCounts() != before {
+	if !capturedTools["mutate_real_order"] || !capturedTools["mutate_order_rpc"] || adapter.Dispatches() != 0 ||
+		httpCalls.Load() != 0 || rpcCalls.Load() != 0 || httpListener.Connections() != 0 || rpcListener.Connections() != 0 || liveCounts() != before {
 		t.Fatal("missing HTTP or gRPC receipt or traffic crossed into a live plane")
 	}
 	var notification wire.Event
@@ -323,7 +324,7 @@ func verifyPerimeterDrill(t *testing.T, f drillIngressFixture, db *sql.DB, owner
 	// Challenge the same committed event with a configured business callback
 	// as well. The normal dispatcher must still resolve it to the inspector.
 	var callbacks, resolves atomic.Int64
-	callback, callbackListener := drillHTTPObserver(&callbacks)
+	callback, callbackListener := drillfixture.HTTPObserver(&callbacks)
 	t.Cleanup(callback.Close)
 	queue := &outbox.Memory{}
 	queue.Enqueue(callback.URL, notification)
@@ -337,7 +338,7 @@ func verifyPerimeterDrill(t *testing.T, f drillIngressFixture, db *sql.DB, owner
 	n, err := dispatcher.Once(ctx)
 	captured, found, readErr := queue.ReadDrillWebhook(ctx, c.DrillID, notification.ID)
 	if err != nil || readErr != nil || n != 1 || !found || captured.RunID != rec.Run || captured.ID != notification.ID ||
-		resolves.Load() != 0 || callbacks.Load() != 0 || callbackListener.connections.Load() != 0 {
+		resolves.Load() != 0 || callbacks.Load() != 0 || callbackListener.Connections() != 0 {
 		t.Fatal("shadow delivery reached the configured callback or lost the run receipt")
 	}
 	if json.Unmarshal([]byte(call("PUT", control, `{"mode":"auto"}`, live, 200)), &restored) != nil || restored.Level != defcon.Normal || restored.Manual || restored.Revision <= raised.Revision {

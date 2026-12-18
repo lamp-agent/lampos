@@ -209,7 +209,7 @@ func TestEvalHTTPHarvestReloadsRunsAndComparesWithoutPrivateIdentifiers(t *testi
 	if err != nil || len(cases) != 1 || cases[0].ID != harvested.ID {
 		t.Fatal("native reload failed", err)
 	}
-	d, err := NewNativeEvalDriver(NativeEvalOptions{Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
+	d, err := NewTrialDriver(TrialOptions{Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
 		return providers.Loopback{}, nil
 	}})
 	if err != nil {

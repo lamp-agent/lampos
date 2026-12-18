@@ -15,8 +15,8 @@ import (
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/mutator"
 	"github.com/lamp-agent/lampos/evolution/pipeline"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -122,13 +122,13 @@ func TestPostgresIntermediateTurnRecoveryAndPromotion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
 	chat := &stagedChat{}
-	env.Native = env.Native.WithChatFixture("stages", chat)
+	env.Trial = env.Trial.WithChatFixture("stages", chat)
 	driver := env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy)
 	arch := &stagedArchitect{t: t}
 	worker := pipeline.Worker{ID: "first", Store: lostFixtureScore{s}, Miner: noDiagnosticTraining{t}, Mutator: mutator.Service{Resolve: func(_ context.Context, role providers.Role) (providers.ChatProvider, error) {

@@ -6,22 +6,35 @@ import (
 	"errors"
 )
 
-const PostgreSQLVersion = 41
+const PostgreSQLVersion = 42
 
 var ErrSchemaUnavailable = errors.New("database schema watermark unavailable")
 var ErrSchemaMismatch = errors.New("database schema differs from the binary")
 
-// CheckSchema pins the database and projection to the release used by this binary.
-// Resolve all sentinels in the current namespace, including isolated evaluation
-// schemas whose search path also contains a populated public schema.
-func CheckSchema(ctx context.Context, db interface {
+type schemaQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, driver string) error {
+}
+
+// CheckSchema verifies this binary's schema requirements, including when an
+// additive migration has advanced the database during a rolling deployment.
+func CheckSchema(ctx context.Context, db schemaQuerier, driver string) error {
+	return CheckSchemaVersion(ctx, db, driver, PostgreSQLVersion)
+}
+
+// CheckSchemaVersion checks the compatibility window and the catalog objects
+// required by the specified release. Only releases with known sentinels can
+// be checked. Resolve every object locally even when public is on search_path.
+func CheckSchemaVersion(ctx context.Context, db schemaQuerier, driver string, binaryVersion int) error {
 	if driver != "postgres" {
 		return errors.New("unsupported database schema")
 	}
+	if binaryVersion < 41 || binaryVersion > PostgreSQLVersion {
+		return ErrSchemaMismatch
+	}
 	// A NULL column requires only the named table. Keep these as explicit
 	// pairs so adding a column never relies on updating a second row count.
+	// Read the floor through the row's JSON representation so older schemas
+	// without that column still report a mismatch instead of a query error.
 	const query = `WITH required(rel, col) AS (VALUES
     ('lamp_schema_version','version'), ('sessions',NULL), ('agent_versions',NULL),
     ('platform_agent_releases',NULL), ('evolution_canary_enrollments','business_app_id'),
@@ -47,6 +60,33 @@ func CheckSchema(ctx context.Context, db interface {
     ('agent_eval_jobs','agent_version'), ('agent_eval_jobs','suite_version'),
     ('agent_eval_jobs','suite_sha256'), ('agent_eval_jobs','case_results'),
     ('agent_eval_jobs','lease_epoch')
+    UNION ALL
+    SELECT * FROM (VALUES
+        ('lamp_schema_version','min_binary_version'),
+        ('session_write_fences','tenant_id'), ('session_write_fences','user_id'),
+        ('session_write_fences','session_id'), ('session_write_fences','holder_id'),
+        ('session_write_fences','fence_epoch'), ('session_write_fences','acquired_at'),
+        ('session_write_fences','expires_at'),
+        ('proactive_inbox_items','tenant_id'), ('proactive_inbox_items','user_id'),
+        ('proactive_inbox_items','item_id'), ('proactive_inbox_items','session_id'),
+        ('proactive_inbox_items','source_run_id'), ('proactive_inbox_items','agent_id'),
+        ('proactive_inbox_items','agent_version'), ('proactive_inbox_items','title'),
+        ('proactive_inbox_items','summary'), ('proactive_inbox_items','urgency'),
+        ('proactive_inbox_items','status'), ('proactive_inbox_items','action_kind'),
+        ('proactive_inbox_items','target_connector'), ('proactive_inbox_items','target_account_label'),
+        ('proactive_inbox_items','draft_payload'), ('proactive_inbox_items','source_events'),
+        ('proactive_inbox_items','action_hash'), ('proactive_inbox_items','approval_run_id'),
+        ('proactive_inbox_items','created_at'), ('proactive_inbox_items','expires_at'),
+        ('proactive_inbox_items','decided_at'),
+        ('memory_evidence_anchors','tenant_id'), ('memory_evidence_anchors','user_id'),
+        ('memory_evidence_anchors','evidence_id'), ('memory_evidence_anchors','memory_id'),
+        ('memory_evidence_anchors','modality'), ('memory_evidence_anchors','artifact_uri'),
+        ('memory_evidence_anchors','mime_type'), ('memory_evidence_anchors','title'),
+        ('memory_evidence_anchors','page_number'), ('memory_evidence_anchors','bbox_json'),
+        ('memory_evidence_anchors','start_ms'), ('memory_evidence_anchors','end_ms'),
+        ('memory_evidence_anchors','quote_excerpt'), ('memory_evidence_anchors','content_sha256'),
+        ('memory_evidence_anchors','forgotten_at'), ('memory_evidence_anchors','created_at')
+    ) v42 WHERE $1 >= 42
 ), guards(rel, trigger_name) AS (VALUES
     ('memories','forget_memory_evidence'), ('owner_mcp_servers','guard_mcp_generation'),
     ('tenant_apps','fence_developer_app'),
@@ -62,6 +102,12 @@ func CheckSchema(ctx context.Context, db interface {
     ('evolution_briefing_reviews','evolution_briefing_reviews_pkey',true),
     ('evolution_briefing_reviews','evolution_briefing_campaign',false),
     ('evolution_briefing_reviews','evolution_briefing_pending_errors',false)
+    UNION ALL
+    SELECT * FROM (VALUES
+        ('session_write_fences','session_write_fences_expires',false),
+        ('proactive_inbox_items','proactive_inbox_items_status',false),
+        ('memory_evidence_anchors','memory_evidence_anchors_memory',false)
+    ) v42 WHERE $1 >= 42
 ), required_fks(rel, col, parent_rel, on_delete, deferred) AS (VALUES
     ('evolution_briefing_reviews','run_id','agent_runs','c',false),
     ('evolution_briefing_reviews','campaign_id','evolution_campaigns','c',false),
@@ -71,7 +117,7 @@ func CheckSchema(ctx context.Context, db interface {
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname=current_schema() AND c.relkind='r'
 )
-SELECT m.version, NOT EXISTS (
+SELECT m.version, COALESCE((pg_catalog.to_jsonb(m)->>'min_binary_version')::integer, m.version), NOT EXISTS (
     SELECT FROM required r
     WHERE NOT EXISTS (
         SELECT FROM local_tables c WHERE c.relname=r.rel
@@ -120,13 +166,17 @@ SELECT m.version, NOT EXISTS (
   AND pg_catalog.to_regprocedure(format('%I.lamp_suite_inputs_distinct(jsonb)',current_schema())) IS NOT NULL
   AND pg_catalog.to_regprocedure(format('%I.lamp_business_session_authorized(uuid)',current_schema())) IS NOT NULL
 FROM lamp_schema_version m WHERE m.id=1`
-	var observed int
+	var observed, minimum int
 	var complete bool
-	if err := db.QueryRowContext(ctx, query).Scan(&observed, &complete); err != nil {
+	if err := db.QueryRowContext(ctx, query, binaryVersion).Scan(&observed, &minimum, &complete); err != nil {
 		return ErrSchemaUnavailable
 	}
-	if observed != PostgreSQLVersion || !complete {
+	if !schemaCompatible(binaryVersion, observed, minimum, complete) {
 		return ErrSchemaMismatch
 	}
 	return nil
+}
+
+func schemaCompatible(binaryVersion, observed, minimum int, complete bool) bool {
+	return minimum <= binaryVersion && binaryVersion <= observed && complete
 }

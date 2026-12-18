@@ -8,13 +8,13 @@ import (
 	"github.com/lamp-agent/lampos/benchmarks/adapters/osworld"
 	"github.com/lamp-agent/lampos/benchmarks/adapters/swebench"
 	"github.com/lamp-agent/lampos/eval"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 	"os"
 	"strings"
 )
 
-func bindSWEBench(ctx context.Context, dir string, env *gateway.EvalEnvironment, target eval.AgentTarget) (eval.SuiteLoader, eval.EpisodeDriver, eval.EpisodeGrader, func() error, error) {
+func bindSWEBench(ctx context.Context, dir string, env *evalhost.EvalEnvironment, target eval.AgentTarget) (eval.SuiteLoader, eval.EpisodeDriver, eval.EpisodeGrader, func() error, error) {
 	if !target.Valid() || target.AgentID == "" {
 		return nil, nil, nil, nil, api.ErrInvalid
 	}
@@ -31,7 +31,7 @@ func bindSWEBench(ctx context.Context, dir string, env *gateway.EvalEnvironment,
 		release()
 		return nil, nil, nil, nil, errors.New("evaluation Hands do not support SWE-bench")
 	}
-	native := env.Native
+	native := env.Native()
 	if dir == "" && env.Chat == nil {
 		native = native.WithChatFixture("swebench-miniature", sweFixtureChat{})
 	}

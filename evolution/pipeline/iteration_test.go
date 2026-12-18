@@ -11,8 +11,8 @@ import (
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/mutator"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -256,12 +256,12 @@ func iterateFromFailedTrials(t *testing.T, schema, gated bool) {
 	}
 	ck := versionedCheckpoints{&checkpointStore{lease: lease, interruptAtScore: 1}}
 	arch := &iterativeArchitect{t: t, schema: schema, gated: gated}
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("edit-fixture", &editingFixture{})
+	env.Trial = env.Trial.WithChatFixture("edit-fixture", &editingFixture{})
 	w := Worker{ID: "first", Store: ck,
 		Miner: mineFunc(func(context.Context, wire.Lease) ([]json.RawMessage, map[string]int, error) {
 			t.Fatal("remined a committed case")

@@ -26,6 +26,7 @@ import (
 	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/lamp-agent/lampos/scheduler"
 )
@@ -263,13 +264,13 @@ func TestPostgresIncompleteBrowserRunCannotSupplyOrCommitProposal(t *testing.T) 
 func TestPostgresBrowserCampaignAndDriftRepair(t *testing.T) {
 	ctx := t.Context()
 	db, a, repo, catalog, profile, base := browserCampaign(t)
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
 	model := &browserReplay{}
-	env.Native = env.Native.WithChatFixture("workflow-guide", model)
+	env.Trial = env.Trial.WithChatFixture("workflow-guide", model)
 	harvest := gateway.NewEvolutionHarvester(store.NewPostgres(db))
 	cas := skillbundle.NewMemory()
 	resolve := func(_ context.Context, role providers.Role) (providers.ChatProvider, error) {

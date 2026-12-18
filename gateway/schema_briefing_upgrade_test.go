@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/lamp-agent/lampos/pkg/lifecycle"
@@ -37,21 +36,13 @@ SELECT id,'briefing',1,'events',repeat('a',64),2,
 	return p
 }
 
-func (p upgradeProbe) rejectBriefingWrite(t *testing.T, query, state string) {
-	t.Helper()
-	_, err := p.db.ExecContext(t.Context(), query)
-	var driverErr interface{ SQLState() string }
-	if !errors.As(err, &driverErr) || driverErr.SQLState() != state {
-		t.Fatalf("expected SQLSTATE %s after %s, got %v", state, query, err)
-	}
-}
-
 func TestUpgrade0039BriefingReviews(t *testing.T) {
 	p := newBriefingUpgradeProbe(t)
 	p.rejectPartial(t, "UPDATE lamp_schema_version SET version=$1 WHERE id=1", lifecycle.PostgreSQLVersion)
 	p.migrate(40, "up", "")
 	p.expect(`SELECT count(*)=0 FROM evolution_briefing_reviews`)
 	p.migrate(41, "up", "")
+	p.migrate(42, "up", "")
 	for _, stmt := range []string{
 		"ALTER TABLE evolution_briefing_reviews RENAME COLUMN expected_decision TO missing",
 		"ALTER INDEX evolution_briefing_pending_errors RENAME TO missing",
@@ -62,6 +53,7 @@ func TestUpgrade0039BriefingReviews(t *testing.T) {
 	} {
 		p.rejectPartial(t, stmt)
 	}
+	p.migrate(42, "down", "")
 	p.migrate(41, "down", "")
 
 	// A late admission pins the event suite even after a text-only publication.
@@ -93,7 +85,7 @@ SELECT id,'shop',1 FROM agent_runs`)
 	p.run(`INSERT INTO evolution_briefing_reviews(run_id,business_app_id,agent_version,campaign_id)
 SELECT r.id,'shop',1,c.id FROM agent_runs r CROSS JOIN evolution_campaigns c WHERE c.operation_id='event-trial'`)
 
-	p.rejectBriefingWrite(t, "INSERT INTO evolution_briefing_reviews SELECT * FROM evolution_briefing_reviews", "23505")
+	p.rejectWrite(t, "INSERT INTO evolution_briefing_reviews SELECT * FROM evolution_briefing_reviews", "23505")
 	for _, fields := range []string{
 		"agent_version=0",
 		"actual_decision='publish'",
@@ -104,7 +96,7 @@ SELECT r.id,'shop',1,c.id FROM agent_runs r CROSS JOIN evolution_campaigns c WHE
 		"consumed_at=now()",
 		"actual_decision='publish',expected_decision='publish',reviewed_at=now(),consumed_at=now()",
 	} {
-		p.rejectBriefingWrite(t, "UPDATE evolution_briefing_reviews SET "+fields, "23514")
+		p.rejectWrite(t, "UPDATE evolution_briefing_reviews SET "+fields, "23514")
 	}
 	const reviewed = "rollback would discard briefing reviews"
 	p.migrate(40, "down", reviewed, `UPDATE evolution_briefing_reviews
@@ -160,17 +152,19 @@ INSERT INTO trigger_firings(trigger_id,slot_key,run_id)
  AND count(*) FILTER (WHERE seq_no=16 AND consumed_at IS NULL AND payload='{"pending":true}')=1
  AND NOT EXISTS (SELECT FROM evolution_briefing_reviews) FROM trigger_event_buffer`)
 	p.migrate(41, "up", "")
+	p.migrate(42, "up", "")
 	p.rejectPartial(t, "ALTER TABLE trigger_event_buffer RENAME COLUMN batch_size TO missing")
 	p.rejectPartial(t, "ALTER TABLE trigger_event_buffer ALTER CONSTRAINT trigger_event_buffer_run_id_fkey NOT DEFERRABLE")
 	p.rejectPartial(t, "DROP INDEX trigger_buffer_run")
+	p.migrate(42, "down", "")
 	p.migrate(41, "down", "")
 	for _, fields := range []string{
 		"run_id=NULL", "batch_size=NULL", "batch_size=0", "batch_size=33",
 		"payload='{}'", "consumed_at=NULL,payload='{}'",
 	} {
-		p.rejectBriefingWrite(t, "UPDATE trigger_event_buffer SET "+fields+" WHERE seq_no=11", "23514")
+		p.rejectWrite(t, "UPDATE trigger_event_buffer SET "+fields+" WHERE seq_no=11", "23514")
 	}
-	p.rejectBriefingWrite(t, "UPDATE trigger_event_buffer SET run_id=gen_random_uuid() WHERE seq_no=11", "23503")
+	p.rejectWrite(t, "UPDATE trigger_event_buffer SET run_id=gen_random_uuid() WHERE seq_no=11", "23503")
 	p.migrate(40, "down", "")
 	p.expect(`SELECT (SELECT count(*)=6 FROM trigger_event_buffer) AND (SELECT count(*)=2 FROM trigger_firings)
  AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='trigger_event_buffer'::regclass

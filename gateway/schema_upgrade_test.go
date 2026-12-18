@@ -120,6 +120,15 @@ func (p upgradeProbe) rejectPartial(t *testing.T, statement string, args ...any)
 	}
 }
 
+func (p upgradeProbe) rejectWrite(t *testing.T, query, state string) {
+	t.Helper()
+	_, err := p.db.ExecContext(t.Context(), query)
+	var driverErr interface{ SQLState() string }
+	if !errors.As(err, &driverErr) || driverErr.SQLState() != state {
+		t.Fatalf("expected SQLSTATE %s after %s, got %v", state, query, err)
+	}
+}
+
 // TestUpgrade0030To0034 runs the actual migration files and service startup
 // gate. The seeded approval models a v0 checkpoint without account bindings.
 func TestUpgrade0030To0034(t *testing.T) {

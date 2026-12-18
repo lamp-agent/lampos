@@ -17,8 +17,8 @@ import (
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/pipeline"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -100,7 +100,7 @@ func (s lostFixtureScore) Score(ctx context.Context, l wire.Lease, v int, card w
 	return lostFixtureReply
 }
 
-func toolFixtureEnvironment(t *testing.T, mode string) (*gateway.EvalEnvironment, wire.ToolReplayPolicy) {
+func toolFixtureEnvironment(t *testing.T, mode string) (*evalhost.EvalEnvironment, wire.ToolReplayPolicy) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "trial.yaml")
 	config := `listen: "127.0.0.1:8080"
@@ -121,7 +121,7 @@ providers:
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	env, err := gateway.OpenEvalEnvironment(t.Context(), path, "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(t.Context(), path, "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func checkToolReplayCampaign(t *testing.T, scenario string) {
 	env, replayPolicy := toolFixtureEnvironment(t, mode)
 	s = s.WithToolReplayPolicy(replayPolicy)
 	model := &fixtureChat{}
-	env.Native = env.Native.WithChatFixture("fixture", model)
+	env.Trial = env.Trial.WithChatFixture("fixture", model)
 	driver := env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy)
 	architect := &fixtureArchitect{t: t}
 	worker := pipeline.Worker{ID: "first", Store: lostFixtureScore{s}, ToolReplayPolicy: replayPolicy, Miner: noDiagnosticTraining{t}, Mutator: architect, Arena: arena.New(driver)}
@@ -286,7 +286,7 @@ func checkToolReplayCampaign(t *testing.T, scenario string) {
 			t.Fatal(err)
 		}
 	}
-	replacement.Native = replacement.Native.WithChatFixture("fixture", model)
+	replacement.Trial = replacement.Trial.WithChatFixture("fixture", model)
 	repo := NewPostgres(db).WithToolReplayPolicy(current)
 	driver = replacement.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), repo.GetPolicy)
 	worker.ID, worker.Store, worker.Arena, worker.ToolReplayPolicy = "replacement", repo, arena.New(driver), current

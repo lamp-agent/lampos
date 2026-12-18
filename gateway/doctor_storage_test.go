@@ -89,7 +89,7 @@ func TestDoctorPersistentDependencies(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
-				if _, err = tx.Exec(fmt.Sprintf("UPDATE lamp_schema_version SET version=%d WHERE id=1", v)); err != nil {
+				if _, err = tx.ExecContext(t.Context(), "UPDATE lamp_schema_version SET version=$1, min_binary_version=$1 WHERE id=1", v); err != nil {
 					t.Fatal(err)
 				}
 				if !errors.Is(lifecycle.CheckSchema(t.Context(), tx, "postgres"), lifecycle.ErrSchemaMismatch) {

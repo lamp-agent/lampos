@@ -18,7 +18,7 @@ import (
 	host "github.com/lamp-agent/lampos/computer/hands"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -36,7 +36,7 @@ func bindSuite(ctx context.Context, name, dir, config, backend string) (suiteBin
 
 func bindAgentSuite(ctx context.Context, name, dir, config, backend, id string, version int) (suiteBinding, error) {
 	var b suiteBinding
-	env, err := gateway.OpenEvalEnvironment(ctx, config, backend)
+	env, err := evalhost.OpenEvalEnvironment(ctx, config, backend)
 	if err != nil {
 		return b, err
 	}
@@ -58,12 +58,12 @@ func bindAgentSuite(ctx context.Context, name, dir, config, backend, id string, 
 	switch name {
 	case "lamp-personal-bench":
 		b.loader = personalbench.Loader{}
-		b.driver = env.Native.WithRewindFixture(host.EvaluateWorkspaceRewind)
+		b.driver = env.Native().WithRewindFixture(host.EvaluateWorkspaceRewind)
 	case "gaia":
-		suite := gaia.New(dir, env.Native.RunGAIA)
+		suite := gaia.New(dir, env.Native().RunGAIA)
 		b.loader, b.driver, b.grader = suite, suite, suite
 	case "longmemeval":
-		suite := longmemeval.New(env.Native, env.Judge != nil && dir != "")
+		suite := longmemeval.New(env.Native(), env.Judge != nil && dir != "")
 		b.loader, b.driver = suite, suite
 	case "swebench":
 		if b.target.AgentID == "" {
@@ -92,7 +92,7 @@ func bindAgentSuite(ctx context.Context, name, dir, config, backend, id string, 
 		}
 		b.close = func() error { cleanup(); return env.Close() }
 		if id != "" {
-			candidate := env.Native
+			candidate := env.Native()
 			if env.Chat == nil {
 				candidate = candidate.WithChatFixture("osworld-scripted-candidate", osworldFixtureChat{})
 			}

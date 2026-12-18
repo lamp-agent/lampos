@@ -24,6 +24,7 @@ INSERT INTO evolution_briefing_reviews(run_id,business_app_id,agent_version,
 	p.migrate(41, "up", "")
 	p.expect(`SELECT count(*)=2 AND count(content_verdict)=0 AND count(consumed_at)=1
  FROM evolution_briefing_reviews`)
+	p.migrate(42, "up", "")
 	for _, statement := range []string{
 		"ALTER TABLE evolution_briefing_reviews RENAME COLUMN content_verdict TO missing",
 		"ALTER TABLE evolution_briefing_reviews DROP CONSTRAINT briefing_review_content_verdict",
@@ -32,6 +33,7 @@ INSERT INTO evolution_briefing_reviews(run_id,business_app_id,agent_version,
 	} {
 		p.rejectPartial(t, statement)
 	}
+	p.migrate(42, "down", "")
 	// An upgrade with no content evidence is reversible, including a
 	// consumed false negative. A second upgrade must not infer a verdict.
 	p.migrate(41, "down", "")
@@ -41,7 +43,7 @@ INSERT INTO evolution_briefing_reviews(run_id,business_app_id,agent_version,
  AND attname='content_verdict' AND NOT attisdropped) FROM evolution_briefing_reviews`)
 	const published = " WHERE actual_decision='publish'"
 	const update = "UPDATE evolution_briefing_reviews SET "
-	p.rejectBriefingWrite(t, update+"consumed_at=now()"+published, "23514")
+	p.rejectWrite(t, update+"consumed_at=now()"+published, "23514")
 	p.migrate(41, "up", "")
 	for _, fields := range []string{
 		"content_verdict='other'",
@@ -52,7 +54,7 @@ INSERT INTO evolution_briefing_reviews(run_id,business_app_id,agent_version,
 		"content_verdict='correct',consumed_at=now()",
 		"consumed_at=now()",
 	} {
-		p.rejectBriefingWrite(t, update+fields+published, "23514")
+		p.rejectWrite(t, update+fields+published, "23514")
 	}
 	const verdict = "rollback would discard briefing content verdicts"
 	p.migrate(41, "down", verdict, update+"content_verdict='correct'"+published)

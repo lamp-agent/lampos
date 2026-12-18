@@ -17,9 +17,9 @@ import (
 // A synthetic event is eligible only in a pinned creator or Arena trial. Its
 // input contains neither an answer nor the expected disposition. The episode
 // uses a fresh private Dot, never an app room, delivery channel or subscription.
-func (d *NativeEvalDriver) briefingEpisode(ctx context.Context, req eval.EpisodeRequest) (eval.EpisodeResult, error) {
-	if (!d.opts.creatorTrial && !d.opts.arena) || d.opts.agent == nil || d.opts.checkAgent == nil ||
-		api.IsSystemAgentID(d.opts.agent.Definition.ID) {
+func (d *TrialDriver) briefingEpisode(ctx context.Context, req eval.EpisodeRequest) (eval.EpisodeResult, error) {
+	if (!d.Options.creatorTrial && !d.Options.arena) || d.Options.agent == nil || d.Options.checkAgent == nil ||
+		api.IsSystemAgentID(d.Options.agent.Definition.ID) {
 		return eval.EpisodeResult{}, api.ErrForbidden
 	}
 	var in struct {
@@ -34,30 +34,30 @@ func (d *NativeEvalDriver) briefingEpisode(ctx context.Context, req eval.Episode
 	if err != nil {
 		return eval.EpisodeResult{}, err
 	}
-	if err = d.opts.checkAgent(ctx); err != nil {
+	if err = d.Options.checkAgent(ctx); err != nil {
 		return eval.EpisodeResult{}, err
 	}
 	trial := d.isolatedTrial([]string{})
-	ep, err := trial.episode(ctx, req)
+	ep, err := trial.BeginTrial(ctx, req)
 	if err != nil {
 		return eval.EpisodeResult{}, err
 	}
 	ep.briefing = true
 	// Personal and app briefings use the same analysis profile in the
 	// durable driver. No provider continuations or executable tools are needed.
-	err = ep.open(ctx, nil, func(cfg *engine.Config) {
+	err = ep.Open(ctx, nil, func(cfg *engine.Config) {
 		cfg.Primary.ToolNames, cfg.Primary.SkillNames = []string{}, []string{}
 		cfg.Primary.CodeModeEnabled, cfg.Primary.ComputerAccess = false, false
 	})
 	if err == nil {
 		err = ep.analyzeEvent(ctx, in.Prompt, json.RawMessage(raw))
 	}
-	result, collectErr := ep.result()
+	result, collectErr := ep.Result()
 	return result, errors.Join(err, collectErr)
 }
 
-func (e *nativeEpisode) analyzeEvent(ctx context.Context, instruction string, payload json.RawMessage) error {
-	if e.session.AppID != "" || e.session.LastSeq != 0 || e.trialQueue == nil {
+func (e *EvalTrial) analyzeEvent(ctx context.Context, instruction string, payload json.RawMessage) error {
+	if e.Session.AppID != "" || e.Session.LastSeq != 0 || e.trialQueue == nil {
 		return api.ErrForbidden
 	}
 	events, err := json.Marshal([]map[string]any{{
@@ -71,11 +71,11 @@ func (e *nativeEpisode) analyzeEvent(ctx context.Context, instruction string, pa
 	if err != nil {
 		return err
 	}
-	overrides, err := json.Marshal(e.overrides)
+	overrides, err := json.Marshal(e.Overrides)
 	if err != nil {
 		return err
 	}
-	submitted, err := e.trialQueue.CreateRun(ctx, store.Run{ID: newUUID(), Owner: e.owner, SessionID: e.session.ID,
+	submitted, err := e.trialQueue.CreateRun(ctx, store.Run{ID: newUUID(), Owner: e.Owner, SessionID: e.Session.ID,
 		Origin: store.OriginProactiveEventBatch, Input: input, Overrides: overrides, Mode: "immediate"})
 	if err != nil {
 		return err
@@ -84,10 +84,10 @@ func (e *nativeEpisode) analyzeEvent(ctx context.Context, instruction string, pa
 	if err != nil {
 		return err
 	}
-	if err = e.opts.checkAgent(ctx); err != nil {
+	if err = e.Options.checkAgent(ctx); err != nil {
 		return err
 	}
-	history, err := e.store.History(ctx, e.owner, e.session.ID, 0, 2)
+	history, err := e.Store.History(ctx, e.Owner, e.Session.ID, 0, 2)
 	if err != nil {
 		return err
 	}
@@ -102,11 +102,11 @@ func (e *nativeEpisode) analyzeEvent(ctx context.Context, instruction string, pa
 		decision = "suppress"
 	case run.Status == store.RunCompleted && len(history) == 1 && history[0].Role == api.Assistant &&
 		history[0].Modality == api.Text && strings.TrimSpace(history[0].Text) != "" &&
-		history[0].DataSource(e.session) == "derived_answer":
-		decision, e.answer = "publish", history[0].Text
+		history[0].DataSource(e.Session) == "derived_answer":
+		decision, e.Answer = "publish", history[0].Text
 	default:
 		return errors.New("incomplete event trial")
 	}
-	e.observe(eval.EventDecisionEvent, eval.EventDecisionObservation{Decision: decision})
+	e.Observe(eval.EventDecisionEvent, eval.EventDecisionObservation{Decision: decision})
 	return nil
 }

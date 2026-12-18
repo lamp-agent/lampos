@@ -10,12 +10,10 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	catalog "github.com/lamp-agent/lampos/api/specialists"
 	bench "github.com/lamp-agent/lampos/benchmarks/specialists"
-	"github.com/lamp-agent/lampos/eval"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 )
 
 type predictions struct {
@@ -201,7 +199,7 @@ func specialistCommand(ctx context.Context, args []string, out, log io.Writer) e
 		}
 		source = "recorded candidate"
 	} else if *config != "" {
-		env, err := gateway.OpenEvalEnvironment(ctx, *config, "hermetic")
+		env, err := evalhost.OpenEvalEnvironment(ctx, *config, "hermetic")
 		if err != nil {
 			return err
 		}
@@ -210,34 +208,7 @@ func specialistCommand(ctx context.Context, args []string, out, log io.Writer) e
 			return errors.New("configured model required for agent evaluation")
 		}
 		source = "native agent"
-		// Run visits each specialist's entire slice before selecting the next
-		// blueprint. Bind the version once and check the observed target per case.
-		active := eval.AgentTarget{}
-		solve = func(ctx context.Context, t bench.Task) (bench.Answer, error) {
-			if active.AgentID != t.AgentID {
-				target, err := env.SelectAgent(ctx, t.AgentID, *expected)
-				if err != nil {
-					return bench.Answer{}, err
-				}
-				active = target
-				versions[t.AgentID] = active.AgentVersion
-			}
-			perCase, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			defer cancel()
-			res, err := env.Native.RunChatEpisode(perCase, eval.EpisodeRequest{AgentTarget: active, RunID: "specialist-evaluation", Category: t.Track, CaseID: t.ID, Trial: 1, Variant: eval.Variant{Name: "candidate"}}, nil, t.Prompt+"\n"+string(t.Input))
-			if res.Cleanup != nil {
-				done, close := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				err = errors.Join(err, res.Cleanup(done))
-				close()
-			}
-			if err != nil {
-				return bench.Answer{}, err
-			}
-			if res.AgentTarget != active {
-				return bench.Answer{}, errors.New("specialist revision changed during execution")
-			}
-			return bench.Answer{Output: json.RawMessage(res.PresentationText)}, nil
-		}
+		solve = env.SpecialistSolver(*expected, versions)
 	} else {
 		for id := range digests {
 			versions[id] = 1

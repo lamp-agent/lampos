@@ -94,7 +94,7 @@ func TestCreatorStagedToolEpisodes(t *testing.T) {
 			}
 			var calls atomic.Int32
 			model := creatorToolModel(t, []creatorToolCase{{test: test, steps: tc.steps}}, &calls, remote.URL)
-			driver, err := NewNativeEvalDriver(NativeEvalOptions{agent: &snap, creatorTrial: true,
+			driver, err := NewTrialDriver(TrialOptions{agent: &snap, creatorTrial: true,
 				DefaultModel: "trial-model", Chat: model.chatFor, checkAgent: func(ctx context.Context) error { return ctx.Err() }})
 			if err != nil {
 				t.Fatal(err)
@@ -136,7 +136,7 @@ func TestCreatorStagedToolEpisodes(t *testing.T) {
 			if tc.id == "ordered" {
 				// A narrower replacement worker might retain both correct tools
 				// while hiding the distractor. That trial would be incomparable.
-				driver.opts.profiles.Primary.Tools = []string{a.Name, b.Name}
+				driver.Options.Profiles.Primary.Tools = []string{a.Name, b.Name}
 				if _, err := driver.RunEpisode(t.Context(), request); !errors.Is(err, api.ErrUnauthorizedForAgent) || int(calls.Load()) != len(tc.steps) {
 					t.Fatalf("filtered tool catalog reached inference: %v", err)
 				}

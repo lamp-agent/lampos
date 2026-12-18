@@ -10,6 +10,12 @@ import (
 )
 
 type reviewerContextKey struct{}
+
+// WithReviewer records the worker identity only within an isolated trial.
+func WithReviewer(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, reviewerContextKey{}, id)
+}
+
 type reviewerActivity struct {
 	mu                        sync.Mutex
 	expected, active, peak    int
@@ -22,7 +28,7 @@ type reviewerActivity struct {
 	firstService, lastService time.Time
 }
 
-func newReviewerActivity(n int) *reviewerActivity {
+func NewReviewerActivity(n int) *reviewerActivity {
 	return &reviewerActivity{expected: n, ids: make(map[string]struct{}), serviceIDs: make(map[string]struct{}), allStarted: make(chan struct{})}
 }
 
@@ -53,7 +59,7 @@ func (a *reviewerActivity) begin(id string) func() {
 // The deterministic provider waits for all readers at its actual model-call
 // boundary. Configured providers run normally; the wrapper measures their
 // actual in-flight requests. A serialized executor cannot pass this fixture.
-func (a *reviewerActivity) fixtureBarrier(ctx context.Context) error {
+func (a *reviewerActivity) FixtureBarrier(ctx context.Context) error {
 	timer := time.NewTimer(3 * time.Second)
 	defer timer.Stop()
 	select {
@@ -65,7 +71,7 @@ func (a *reviewerActivity) fixtureBarrier(ctx context.Context) error {
 		return errors.New("four reviewer model calls did not overlap")
 	}
 }
-func (a *reviewerActivity) metrics() (peak, workers int, overlap float64) {
+func (a *reviewerActivity) Metrics() (peak, workers int, overlap float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if d := a.last.Sub(a.first); d > 0 {
@@ -74,9 +80,9 @@ func (a *reviewerActivity) metrics() (peak, workers int, overlap float64) {
 	return a.peak, len(a.ids), overlap
 }
 
-func (a *reviewerActivity) fixtureService(ctx context.Context) error {
+func (a *reviewerActivity) FixtureService(ctx context.Context) error {
 	start := time.Now()
-	if err := fixtureReviewWork(ctx); err != nil {
+	if err := FixtureReviewWork(ctx); err != nil {
 		return err
 	}
 	end := time.Now()
@@ -98,13 +104,17 @@ func (a *reviewerActivity) fixtureService(ctx context.Context) error {
 
 // Only compare equivalent work: one completed service call per reviewer.
 // The interval excludes admission, PostgreSQL commits and barrier waiting.
-func (a *reviewerActivity) parallelService() time.Duration {
+func (a *reviewerActivity) ParallelService() time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.serviceIDs) != a.expected || a.serviceCalls != a.expected {
 		return 0
 	}
 	return a.lastService.Sub(a.firstService)
+}
+
+func (a *reviewerActivity) Model(provider providers.ChatProvider, replaying bool) providers.ChatProvider {
+	return reviewerModel{provider, a, replaying}
 }
 
 type reviewerModel struct {
@@ -119,7 +129,7 @@ func (m reviewerModel) Stream(ctx context.Context, q providers.ChatRequest, emit
 		// Instant cassette hits must still exercise the simultaneous worker
 		// schedule; this synchronization does not simulate model latency.
 		if m.replaying {
-			if err := m.activity.fixtureBarrier(ctx); err != nil {
+			if err := m.activity.FixtureBarrier(ctx); err != nil {
 				return err
 			}
 		}
@@ -129,7 +139,7 @@ func (m reviewerModel) Stream(ctx context.Context, q providers.ChatRequest, emit
 
 // The serial control runs exactly the same deterministic service work as each
 // reviewer, without model credits or dependence on an external service.
-func fixtureReviewWork(ctx context.Context) error {
+func FixtureReviewWork(ctx context.Context) error {
 	timer := time.NewTimer(12 * time.Millisecond)
 	defer timer.Stop()
 	select {

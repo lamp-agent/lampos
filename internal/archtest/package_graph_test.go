@@ -43,12 +43,18 @@ func checkPackageGraph(t *testing.T, root string, graph map[string]map[string]bo
 	for _, cmd := range slices.Sorted(maps.Keys(commands)) {
 		pkg := "cmd/" + cmd
 		deps := reachable(graph, pkg)
+		if cmd != "lamp-eval" && deps["internal/evalhost"] {
+			t.Errorf("%s: offline eval drivers belong only in lamp-eval", pkg)
+		}
 		maps.Copy(used, deps)
 		fmt.Fprintf(&report, "| `%s` | %d | %d |\n", cmd, len(graph[pkg]), len(deps))
 	}
 	fmt.Fprintf(&report, "\nThe %d deployment commands collectively reach %d production package directories.\n", len(commands), len(used))
 	report.WriteString("\n## Standalone tools and test support\n\n")
 	for _, pkg := range slices.Sorted(maps.Keys(toolImports)) {
+		if !standaloneTool(pkg) {
+			continue
+		}
 		if used[pkg] || graph[pkg] == nil {
 			t.Errorf("%s: standalone tool is missing or has entered a service binary", pkg)
 		}

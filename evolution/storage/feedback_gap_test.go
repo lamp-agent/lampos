@@ -12,9 +12,9 @@ import (
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/evolution/arena"
 	"github.com/lamp-agent/lampos/evolution/pipeline"
-	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/internal/evalhost"
 )
 
 func TestBusinessFeedbackGapDiagnosis(t *testing.T) {
@@ -123,12 +123,12 @@ func TestBusinessFeedbackGapBeforeSynthesisPostgres(t *testing.T) {
 	f := newBusinessFixture(t)
 	ctx, db, s, a := t.Context(), f.db, f.storage, f.a
 	admitFeedbackVotes(t, f, api.FeedbackWrongTool, api.FeedbackMissedContext)
-	env, err := gateway.OpenEvalEnvironment(ctx, "", "hermetic")
+	env, err := evalhost.OpenEvalEnvironment(ctx, "", "hermetic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	env.Native = env.Native.WithChatFixture("vote", &suiteReplay{})
+	env.Trial = env.Trial.WithChatFixture("vote", &suiteReplay{})
 	driver := env.ArenaDrivers(registry.NewPostgres(db), skillbundle.NewMemory(), s.GetPolicy)
 	worker := pipeline.Worker{ID: "diagnose", Store: s, Miner: noDiagnosticTraining{t}, Mutator: noDiagnosticTraining{t}, Arena: arena.New(driver)}
 	if claimed, err := worker.RunOnce(ctx); !claimed || err != nil {

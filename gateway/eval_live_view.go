@@ -12,15 +12,15 @@ import (
 // Tail the trial's committed journal while its worker is still running. The
 // final read happens before the episode closes its isolated database. A slow
 // or disconnected presentation consumer is bounded by the trial context.
-func (e *nativeEpisode) openCommittedView(ctx context.Context, run store.Run) func() error {
-	repo := e.repo.(store.RunStore)
-	owner := e.owner
+func (e *EvalTrial) OpenCommittedView(ctx context.Context, run store.Run) func() error {
+	repo := e.Repository.(store.RunStore)
+	owner := e.Owner
 	viewer := api.SessionViewer{TenantID: owner.TenantID, UserID: owner.UserID}
-	if e.viewPrincipal != nil {
-		viewer = *e.viewPrincipal
+	if e.ViewPrincipal != nil {
+		viewer = *e.ViewPrincipal
 	}
 	frames := make(chan eval.PresentationFrame, 64)
-	e.req.OpenView(eval.LiveView{RunID: run.ID, SessionID: run.SessionID, Viewer: viewer, Frames: frames})
+	e.Request.OpenView(eval.LiveView{RunID: run.ID, SessionID: run.SessionID, Viewer: viewer, Frames: frames})
 	flush := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {

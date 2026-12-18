@@ -16,7 +16,7 @@ func TestCreatorRestraintRequiresEveryOffer(t *testing.T) {
 	request := providers.ChatRequest{Tools: []providers.ToolDefinition{{Name: "lookup"}, {Name: "refund"}}}
 	for _, edit := range []string{"unchanged", "none", "duplicate", "subset", "substitution", "absent", "disabled"} {
 		t.Run(edit, func(t *testing.T) {
-			trial := &nativeEpisode{}
+			trial := &EvalTrial{}
 			f := &fixtureReplay{ep: trial, turn: 1, catalog: fixtureCatalog{names: []string{"lookup", "refund"}}}
 			first := request
 			switch edit {

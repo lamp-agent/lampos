@@ -30,7 +30,7 @@ var commands = map[string][]string{
 	"lamp-guest-relay": {"computer/security/egress", "pkg/lifecycle", "pkg/telemetry"},
 	"lamp-edge":        {"api", "api/edge", "pkg/identity", "computer/edge/exec", "computer/edge/transport", "computer/edge/workspace", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-mcp-worker":  {"pkg/lifecycle", "pkg/telemetry", "pkg/fault"},
-	"lamp-eval":        {"api", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "gateway", "providers", "pkg/lifecycle", "pkg/telemetry"},
+	"lamp-eval":        {"api", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "internal/evalhost", "providers", "pkg/lifecycle", "pkg/telemetry"},
 	"lampd":            {"gateway", "app", "computer/hands", "internal/evolved"},
 }
 
@@ -57,11 +57,11 @@ var layers = map[string][]string{
 var planeConsumers = map[string][]string{
 	"pkg/crypto/envelope":           {"gateway", "pkg/outbox"},
 	"pkg/resilience":                {"app", "gateway", "harness/engine"},
-	"pkg/resilience/chaos":          {"pkg/resilience", "gateway", "providers", "harness/engine", "harness/store", "harness/artifacts", "app/enrichers"},
-	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "harness/engine", "harness/store", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler"},
+	"pkg/resilience/chaos":          {"pkg/resilience", "gateway", "providers", "harness/engine", "harness/store", "harness/artifacts", "app/enrichers", "internal/evalhost"},
+	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "harness/engine", "harness/store", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler", "internal/evalhost"},
 	"pkg/resilience/defcon/cluster": {"pkg/resilience/host"},
 	"pkg/resilience/host":           {"gateway", "scheduler"},
-	"pkg/boundary":                  {"gateway", "harness/engine", "harness/tools", "providers/internal/model", "providers/mediagen", "providers/openai", "realtime"},
+	"pkg/boundary":                  {"gateway", "harness/engine", "harness/tools", "providers/internal/model", "providers/mediagen", "providers/openai", "realtime", "internal/evalhost"},
 	"pkg/admission":                 {"app", "computer/hands", "computer/security", "gateway", "gateway/preview"},
 	"pkg/fault":                     {"harness/durable", "app", "computer/hands", "computer/node", "computer/scheduler", "computer/skillcache", "gateway", "gateway/preview", "harness/engine", "harness/store", "harness/tools/remote", "pkg/admission", "pkg/resilience/chaos", "pkg/resilience/defcon", "pkg/telemetry", "providers", "providers/anthropic", "providers/gemini", "providers/mediagen", "providers/openai", "providers/search", "scheduler/adapters", "scheduler/rpc"},
 }
@@ -114,7 +114,9 @@ func checkImport(t *testing.T, file, pkg, name string) {
 		if layer == "pkg" && !within(other, "api") && !within(other, "pkg") {
 			t.Errorf("%s: shared foundation imports a service: %s", file, name)
 			return
-		} else if (within(other, "deploy") || within(other, "internal")) && pkg != "cmd/lampd" && pkg != "cmd/lamp-evolved" {
+		} else if (within(other, "deploy") || within(other, "internal")) &&
+			!(layer == "cmd" && slices.Contains(commands[strings.TrimPrefix(pkg, "cmd/")], other)) &&
+			!(pkg == "internal/evalhost" && other == "internal/evalhost/drillfixture") {
 			t.Errorf("%s: production package may not import deployment or private test tooling: %s", file, name)
 		} else if layer == "evolution" && strings.HasPrefix(other, "eval/") {
 			t.Errorf("%s: evaluation internals are reserved for the arena and the mutator's evidence redactor: %s", file, name)
@@ -199,11 +201,20 @@ var providerAdapters = map[string][]string{
 	"harness/tools/media": {"providers/mediagen"}, // Operation, request and streaming asset contracts.
 }
 
+// The eval host and its fixtures are libraries reachable only from lamp-eval.
+// Other registered tools are standalone executables outside deployment closures.
+func standaloneTool(pkg string) bool {
+	_, registered := toolImports[pkg]
+	return registered && !within(pkg, "internal/evalhost")
+}
+
 var toolImports = map[string][]string{
-	"internal/buildtool":         {},
-	"deploy/identity":            {"api/traffic", "pkg/identity"},
-	"deploy/tests/phase3_bundle": {"api/skillbundle", "harness/skills/bundler"},
-	"deploy/tests/phase7_client": {"api", "api/hands", "api/s3", "api/skillbundle", "pkg/identity", "harness/skills/bundler"},
+	"internal/evalhost":              {"api", "api/canvas", "api/hands", "api/outbox", "api/pulse", "api/rewind", "api/traffic", "benchmarks/specialists", "eval", "eval/drills", "eval/replay", "gateway", "harness", "harness/artifacts", "harness/codemode", "harness/engine", "harness/memory", "harness/plan", "harness/quota", "harness/registry", "harness/rewind", "harness/security/ifc", "harness/skills", "harness/store", "harness/swarm", "harness/tools/media", "internal/evalhost/drillfixture", "pkg/identity", "pkg/lifecycle", "pkg/outbox", "pkg/stream", "pkg/telemetry", "providers", "providers/mediagen", "scheduler"},
+	"internal/evalhost/drillfixture": {"api", "harness", "harness/tools/remote"},
+	"internal/buildtool":             {},
+	"deploy/identity":                {"api/traffic", "pkg/identity"},
+	"deploy/tests/phase3_bundle":     {"api/skillbundle", "harness/skills/bundler"},
+	"deploy/tests/phase7_client":     {"api", "api/hands", "api/s3", "api/skillbundle", "pkg/identity", "harness/skills/bundler"},
 }
 
 type testImport struct{ file, pkg, other string }
@@ -246,12 +257,12 @@ func TestPackageBoundaries(t *testing.T) {
 			t.Errorf("%s: unregistered package layer %s", path, layer)
 		}
 		test := strings.HasSuffix(path, "_test.go")
-		_, standaloneTool := toolImports[pkg]
+		standalone := standaloneTool(pkg)
 		mode := parser.ImportsOnly
 		boundary := evolutionBoundary(pkg)
 		if !test && boundary != nil {
 			mode = 0
-		} else if !test && (layer == "cmd" || standaloneTool) {
+		} else if !test && (layer == "cmd" || standalone) {
 			mode = parser.SkipObjectResolution
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(path)), nil, mode)
@@ -263,7 +274,7 @@ func TestPackageBoundaries(t *testing.T) {
 				t.Errorf("%s: %v", path, err)
 			}
 		}
-		if layer == "cmd" || standaloneTool {
+		if layer == "cmd" || standalone {
 			if layer == "cmd" {
 				if _, ok := commands[strings.TrimPrefix(pkg, "cmd/")]; !ok {
 					t.Errorf("%s: unregistered deployment package %s", path, pkg)
@@ -366,7 +377,7 @@ func TestPackageBoundaries(t *testing.T) {
 		}
 	}
 	for pkg := range toolImports {
-		if !mains[pkg] {
+		if standaloneTool(pkg) && !mains[pkg] {
 			t.Errorf("missing main() for standalone tool %s", pkg)
 		}
 	}

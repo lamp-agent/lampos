@@ -86,7 +86,7 @@ func TestHarvestPreservesExecutedBlueprintAfterPublication(t *testing.T) {
 		observed = string(b)
 		return evalSay(emit, "Review the budget.")
 	}}
-	d, err := NewNativeEvalDriver(NativeEvalOptions{})
+	d, err := NewTrialDriver(TrialOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestHarvestReplaysAttributedTurnsAndPlan(t *testing.T) {
 		both = speakers["speaker-1"] && speakers["speaker-2"]
 		return evalSay(emit, "speaker-1 tagged speaker-2")
 	}}
-	d, err := NewNativeEvalDriver(NativeEvalOptions{})
+	d, err := NewTrialDriver(TrialOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
