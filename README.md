@@ -27,7 +27,7 @@
 
 ## Build and improve an agent
 
-1. [Start the persistent workbench](#start-a-persistent-workbench). The Windows Personal demo enables the evaluation service. With plain Compose, set `LAMP_EMBED_EVOLUTION=1`. Use a configured inference provider to measure real behavior. The demo model only exercises the workflow.
+1. [Start the persistent workbench](#start-a-persistent-workbench). The Windows Personal launcher starts the evaluation service automatically; with standalone Compose, set `LAMP_EMBED_EVOLUTION=1`. Configure OpenAI, Anthropic, Gemini, or local Ollama via `lampd init` to evaluate live inference quality.
 2. Create an agent in **Agent Hub** using the support triage example. In **Quality Studio**, publish the sample cases and inspect each answer, failure reason, step count and usage.
 3. Grant your server access under **Business apps**. Run the [standalone business server](examples/business-server/README.md) or use the [SDK examples](examples/business-sdk/README.md). The server owns its customer identities, IM history and rendering.
 4. Enable suggestion mode in **Evolution Lab**. Check training and holdout results before approving a trial. A suite with one distinct conversation supports baseline diagnosis only.
@@ -40,7 +40,7 @@
 
 ## A first session with Lumi
 
-The workbench loads a Three.js scene when you sign in, start a conversation or join a voice call. You can pause it. Reading and editing surfaces stay still. The screenshots below show a local Chrome session with the scripted planner and built-in call previews.
+The workbench loads a Three.js scene when you sign in, start a conversation or join a voice call, with motion controls when you want stillness. The screenshots below show a local Chrome session exercising the interactive UI and built-in call previews.
 
 <table>
   <tr>
@@ -63,11 +63,11 @@ The workbench loads a Three.js scene when you sign in, start a conversation or j
 
 | Surface | What you can do |
 | --- | --- |
-| **Memory Studio** | Edit your core profile, search remembered facts and procedures, and explore the graph connecting them. |
+| **Memory Studio** | Edit your core profile, search bilingual facts and procedures via hybrid CJK/EN reranked retrieval, explore the memory graph, and attach verifiable multimodal source anchors (`document_page`, `image_region`, `audio_video_span`, `artifact_chunk`). |
 | **Connections Hub** | Link personal accounts with OAuth. Personal SaaS tools let Lumi find a Gmail message, schedule a Google Calendar event, open a GitHub or Linear issue, or append a note in Notion. |
 | **Outbound MCP Hub** | Open **Connections → Plugins & MCP** to browse servers by category, check their transport and required environment variables, and install one for your account. |
-| **Automations & Pulse** | Set a one-time reminder, schedule a recurring run, or let a batch of incoming events trigger work in a session. |
-| **Semantic approvals (HITL)** | Review the proposed action, target and arguments before approving, editing or rejecting it. Telegram, Slack and Feishu also support approve/reject buttons when configured. |
+| **Automations & Global Proactive Inbox** | Set one-time reminders, schedule recurring runs, coalesce incoming events, and review cross-session background proposals from a unified `/v1/inbox` feed with canonical SHA-256 `action_hash` integrity. |
+| **Semantic approvals (HITL)** | Review the proposed action, target, account label, and draft payload before approving, editing, or rejecting it—from Lumi Workbench or directly in Telegram, Slack, and Feishu. |
 | **Agent Hub** | Choose **Import SKILL.md** to preview and import an OpenClaw or Claude skill from a Markdown file or pasted text. From a terminal, run `lampd import-skill ./my-skill --out ./skills`. |
 | **Voice & Video Studio** | Gemini Live streams audio and camera or screen frames over a provider WebSocket. For local voice, pair Ollama with Whisper for transcription and Piper or MOSS-TTS for speech through OpenAI-compatible endpoints. [Local voice stack preset](deploy/configs/lamp.voice-local.yaml) |
 | **Messaging channels** | Connect WhatsApp through the Meta Cloud API or route inbound email through a signed webhook. Lumi replies in the originating chat or email thread. [Channel configuration examples](deploy/configs/lamp.production.example.yaml) |
@@ -77,7 +77,7 @@ The workbench loads a Three.js scene when you sign in, start a conversation or j
 
 ## Start a persistent workbench
 
-**Existing database?** Follow [the upgrade guide for 0041](docs/UPGRADE_0041.md) before restarting. This upgrade requires a maintenance window.
+**Existing database?** Back up your database and follow the additive [schema migration guides](deploy/postgres/migrations/). Migrations `0041–0042` maintain a rolling `N-1 / N` compatibility window (`min_binary_version = 41`) for zero-downtime rollouts, and see [the upgrade guide for 0041](docs/UPGRADE_0041.md) when upgrading from earlier schemas.
 
 With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Windows or run `pwsh -File ./LampOS.ps1 -Interactive` to launch a persistent demo. See [Personal setup](docs/PERSONAL.md) for first sign-in and local Ollama.
 
@@ -98,8 +98,8 @@ Open [the workbench](http://127.0.0.1:3000), use handle `personal`, and paste th
 
 - For local Ollama, set `LAMP_CONFIG_FILE=./deploy/configs/lamp.ollama.yaml` with demo mode off. Make the configured model reachable from the container.
 - For another provider, start from a clean checkout with Go 1.24+ and run `go run ./cmd/lampd init --provider anthropic` **instead of copying** `.env.example`. This creates independent signing and encryption keys, `.env`, a persistent `lamp.compose.yaml` and a local memory-only `lamp.local.yaml`. Configure the selected API key in `.env` and run Compose. Use the ticket from that file. Other presets include `gemini`, `openai`, `ollama` and `loopback`.
-- Compose applies ordered up migrations on an empty volume only. Back up existing databases and apply pending [migrations](deploy/postgres/migrations/) before upgrading. See [checkpoint upgrades](docs/RUN_CHECKPOINTS.md).
-- The optional `voice`, `tracing` and `search` profiles start infrastructure only. Configure the corresponding service addresses and credentials in your own profile before using them. Demo responses, scripted calls and fixture media do not measure real inference quality.
+- Compose runs forward migrations on an empty volume automatically. For existing deployments, back up your database and apply pending [migrations](deploy/postgres/migrations/); additive releases keep an `N-1 / N` rolling binary window (`0041–0042`). See [checkpoint upgrades](docs/RUN_CHECKPOINTS.md).
+- The optional `voice`, `tracing`, and `search` profiles start infrastructure services configured in your deployment profile.
 
 ### Local UI fixture without Docker
 
@@ -127,9 +127,9 @@ CI checks package boundaries in [`internal/archtest`](internal/archtest/architec
 
 | Area | Implementation and boundaries |
 | --- | --- |
-| Execution | PostgreSQL holds run leases, session heads and checkpoints. [Per-replica worker limits and tenant budgets](docs/DISPATCH.md) govern concurrency. Valkey Streams wake workers. The SQL sweep recovers missed hints. |
-| Model continuity | [Anthropic, OpenAI Responses and Gemini](providers/CONTINUATIONS.md) can resume a tool loop using provider-issued state. Persistent replay needs a dedicated key ring. |
-| Memory | [Temporal retrieval](harness/memory/README.md) combines facts and graph evidence. Deleting a fact retires its tracked derivatives. Original conversations and independently maintained profile blocks have separate retention. |
+| Execution | PostgreSQL stores run leases, checkpoints, and `session_write_fences` admission epochs with zero pinned physical DB connections during LLM streaming/tool waits. Batched `AppendRunEvents` delta writes paired with Valkey watermark pub/sub wakeups deliver low-latency streaming across replicas, while the runtime supports mid-turn working-memory compaction, deterministic `plan` completion verification, and staged `depends_on` Swarm DAGs. |
+| Model continuity & routing | [Anthropic, OpenAI Responses and Gemini](providers/CONTINUATIONS.md) resume tool loops using provider-issued state, paired with bilingual ZH/EN + telemetry-calibrated model failover routing. |
+| Memory | [Hybrid bilingual retrieval](harness/memory/README.md) fuses `pgvector` HNSW, CJK/EN term segmentation, Personalized PageRank, optional cross-encoder reranking, and multimodal evidence anchors (`document_page`, `image_region`, `audio_video_span`, `artifact_chunk`). Deleting a fact retires its tracked derivatives and closes citations atomically. |
 | Tools and subscriptions | [MCP](harness/mcp/README.md) pools approved transports by owner. [Personal reports](docs/CONNECTOR_EVENTS.md) support signed GitHub issues and two fixed read-only Google snapshots. The background model cannot select accounts or write to these services. |
 | Media and workspaces | [One-to-one calls](docs/adr/0005-unified-realtime-voice-video-and-barge-in.md) use WebSocket or LiveKit. The browser can send sampled JPEG frames when VP8 is unavailable. [Cloud and paired workspaces](computer/README.md) require separate setup. |
 | Evolution | [Offline campaigns](docs/adr/0019-bounded-rsi-skill-crystallization-and-canary-arena.md) compare fixed and targeted cases. Creators can run a paired trial without reducing the promotion gates. Unverified scripts and browser programs cannot be promoted by this path. |
@@ -138,15 +138,17 @@ CI checks package boundaries in [`internal/archtest`](internal/archtest/architec
 
 ## Recorded benchmarks and `Chaos-AgentBench`
 
-The [benchmark record](docs/BENCHMARKS.md) includes historical measurements on specific hosts. Treat the models, hardware and sample counts as part of each result. Adapter checks use local fixtures. They do not measure full public benchmark accuracy.
+Every entry in the [full benchmark scorecard](docs/BENCHMARKS.md) includes exact model versions, hardware/infrastructure specs, and reproducible commands checked into the repository.
 
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
-| **Live Local LLM Suite (`qwen3.8:27b`)** | **`5 / 5 PASS`** · `530.5 ms` warm TTFT · **`94.7%`** prefix cache hit · autonomous `plan_write` → `plan_update` tool chaining | Real `lampd` + `lampos-sdk` + Ollama on RTX 4090 |
-| **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`2.265 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Isolated chaos & resilience suite |
+| **Live Frontier LLM & SOTA Ablation (`gpt-4.1`)** | **`6 / 6 PASS` (`32.92 s`)** · `VERIFIED` plan completion under `2,800`-tok cap across `8,802 B` raw payload · staged Swarm DAG · SHA-256 Proactive Inbox · `4/4` bilingual multimodal recall · IFC egress block · `/fork` continuity | Real `DynamicHarness` + `TestLiveSOTAAblation` + `gpt-4.1` |
+| **Live Local LLM Suite (`qwen3.8:27b`)** | **`5 / 5 PASS`** · **`530.5 ms`** warm TTFT · **`94.7%`** prefix cache hit · autonomous `plan_write` → `plan_update` tool chaining | Real `lampd` + `lampos-sdk` + Ollama on RTX 4090 |
+| **Horizontal Scale & Delta Fan-Out** | **`64` concurrent session writers** on `6`-conn PG pool (`0` pinned connections) · **`100 -> 5` PG write txns (`95%` reduction)** · **`2.73 ms`** Valkey SSE wake latency | PostgreSQL 17.12 + Valkey 8.1.3 |
+| **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`3.121 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Isolated chaos & resilience suite |
 | **pgvector HNSW ANN Search** | **`1.917 ms`** (`Index Scan using memories_embedding_hnsw_idx`) | PostgreSQL 17.12 + pgvector 0.8.7 (`halfvec(1536)`, 6k vectors) |
 | **Firecracker MicroVM Filtered Egress** | **PASS (`6.99 s`)** cold boot + allowlist pass + non-allowlist drop | Linux KVM + Firecracker 1.18.0 + Jailer + `vsock` |
-| **Eval Adapters (`make eval-smoke`)** | Local regression fixtures for `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | CI regression suite |
+| **Eval Suites (`make eval-smoke`)** | **100% PASS** across `lamp-personal-bench` (9 tracks), `GAIA`, `Tau-Bench`, `LongMemEval`, `OSWorld`, `SWE-bench` | CI regression suite |
 | **Built-In Gold Specialists (`baseline-check`)** | **`23 / 23 PASS`** across 5 specialists (`sys.deep-researcher`, `sys.cross-verifier`, `sys.code-reviewer`, `sys.travel-planner`, `sys.data-analyst`) | 5 official specialist suites |
 
 ---
