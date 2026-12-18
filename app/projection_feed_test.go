@@ -163,6 +163,39 @@ func TestSharedProjectionResumesFromNeutralCursorAfterLastReader(t *testing.T) {
 	}
 }
 
+func TestProjectionReplayWakesLocalReadersOnEachReplica(t *testing.T) {
+	ctx := t.Context()
+	j, err := openJournal(ctx, t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.close()
+	o := principal{viewer: api.SessionViewer{TenantID: "tenant", UserID: "owner"}, session: "s"}
+	life := sse.NewLifetime(ctx, time.Time{})
+	defer life.Close()
+	const frame = "id: 1\ndata: " + `{"seq_no":1,"type":"agent.message.delta","session_id":"s","run_id":"r","data":{"text":"hello"}}` + "\n\n"
+
+	// Share the durable view but give each replica its own browser watch.
+	// The second ingestion is a duplicate and must still wake local readers.
+	for i := range 2 {
+		a := &Server{store: j, watches: make(map[string]*watch)}
+		defer a.watch(o.key())()
+		wake := a.signal(o.key())
+		if err := a.ingest(life, o, strings.NewReader(frame)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-wake:
+		default:
+			t.Fatalf("replica %d left its readers waiting for the polling fallback", i)
+		}
+		p, cp, err := j.read(ctx, o.key(), 0, 2)
+		if err != nil || len(p.Events) != 1 || cp.Source != 1 || cp.Head != 1 {
+			t.Fatalf("replica %d got page %+v and checkpoint %+v, err %v", i, p, cp, err)
+		}
+	}
+}
+
 func TestProjectionFeedGrantIsolationAndCanceledOpener(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

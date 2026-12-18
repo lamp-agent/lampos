@@ -228,7 +228,10 @@ func (d *drillWriter) CommitRunStep(ctx context.Context, claim store.Run, step s
 	return r, err
 }
 func (d *drillWriter) AppendRunEvent(ctx context.Context, claim store.Run, event store.RunEvent) error {
-	if err := d.Memory.AppendRunEvent(ctx, claim, event); err != nil {
+	return d.AppendRunEvents(ctx, claim, []store.RunEvent{event})
+}
+func (d *drillWriter) AppendRunEvents(ctx context.Context, claim store.Run, events []store.RunEvent) error {
+	if err := d.Memory.AppendRunEvents(ctx, claim, events); err != nil {
 		return err
 	}
 	_, err := d.save(ctx)

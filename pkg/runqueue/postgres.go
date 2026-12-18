@@ -15,16 +15,24 @@ const Nonterminal = "r.status NOT IN ('CANCELED','COMPLETED','COMPLETED_SUPPRESS
 const BlocksTurn = Nonterminal + " AND (r.run_kind<>'MEMORY_WEAVE' OR r.status<>'QUEUED')"
 
 func Append(ctx context.Context, tx *sql.Tx, sid, rid, kind string, payload json.RawMessage) error {
+	_, err := AppendWithSeq(ctx, tx, sid, rid, kind, payload)
+	return err
+}
+
+// AppendWithSeq returns the assigned journal sequence without a second
+// round trip. It is safe to publish this watermark only after tx commits.
+func AppendWithSeq(ctx context.Context, tx *sql.Tx, sid, rid, kind string, payload json.RawMessage) (uint64, error) {
 	var data any
 	if len(payload) > 0 {
 		data = string(payload)
 	}
-	_, err := tx.ExecContext(ctx, `WITH next AS (
+	var seq uint64
+	err := tx.QueryRowContext(ctx, `WITH next AS (
 		INSERT INTO session_stream_heads(session_id,last_seq) VALUES ($1,1)
 		ON CONFLICT(session_id) DO UPDATE SET last_seq=session_stream_heads.last_seq+1 RETURNING last_seq)
 		INSERT INTO run_stream_events(session_id,seq_no,run_id,event_type,data)
-		SELECT $1,next.last_seq,NULLIF($2,'')::uuid,$3,$4 FROM next`, sid, rid, kind, data)
-	return err
+		SELECT $1,next.last_seq,NULLIF($2,'')::uuid,$3,$4 FROM next RETURNING seq_no`, sid, rid, kind, data).Scan(&seq)
+	return seq, err
 }
 
 func Admit(ctx context.Context, tx *sql.Tx, sid, rid, text string, explicit bool) error {

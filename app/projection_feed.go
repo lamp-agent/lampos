@@ -151,5 +151,8 @@ func (a *Server) consumeProjection(w *watch, key projectionGrant, f *projectionF
 		return
 	case <-f.start:
 	}
+	// Gateway consumes Valkey watermarks. Each replica ingests its authenticated
+	// SSE and wakes local readers even when a peer already projected the event.
+	// Readers resume from their own UI cursors.
 	_ = a.ingest(f.life, o, up.Body)
 }

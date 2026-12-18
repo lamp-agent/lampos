@@ -287,8 +287,8 @@ func newHarness(cfg Config, interactive bool) (*DynamicHarness, error) {
 		if cfg.RuntimeID == "" {
 			cfg.RuntimeID = uuid()
 		}
-		// Each executing step needs its own direct connection. Do not hold
-		// extra leases on this node that another replica could dispatch.
+		// Advisory admission pins a connection per writer. Fence admission
+		// has no such cap and follows the configured worker count.
 		workers := cfg.MaxWorkers
 		if pool, ok := cfg.Admission.(interface{ WriterCapacity() int }); ok {
 			if n := pool.WriterCapacity(); n > 0 {

@@ -139,7 +139,8 @@ func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duratio
 			return nil, err
 		}
 	}
-	if err := pgRunEvent(ctx, tx, r, status); err != nil {
+	seq, err := pgRunEventSeq(ctx, tx, r, status)
+	if err != nil {
 		return nil, err
 	}
 	if r.Status == RunQuarantined {
@@ -150,6 +151,7 @@ func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duratio
 	if err := tx.Commit(); err != nil {
 		return nil, pgError(err)
 	}
+	p.runCommitted(ctx, r, seq)
 	if r.Status == RunQuarantined {
 		r.recordTerminal(ctx)
 		logQuarantined(ctx, r, tenantHash)
@@ -311,12 +313,16 @@ func (p *Postgres) ReleaseRunLease(ctx context.Context, claim Run) error {
 	if err != nil {
 		return pgError(err)
 	}
-	_, err = pgCommitWorkerStatus(ctx, tx, locked)
+	_, err = p.pgCommitWorkerStatus(ctx, tx, locked)
 	return err
 }
 
 func (p *Postgres) AppendRunEvent(ctx context.Context, claim Run, event RunEvent) error {
-	if err := validRunEvent(event); err != nil {
+	return p.AppendRunEvents(ctx, claim, []RunEvent{event})
+}
+
+func (p *Postgres) AppendRunEvents(ctx context.Context, claim Run, events []RunEvent) error {
+	if err := validRunEvents(events); err != nil {
 		return err
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -328,13 +334,21 @@ func (p *Postgres) AppendRunEvent(ctx context.Context, claim Run, event RunEvent
 	if err != nil {
 		return err
 	}
-	if err := pgRunEvent(ctx, tx, locked, event); err != nil {
-		return err
+	var seq uint64
+	for _, event := range events {
+		seq, err = pgRunEventSeq(ctx, tx, locked, event)
+		if err != nil {
+			return err
+		}
 	}
 	if err := pgCheckExpiry(ctx, tx, locked.LeaseExpiresAt); err != nil {
 		return err
 	}
-	return pgError(tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return pgError(err)
+	}
+	p.runCommitted(ctx, locked, seq)
+	return nil
 }
 
 func (p *Postgres) CommitRunStep(ctx context.Context, claim Run, step RunStep) (out Run, failure error) {
@@ -451,15 +465,16 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim Run, step RunStep) (
 	if err != nil {
 		return Run{}, pgError(err)
 	}
-	return pgCommitWorkerStatus(ctx, tx, locked)
+	return p.pgCommitWorkerStatus(ctx, tx, locked)
 }
 
-func pgCommitWorkerStatus(ctx context.Context, tx *sql.Tx, previous Run) (Run, error) {
+func (p *Postgres) pgCommitWorkerStatus(ctx context.Context, tx *sql.Tx, previous Run) (Run, error) {
 	updated, err := pgRunByID(ctx, tx, previous.ID)
 	if err != nil {
 		return Run{}, err
 	}
-	if err := pgRunEvent(ctx, tx, updated, runStatusEvent(updated)); err != nil {
+	seq, err := pgRunEventSeq(ctx, tx, updated, runStatusEvent(updated))
+	if err != nil {
 		return Run{}, err
 	}
 	if terminalRun(updated.Status) {
@@ -473,6 +488,7 @@ func pgCommitWorkerStatus(ctx context.Context, tx *sql.Tx, previous Run) (Run, e
 	if err := tx.Commit(); err != nil {
 		return Run{}, pgError(err)
 	}
+	p.runCommitted(ctx, updated, seq)
 	updated.recordTerminal(ctx)
 	return updated, nil
 }

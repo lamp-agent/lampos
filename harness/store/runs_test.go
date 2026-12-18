@@ -115,6 +115,24 @@ func exerciseRunRecovery(t *testing.T, a, b runRepository, expire func(Run)) {
 		return *x
 	}
 	first := claim(a, "node-A", r.ID, 1)
+	batch := []RunEvent{{Type: "text.delta", Data: json.RawMessage(`{"text":"one"}`)}, {Type: "assistant.thinking.delta", Data: json.RawMessage(`{"text":"two"}`)}}
+	if err := a.AppendRunEvents(ctx, first, append(batch, RunEvent{Type: negativeFeedbackEvent})); !errors.Is(err, api.ErrInvalid) {
+		t.Fatal("accepted an invalid batch tail", err)
+	}
+	if err := a.AppendRunEvents(ctx, first, batch); err != nil {
+		t.Fatal(err)
+	}
+	// Only the queued and claimed statuses precede the successful batch.
+	// No prefix from the rejected batch may have reached a second reader.
+	rows, err := b.ListRunEvents(ctx, o, session.ID, 2, 10)
+	if err != nil || len(rows) != len(batch) {
+		t.Fatal("non-atomic batch", rows, err)
+	}
+	for i, event := range rows {
+		if event.Seq != uint64(3+i) || event.RunID != first.ID || event.Type != batch[i].Type {
+			t.Fatalf("unexpected journal row %d: %+v", i, event)
+		}
+	}
 	if first.PersonalComputerUsed {
 		t.Fatal("fresh text run unexpectedly requested a computer")
 	}
@@ -178,7 +196,10 @@ func exerciseRunRecovery(t *testing.T, a, b runRepository, expire func(Run)) {
 	checkStale := func(r Run) {
 		t.Helper()
 		_, writeErr := a.CommitRunStep(ctx, r, RunStep{Status: RunCompleted})
-		for _, err := range []error{a.CheckRunLease(ctx, r), a.MarkPersonalComputerUsed(ctx, r), a.RenewRunLease(ctx, r, time.Minute), a.ReleaseRunLease(ctx, r), a.AppendRunEvent(ctx, r, RunEvent{Type: "late"}), writeErr} {
+		for _, err := range []error{
+			a.CheckRunLease(ctx, r), a.MarkPersonalComputerUsed(ctx, r), a.RenewRunLease(ctx, r, time.Minute), a.ReleaseRunLease(ctx, r),
+			a.AppendRunEvent(ctx, r, RunEvent{Type: "late"}), a.AppendRunEvents(ctx, r, batch), writeErr,
+		} {
 			if !errors.Is(err, ErrStaleLeaseFence) {
 				t.Fatal("stale worker mutated state", err)
 			}

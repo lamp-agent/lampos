@@ -15,10 +15,23 @@ import (
 
 // Postgres stores canonical events on one writable PostgreSQL server.
 type Postgres struct {
-	db *sql.DB
+	db        *sql.DB
+	notifyRun func(RunWatermark)
 }
 
 func NewPostgres(db *sql.DB) *Postgres { return &Postgres{db: db} }
+
+// NewPostgresWithRunNotifier delivers best-effort wakeups after worker
+// commits. The callback must be nonblocking and safe for concurrent use.
+func NewPostgresWithRunNotifier(db *sql.DB, notify func(RunWatermark)) *Postgres {
+	return &Postgres{db: db, notifyRun: notify}
+}
+
+func (p *Postgres) runCommitted(ctx context.Context, r Run, seq uint64) {
+	if p.notifyRun != nil && seq != 0 && workerCompartment(ctx).Class == traffic.Live {
+		p.notifyRun(RunWatermark{SessionID: r.SessionID, RunID: r.ID, Seq: seq})
+	}
+}
 
 var _ Repository = (*Postgres)(nil)
 

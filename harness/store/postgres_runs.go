@@ -63,7 +63,13 @@ func pgRunByID(ctx context.Context, tx *sql.Tx, id string) (Run, error) {
 }
 
 func pgRunEvent(ctx context.Context, tx *sql.Tx, r Run, e RunEvent) error {
-	return pgError(runqueue.Append(ctx, tx, r.SessionID, r.ID, e.Type, e.Data))
+	_, err := pgRunEventSeq(ctx, tx, r, e)
+	return err
+}
+
+func pgRunEventSeq(ctx context.Context, tx *sql.Tx, r Run, e RunEvent) (uint64, error) {
+	seq, err := runqueue.AppendWithSeq(ctx, tx, r.SessionID, r.ID, e.Type, e.Data)
+	return seq, pgError(err)
 }
 
 func (p *Postgres) GetRun(ctx context.Context, o api.Scope, id string) (Run, error) {

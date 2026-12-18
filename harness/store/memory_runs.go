@@ -596,19 +596,25 @@ func (m *Memory) CommitRunStep(ctx context.Context, claim Run, step RunStep) (Ru
 }
 
 func (m *Memory) AppendRunEvent(ctx context.Context, claim Run, ev RunEvent) error {
-	if err := validRunEvent(ev); err != nil {
-		return err
-	}
+	return m.AppendRunEvents(ctx, claim, []RunEvent{ev})
+}
+
+func (m *Memory) AppendRunEvents(ctx context.Context, claim Run, events []RunEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validRunEvents(events); err != nil {
 		return err
 	}
 	r, err := m.leaseLocked(ctx, claim)
 	if err != nil {
 		return err
 	}
-	m.streamLocked(r, ev)
+	for _, ev := range events {
+		m.streamLocked(r, ev)
+	}
 	return nil
 }
 

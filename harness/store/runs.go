@@ -252,6 +252,14 @@ type RunEvent struct {
 	Data  json.RawMessage `json:"data,omitempty"`
 }
 
+// RunWatermark is a wake hint only. Readers resume from their own
+// authorized cursor and never use it to skip journal rows.
+type RunWatermark struct {
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id"`
+	Seq       uint64 `json:"seq"`
+}
+
 // Step commits compare the claimed CheckpointStep and advance it once. Running
 // retains the current lease. Waiting states and terminal states relinquish it.
 type RunStep struct {
@@ -297,6 +305,8 @@ type RunStore interface {
 	ReleaseRunLease(context.Context, Run) error
 	CommitRunStep(context.Context, Run, RunStep) (Run, error)
 	AppendRunEvent(context.Context, Run, RunEvent) error
+	// AppendRunEvents commits the entire ordered batch under one run lease.
+	AppendRunEvents(context.Context, Run, []RunEvent) error
 	ListRunEvents(context.Context, api.Scope, string, uint64, int) ([]RunEvent, error)
 }
 
@@ -397,7 +407,11 @@ func validStep(s RunStep) error {
 	if len(s.Checkpoint) > 0 && !json.Valid(s.Checkpoint) {
 		return api.ErrInvalid
 	}
-	for _, ev := range s.Stream {
+	return validRunEvents(s.Stream)
+}
+
+func validRunEvents(events []RunEvent) error {
+	for _, ev := range events {
 		if err := validRunEvent(ev); err != nil {
 			return err
 		}

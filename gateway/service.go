@@ -116,6 +116,7 @@ type service struct {
 	lockDB                *sql.DB
 	stopLockMetrics       func()
 	cache                 *redis.Client
+	watermarks            *runWatermarks
 	stopSkillWatch        context.CancelFunc
 }
 
@@ -230,6 +231,7 @@ func (s *service) close() {
 	if s.businessTools != nil {
 		_ = s.businessTools.bridge.Close()
 	}
+	s.watermarks.close()
 	if s.cache != nil {
 		_ = s.cache.Close()
 	}
@@ -316,7 +318,10 @@ func (s *service) storage(ctx context.Context, getenv func(string) string) error
    FROM users u,tenant_apps a,erasure_jobs j,erasure_storage_binding b LIMIT 0`); err != nil {
 		return fmt.Errorf("check storage and erasure schema (apply PostgreSQL migration 0020): %w", err)
 	}
-	pg := store.NewPostgres(db)
+	if err = s.connectCache(getenv); err != nil {
+		return err
+	}
+	pg := store.NewPostgresWithRunNotifier(db, s.watermarks.enqueue)
 	s.agents = agentreg.NewPostgres(db)
 	s.runs, s.workbenchHistory = pg, pg
 	if s.objects == nil {
@@ -324,9 +329,6 @@ func (s *service) storage(ctx context.Context, getenv func(string) string) error
 	}
 	s.artifacts, err = artifacts.NewPersistent(s.objects, pg)
 	if err != nil {
-		return err
-	}
-	if err = s.connectCache(getenv); err != nil {
 		return err
 	}
 	if s.roles.Harness && getenv("LAMP_ERASURE_ENABLED") == "true" {
@@ -387,6 +389,7 @@ func (s *service) connectCache(getenv func(string) string) error {
 		opts.DialTimeout = 250 * time.Millisecond
 	}
 	s.cache = redis.NewClient(opts)
+	s.watermarks = newRunWatermarks(s.cache, s.roles)
 	s.callRooms = realtime.NewRooms(s.cache)
 	return nil
 }

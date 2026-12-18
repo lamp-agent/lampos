@@ -813,26 +813,8 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		planReport, planNeedsNudge = &r, nudge
 	}
 	guardPlan := p.enabled(api.MiddlewareTail) && s.c.Plan != nil && planNeedsNudge && !s.c.PlanNudged && s.c.ModelStep < p.MaxSteps && (p.grants("plan_update") || p.grants("plan_write"))
-	emit := func(e RuntimeEvent) error {
-		// A specialist's final object can contain an unvalidated draft or a
-		// full report. Release only the validated, bounded result after commit.
-		if (guardPlan || api.IsSystemAgentID(s.session.AgentID)) && (e.Type == "text.delta" || e.Type == "assistant.thinking.delta") {
-			return ctx.Err()
-		}
-		if s.proactive() && e.Type != "model.usage" {
-			return ctx.Err()
-		}
-		err := s.h.cfg.Durable.AppendRunEvent(ctx, s.run, s.stream(e))
-		if err != nil {
-			return fmt.Errorf("%w: %w", errCheckpointIO, err)
-		}
-		return nil
-	}
-	if err := emit(RuntimeEvent{Type: "model.started", Step: s.c.ModelStep}); err != nil {
-		return err
-	}
 	chatReq := providers.ChatRequest{Model: p.Model, Messages: messages, Tools: defs}
-	reply, usage, err := s.h.streamWithPrefetch(modelCtx, stepCtx, s.session, p, model, chatReq, s.c.ModelStep, emit)
+	reply, usage, err := s.streamDurableModel(ctx, modelCtx, stepCtx, p, model, chatReq, guardPlan)
 	if err != nil {
 		return err
 	}
@@ -917,6 +899,34 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		events = append(events, RuntimeEvent{Type: "tool.call", Step: s.c.ModelStep, CallID: call.ID, ToolName: call.Name})
 	}
 	return s.commit(ctx, store.RunStep{Status: store.RunRunning, Events: []harness.SessionEvent{ev}}, events)
+}
+
+func (s *runStep) streamDurableModel(ctx, modelCtx, stepCtx context.Context, p HarnessProfile, model providers.ChatProvider, req providers.ChatRequest, guardPlan bool) (reply providers.Message, usage providers.Usage, err error) {
+	modelCtx, cancel := context.WithCancel(modelCtx)
+	defer cancel()
+	batch := streamDeltaBatcher{runs: s.h.cfg.Durable, claim: s.run, cancel: cancel}
+	defer func() {
+		// Drain partial output even on a provider error. A failed journal
+		// write takes precedence over the resulting model cancellation.
+		if flushErr := batch.flush(ctx); flushErr != nil {
+			err = flushErr
+		}
+	}()
+	emit := func(e RuntimeEvent) error {
+		// A specialist's final object can contain an unvalidated draft or a
+		// full report. Release only the validated, bounded result after commit.
+		if (guardPlan || api.IsSystemAgentID(s.session.AgentID)) && isStreamDelta(e.Type) {
+			return ctx.Err()
+		}
+		if s.proactive() && e.Type != "model.usage" {
+			return ctx.Err()
+		}
+		return batch.emit(ctx, s.stream(e))
+	}
+	if err := emit(RuntimeEvent{Type: "model.started", Step: s.c.ModelStep}); err != nil {
+		return reply, usage, err
+	}
+	return s.h.streamWithPrefetch(modelCtx, stepCtx, s.session, p, model, req, s.c.ModelStep, emit)
 }
 
 func extractPlanReceipts(events []harness.SessionEvent, originSeq uint64) []plan.ReceiptSummary {

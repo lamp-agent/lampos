@@ -39,6 +39,10 @@ func (s *service) sessionEventStream(w http.ResponseWriter, r *http.Request, own
 	defer life.Close()
 	r = r.WithContext(life.Context())
 	q := workbenchRequest{Action: "stream", Owner: owner, ID: r.PathValue("session_id"), After: cursor, Limit: store.MaxPageSize}
+	// Register before the snapshot so a commit racing that read can't leave
+	// us asleep. A hint never authorizes a read or advances the SSE cursor.
+	wake, unwatch := s.watermarks.watch(q.ID)
+	defer unwatch()
 	page, err := s.workbench(r.Context(), q)
 	if err != nil {
 		workbenchError(w, err)
@@ -165,10 +169,11 @@ func (s *service) sessionEventStream(w http.ResponseWriter, r *http.Request, own
 			select {
 			case <-r.Context().Done():
 				return
+			case <-wake:
 			case <-time.After(idle):
-			}
-			if len(page.Events) == 0 {
-				idle = min(2*idle, time.Second)
+				if len(page.Events) == 0 {
+					idle = min(2*idle, time.Second)
+				}
 			}
 		}
 		page, err = s.workbench(r.Context(), q)
