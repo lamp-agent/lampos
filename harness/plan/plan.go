@@ -17,14 +17,16 @@ const MaxItems = 32
 var itemID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 type Item struct {
-	ID            string `json:"item_id"`
-	Position      int    `json:"position"`
-	Title         string `json:"title"`
-	Status        string `json:"status"`
-	Required      bool   `json:"required"`
-	AssignedAgent string `json:"assigned_agent_id,omitempty"`
-	Criteria      string `json:"acceptance_criteria,omitempty"`
-	Note          string `json:"outcome_note,omitempty"`
+	ID              string `json:"item_id"`
+	Position        int    `json:"position"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	Required        bool   `json:"required"`
+	AssignedAgent   string `json:"assigned_agent_id,omitempty"`
+	Criteria        string `json:"acceptance_criteria,omitempty"`
+	RequiredTool    string `json:"required_tool,omitempty"`
+	RequireArtifact bool   `json:"require_artifact,omitempty"`
+	Note            string `json:"outcome_note,omitempty"`
 }
 
 type Ledger struct {
@@ -42,7 +44,7 @@ func (l Ledger) Validate() error {
 	seen := map[string]bool{}
 	size := len(l.Goal)
 	for i, it := range l.Items {
-		if !itemID.MatchString(it.ID) || seen[it.ID] || it.Position != i+1 || strings.TrimSpace(it.Title) == "" || len(it.Title) > 256 || len(it.Note) > 1024 || len(it.Criteria) > 512 || it.AssignedAgent != "" && !api.ValidAgentID(it.AssignedAgent) {
+		if !itemID.MatchString(it.ID) || seen[it.ID] || it.Position != i+1 || strings.TrimSpace(it.Title) == "" || len(it.Title) > 256 || len(it.Note) > 1024 || len(it.Criteria) > 512 || len(it.RequiredTool) > 128 || it.AssignedAgent != "" && !api.ValidAgentID(it.AssignedAgent) {
 			return api.ErrInvalid
 		}
 		switch it.Status {
@@ -68,13 +70,15 @@ func (l *Ledger) Open() bool {
 }
 
 type WriteItem struct {
-	ID            string `json:"item_id"`
-	Title         string `json:"title"`
-	Status        string `json:"status"`
-	Required      *bool  `json:"required"`
-	AssignedAgent string `json:"assigned_agent_id"`
-	Criteria      string `json:"acceptance_criteria"`
-	Note          string `json:"outcome_note"`
+	ID              string `json:"item_id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	Required        *bool  `json:"required"`
+	AssignedAgent   string `json:"assigned_agent_id"`
+	Criteria        string `json:"acceptance_criteria"`
+	RequiredTool    string `json:"required_tool"`
+	RequireArtifact bool   `json:"require_artifact"`
+	Note            string `json:"outcome_note"`
 }
 type Write struct {
 	Expected int         `json:"expected_revision"`
@@ -108,7 +112,7 @@ func Replace(current *Ledger, sid, rid string, w Write) (*Ledger, error) {
 		if status == "" {
 			status = "pending"
 		}
-		l.Items = append(l.Items, Item{ID: v.ID, Position: i + 1, Title: v.Title, Status: status, Required: v.Required == nil || *v.Required, AssignedAgent: v.AssignedAgent, Criteria: v.Criteria, Note: v.Note})
+		l.Items = append(l.Items, Item{ID: v.ID, Position: i + 1, Title: v.Title, Status: status, Required: v.Required == nil || *v.Required, AssignedAgent: v.AssignedAgent, Criteria: v.Criteria, RequiredTool: strings.TrimSpace(v.RequiredTool), RequireArtifact: v.RequireArtifact, Note: v.Note})
 	}
 	return l, l.Validate()
 }

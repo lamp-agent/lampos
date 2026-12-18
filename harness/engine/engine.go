@@ -22,6 +22,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/durable"
 	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/middleware"
+	"github.com/lamp-agent/lampos/harness/plan"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
@@ -368,15 +369,16 @@ type RuntimeEvent struct {
 	Type    string `json:"type"`
 	EventID string `json:"event_id,omitempty"`
 	// OutputArtifact is a runtime receipt. The untrusted Result field cannot mint one.
-	OutputArtifact string           `json:"output_artifact,omitempty"`
-	OutputSeq      uint64           `json:"output_seq,omitempty"`
-	Text           string           `json:"text,omitempty"`
-	SessionID      string           `json:"session_id,omitempty"`
-	Step           int              `json:"step,omitempty"`
-	CallID         string           `json:"call_id,omitempty"`
-	ToolName       string           `json:"tool_name,omitempty"`
-	Result         json.RawMessage  `json:"result,omitempty"`
-	Usage          *providers.Usage `json:"usage,omitempty"`
+	OutputArtifact   string                   `json:"output_artifact,omitempty"`
+	OutputSeq        uint64                   `json:"output_seq,omitempty"`
+	Text             string                   `json:"text,omitempty"`
+	SessionID        string                   `json:"session_id,omitempty"`
+	Step             int                      `json:"step,omitempty"`
+	CallID           string                   `json:"call_id,omitempty"`
+	ToolName         string                   `json:"tool_name,omitempty"`
+	Result           json.RawMessage          `json:"result,omitempty"`
+	Usage            *providers.Usage         `json:"usage,omitempty"`
+	PlanVerification *plan.VerificationReport `json:"plan_verification,omitempty"`
 }
 type Event = RuntimeEvent
 type TurnDriver struct {

@@ -87,8 +87,26 @@ func applySwarmBudget(ctx context.Context, ledger quota.SwarmLedger, j store.Swa
 	return api.ErrInvalid
 }
 
+type swarmDAGState struct {
+	GroupID   string                     `json:"group_id"`
+	Policy    string                     `json:"policy"`
+	Quorum    int                        `json:"quorum"`
+	Deadline  time.Time                  `json:"deadline"`
+	Wave      int                        `json:"wave"`
+	Tasks     []swarm.Task               `json:"tasks"`
+	Completed map[string]swarmDAGOutcome `json:"completed"`
+}
+
+type swarmDAGOutcome struct {
+	TaskKey   string `json:"task_key"`
+	AgentID   string `json:"target_agent_id"`
+	Status    string `json:"status"`
+	Summary   string `json:"summary_text,omitempty"`
+	DetailURI string `json:"detail_artifact_uri,omitempty"`
+}
+
 func swarmDefinition(max int, targets []string) providers.ToolDefinition {
-	return providers.ToolDefinition{Name: "spawn_swarm", Description: "Delegate independent tasks to specialist Agents in parallel and resume with their results. Valid targets: " + strings.Join(targets, ", ") + ".", Parameters: swarm.Schema(max)}
+	return providers.ToolDefinition{Name: "spawn_swarm", Description: "Delegate tasks (with optional depends_on DAG staging) to specialist Agents and resume with structured results. Valid targets: " + strings.Join(targets, ", ") + ".", Parameters: swarm.Schema(max)}
 }
 
 func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, originID string) (swarmErr error) {
@@ -98,19 +116,27 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 	}
 	group := dispatchID("swarm", s.run.ID, s.c.ToolIntent.Key)
 	if len(s.c.SwarmResult) > 0 {
+		expectedGroup := group
+		if s.c.SwarmDAG != nil && s.c.SwarmDAG.Wave > 0 {
+			expectedGroup = dispatchID("swarm", s.run.ID, fmt.Sprintf("%s:w%d", s.c.ToolIntent.Key, s.c.SwarmDAG.Wave))
+		}
 		var result struct {
 			ID      string `json:"swarm_group_id"`
+			Status  string `json:"status"`
 			Members []struct {
-				Run    string `json:"child_run_id"`
-				Agent  string `json:"target_agent_id"`
-				Status string `json:"status"`
+				Run       string `json:"child_run_id"`
+				TaskKey   string `json:"task_key"`
+				Agent     string `json:"target_agent_id"`
+				Status    string `json:"status"`
+				Summary   string `json:"summary_text"`
+				DetailURI string `json:"detail_artifact_uri"`
 			} `json:"members"`
 		}
-		if json.Unmarshal(s.c.SwarmResult, &result) != nil || result.ID != group {
+		if json.Unmarshal(s.c.SwarmResult, &result) != nil || result.ID != expectedGroup {
 			return errInvalidCheckpoint
 		}
 		if telemetry.Enabled() {
-			resumed, span := s.resumeSwarm(ctx, group)
+			resumed, span := s.resumeSwarm(ctx, expectedGroup)
 			ctx = resumed
 			defer func() { telemetry.End(span, swarmErr) }()
 		}
@@ -126,10 +152,13 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 		if err != nil {
 			return err
 		}
+		s.c.SwarmResult = nil
+		if s.c.SwarmDAG != nil {
+			return s.advanceSwarmDAG(ctx, call, originID, resultBytes)
+		}
 		if err := observeIFCOutput(ctx, call.Name, resultBytes); err != nil {
 			return err
 		}
-		s.c.SwarmResult = nil
 		return s.finishTool(ctx, call, resultBytes, activity{})
 	}
 	var input swarm.Request
@@ -142,10 +171,38 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 	if err := s.h.checkAgentRevision(ctx, s.session, s.profile); err != nil {
 		return err
 	}
+	if input.HasDependencies() {
+		waves, err := input.TopoWaves()
+		if err != nil {
+			return s.toolError(ctx, call, err)
+		}
+		s.c.SwarmDAG = &swarmDAGState{
+			GroupID:   group,
+			Policy:    input.Policy,
+			Quorum:    input.Quorum,
+			Deadline:  time.Now().UTC().Add(time.Duration(input.TimeoutSec) * time.Second),
+			Wave:      0,
+			Tasks:     input.Tasks,
+			Completed: make(map[string]swarmDAGOutcome, len(input.Tasks)),
+		}
+		waveTasks := make([]swarm.Task, 0, len(waves[0]))
+		for _, idx := range waves[0] {
+			waveTasks = append(waveTasks, input.Tasks[idx])
+		}
+		return s.launchSwarmWave(ctx, db, call, originID, group, input.Policy, input.Quorum, s.c.SwarmDAG.Deadline, waveTasks)
+	}
+	return s.launchSwarmWave(ctx, db, call, originID, group, input.Policy, input.Quorum, time.Now().UTC().Add(time.Duration(input.TimeoutSec)*time.Second), input.Tasks)
+}
+
+func (s *runStep) launchSwarmWave(ctx context.Context, db swarmStorage, call providers.ToolCall, originID, group, policy string, quorum int, deadline time.Time, tasks []swarm.Task) error {
 	origin := harness.SessionEvent{ID: originID, Seq: s.c.OriginSeq, Owner: s.run.Owner, DotID: s.session.DotID, SessionID: s.session.ID}
-	req := store.SwarmRequest{GroupID: group, ToolCallID: call.ID, Policy: input.Policy, Quorum: input.Quorum, TimeoutAt: time.Now().UTC().Add(time.Duration(input.TimeoutSec) * time.Second)}
+	waveQuorum := quorum
+	if policy == "QUORUM" && waveQuorum > len(tasks) {
+		waveQuorum = len(tasks)
+	}
+	req := store.SwarmRequest{GroupID: group, ToolCallID: call.ID, Policy: policy, Quorum: waveQuorum, TimeoutAt: deadline}
 	var allocations []quota.Allocation
-	for _, task := range input.Tasks {
+	for _, task := range tasks {
 		child, allocation, err := s.swarmChild(ctx, origin, group, task)
 		if err != nil {
 			return s.toolError(ctx, call, err)
@@ -217,6 +274,134 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 	return nil
 }
 
+func (s *runStep) advanceSwarmDAG(ctx context.Context, call providers.ToolCall, originID string, waveBytes json.RawMessage) error {
+	dag := s.c.SwarmDAG
+	var waveSnapshot struct {
+		Status  string `json:"status"`
+		Members []struct {
+			TaskKey   string          `json:"task_key"`
+			Agent     string          `json:"target_agent_id"`
+			Status    string          `json:"status"`
+			Summary   string          `json:"summary_text"`
+			DetailURI string          `json:"detail_artifact_uri"`
+			Synthesis json.RawMessage `json:"synthesis"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(waveBytes, &waveSnapshot); err != nil {
+		return errInvalidCheckpoint
+	}
+	upstreamFailed := false
+	for _, m := range waveSnapshot.Members {
+		summary := m.Summary
+		if summary == "" && len(m.Synthesis) > 0 {
+			summary = string(m.Synthesis)
+		}
+		dag.Completed[m.TaskKey] = swarmDAGOutcome{
+			TaskKey:   m.TaskKey,
+			AgentID:   m.Agent,
+			Status:    m.Status,
+			Summary:   summary,
+			DetailURI: m.DetailURI,
+		}
+		if store.RunStatus(m.Status) != store.RunCompleted && store.RunStatus(m.Status) != store.RunCompletedSuppressed {
+			upstreamFailed = true
+		}
+	}
+
+	var ready []swarm.Task
+	if !(dag.Policy == "ALL" && upstreamFailed) && time.Now().Before(dag.Deadline) {
+		for _, t := range dag.Tasks {
+			if _, done := dag.Completed[t.Key]; done {
+				continue
+			}
+			allDepsReady := true
+			for _, dep := range t.DependsOn {
+				if _, ok := dag.Completed[dep]; !ok {
+					allDepsReady = false
+					break
+				}
+			}
+			if allDepsReady {
+				ready = append(ready, injectUpstreamSwarmContext(t, dag.Completed))
+			}
+		}
+	}
+
+	if len(ready) > 0 {
+		db := s.h.cfg.Durable.(swarmStorage)
+		dag.Wave++
+		nextGroup := dispatchID("swarm", s.run.ID, fmt.Sprintf("%s:w%d", s.c.ToolIntent.Key, dag.Wave))
+		return s.launchSwarmWave(ctx, db, call, originID, nextGroup, dag.Policy, dag.Quorum, dag.Deadline, ready)
+	}
+
+	// All waves finished (or terminated due to upstream failure / deadline).
+	allOutcomes := make([]swarmDAGOutcome, 0, len(dag.Tasks))
+	finalStatus := "COMPLETED"
+	for _, t := range dag.Tasks {
+		if o, ok := dag.Completed[t.Key]; ok {
+			allOutcomes = append(allOutcomes, o)
+			if store.RunStatus(o.Status) != store.RunCompleted && store.RunStatus(o.Status) != store.RunCompletedSuppressed && dag.Policy == "ALL" {
+				finalStatus = "PARTIAL"
+			}
+		} else {
+			allOutcomes = append(allOutcomes, swarmDAGOutcome{
+				TaskKey: t.Key,
+				AgentID: t.Agent,
+				Status:  "SKIPPED_UPSTREAM_FAILED",
+			})
+			finalStatus = "PARTIAL"
+		}
+	}
+	if !time.Now().Before(dag.Deadline) && len(dag.Completed) < len(dag.Tasks) {
+		finalStatus = "TIMED_OUT"
+	}
+	aggBytes, err := json.Marshal(struct {
+		GroupID string            `json:"swarm_group_id"`
+		Status  string            `json:"status"`
+		Members []swarmDAGOutcome `json:"members"`
+	}{GroupID: dag.GroupID, Status: finalStatus, Members: allOutcomes})
+	if err != nil {
+		return err
+	}
+	s.c.SwarmDAG = nil
+	if err := observeIFCOutput(ctx, call.Name, aggBytes); err != nil {
+		return err
+	}
+	return s.finishTool(ctx, call, aggBytes, activity{})
+}
+
+func injectUpstreamSwarmContext(t swarm.Task, completed map[string]swarmDAGOutcome) swarm.Task {
+	if len(t.DependsOn) == 0 {
+		return t
+	}
+	var b strings.Builder
+	b.WriteString("[Upstream Swarm Results]\n")
+	for _, dep := range t.DependsOn {
+		o := completed[dep]
+		fmt.Fprintf(&b, "- %s (%s): %s", o.TaskKey, o.Status, o.Summary)
+		if o.DetailURI != "" {
+			fmt.Fprintf(&b, " [detail_uri=%s]", o.DetailURI)
+		}
+		b.WriteByte('\n')
+	}
+	if len(t.Input) > 0 {
+		var obj map[string]any
+		if json.Unmarshal(t.Input, &obj) == nil && obj != nil {
+			upstream := make(map[string]swarmDAGOutcome, len(t.DependsOn))
+			for _, dep := range t.DependsOn {
+				upstream[dep] = completed[dep]
+			}
+			obj["upstream_results"] = upstream
+			if raw, err := json.Marshal(obj); err == nil {
+				t.Input = raw
+			}
+		}
+		return t
+	}
+	t.Prompt = b.String() + "\n" + t.Prompt
+	return t
+}
+
 func (s *runStep) swarmChild(ctx context.Context, origin harness.SessionEvent, group string, t swarm.Task) (store.SwarmChild, quota.Allocation, error) {
 	var none store.SwarmChild
 	var alloc quota.Allocation
@@ -269,18 +454,21 @@ func (s *runStep) swarmOutput(ctx context.Context, delta *store.RunStep) error {
 		if e.Role != api.Assistant || e.Modality != api.Text {
 			continue
 		}
-		delta.SwarmSummary = swarm.Summary(e.Text)
-		if len(e.Text) > 4096 {
-			if s.h.cfg.Artifacts == nil {
-				return errors.New("swarm detail artifact storage unavailable")
-			}
+		var uri string
+		var size int64
+		if len(e.Text) > 512 && s.h.cfg.Artifacts != nil {
 			ref, err := s.h.cfg.Artifacts.Put(ctx, s.run.Owner, s.run.ParentSessionID, "text/plain", []byte(e.Text))
 			if err != nil {
 				return fmt.Errorf("%w: publish swarm detail: %w", errCheckpointIO, err)
 			}
-			delta.SwarmDetailURI = ref.URI
-			delta.SwarmDetailBytes = int64(len(e.Text))
+			uri = ref.URI
+			size = int64(len(e.Text))
+			delta.SwarmDetailURI = uri
+			delta.SwarmDetailBytes = size
+		} else if len(e.Text) > 4096 {
+			return errors.New("swarm detail artifact storage unavailable")
 		}
+		delta.SwarmSummary = swarm.Summary(e.Text)
 	}
 	return nil
 }

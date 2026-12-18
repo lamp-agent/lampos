@@ -148,7 +148,7 @@ The test-only stream fixture `internal/streamtest` is consumed by package tests.
 | `harness/mcp` | yes | `api`, `harness/tools`, `pkg/telemetry`, `providers` |
 | `harness/memory` | yes | `api`, `harness`, `pkg/resilience/defcon`, `pkg/telemetry`, `providers` |
 | `harness/middleware` | yes | `api`, `api/traffic`, `pkg/plugin`, `providers` |
-| `harness/plan` | no | `api` |
+| `harness/plan` | yes | `api` |
 | `harness/quota` | yes | `api`, `api/ownerkeys`, `api/traffic` |
 | `harness/registry` | yes | `api`, `api/skillbundle`, `api/specialists`, `harness/catalog`, `harness/quota`, `harness/security/ifc`, `harness/skills/bundler`, `harness/tools`, `providers` |
 | `harness/rewind` | no | `api`, `api/hands`, `api/rewind` |

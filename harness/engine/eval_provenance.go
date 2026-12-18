@@ -29,10 +29,10 @@ func (p HarnessProfile) evalConfig(s harness.Session) evaltrace.AgentConfig {
 // The event records the settings actually used for this turn, even after the
 // Agent publishes a replacement blueprint. Public history contains no instructions.
 func evalReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive bool, correction string) json.RawMessage {
-	return answerReceipt(ctx, config, origin, proactive, false, correction, "")
+	return answerReceipt(ctx, config, origin, proactive, false, correction, "", nil)
 }
 
-func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive, personalPulse bool, correction, feedbackRunID string) json.RawMessage {
+func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive, personalPulse bool, correction, feedbackRunID string, planReport *plan.VerificationReport) json.RawMessage {
 	// A private trigger or a live voice tool may never appear in the public
 	// timeline. Its answer still carries provenance when re-read later.
 	source := ""
@@ -43,14 +43,15 @@ func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uin
 		source = "derived_answer"
 	}
 	b, _ := json.Marshal(struct {
-		Config          evaltrace.AgentConfig `json:"lamp_eval_agent"`
-		Origin          uint64                `json:"lamp_eval_origin_seq,omitempty"`
-		Proactive       bool                  `json:"lamp_eval_proactive,omitempty"`
-		PersonalPulse   bool                  `json:"lamp_personal_pulse,omitempty"`
-		UntrustedSource string                `json:"lamp_untrusted_source,omitempty"`
-		Correction      string                `json:"lamp_procedural_correction,omitempty"`
-		FeedbackRunID   string                `json:"lamp_feedback_run_id,omitempty"`
-	}{config, origin, proactive, personalPulse, source, correction, feedbackRunID})
+		Config           evaltrace.AgentConfig    `json:"lamp_eval_agent"`
+		Origin           uint64                   `json:"lamp_eval_origin_seq,omitempty"`
+		Proactive        bool                     `json:"lamp_eval_proactive,omitempty"`
+		PersonalPulse    bool                     `json:"lamp_personal_pulse,omitempty"`
+		UntrustedSource  string                   `json:"lamp_untrusted_source,omitempty"`
+		Correction       string                   `json:"lamp_procedural_correction,omitempty"`
+		FeedbackRunID    string                   `json:"lamp_feedback_run_id,omitempty"`
+		PlanVerification *plan.VerificationReport `json:"lamp_plan_verification,omitempty"`
+	}{config, origin, proactive, personalPulse, source, correction, feedbackRunID, planReport})
 	return b
 }
 

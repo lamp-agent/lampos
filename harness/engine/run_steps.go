@@ -79,7 +79,9 @@ type runCheckpoint struct {
 	Plan                *plan.Ledger               `json:"plan,omitempty"`
 	PlanNudged          bool                       `json:"plan_nudged,omitempty"`
 	PlanVerify          bool                       `json:"plan_verify,omitempty"`
+	PlanReport          *plan.VerificationReport   `json:"plan_report,omitempty"`
 	SwarmResult         json.RawMessage            `json:"swarm_result,omitempty"`
+	SwarmDAG            *swarmDAGState             `json:"swarm_dag,omitempty"`
 	DecisionClass       api.SideEffectClass        `json:"decision_class,omitempty"`
 	Interaction         *store.Interaction         `json:"interaction,omitempty"`
 	Decision            *store.InteractionDecision `json:"interaction_decision,omitempty"`
@@ -588,7 +590,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		if s.c.Plan.Validate() != nil || s.c.Plan.RunID != s.run.ID || s.c.Plan.SessionID != s.session.ID || ctx.Value(durablePlanKey{}) != true {
 			return errInvalidCheckpoint
 		}
-		ctx = context.WithValue(ctx, activePlanKey{}, planProjection{s.c.Plan, s.c.PlanVerify})
+		ctx = context.WithValue(ctx, activePlanKey{}, planProjection{s.c.Plan, s.c.PlanVerify, s.c.PlanReport})
 	}
 	ctx = context.WithValue(ctx, swarmTurnKey{}, s.run.Origin != store.OriginMemoryWeave && !s.proactive())
 	if s.run.Origin == store.OriginMemoryWeave {
@@ -804,7 +806,13 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return err
 		}
 	}
-	guardPlan := p.enabled(api.MiddlewareTail) && s.c.Plan.Open() && !s.c.PlanNudged && s.c.ModelStep < p.MaxSteps && (p.grants("plan_update") || p.grants("plan_write"))
+	var planReport *plan.VerificationReport
+	var planNeedsNudge bool
+	if s.c.Plan != nil {
+		r, nudge := plan.NeedsVerificationNudge(s.c.Plan, extractPlanReceipts(window.Events, s.c.OriginSeq))
+		planReport, planNeedsNudge = &r, nudge
+	}
+	guardPlan := p.enabled(api.MiddlewareTail) && s.c.Plan != nil && planNeedsNudge && !s.c.PlanNudged && s.c.ModelStep < p.MaxSteps && (p.grants("plan_update") || p.grants("plan_write"))
 	emit := func(e RuntimeEvent) error {
 		// A specialist's final object can contain an unvalidated draft or a
 		// full report. Release only the validated, bounded result after commit.
@@ -855,15 +863,17 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		}
 	}
 	s.c.PlanVerify = false
+	s.c.PlanReport = nil
 	if guardPlan && len(reply.ToolCalls) == 0 {
 		s.c.PlanNudged, s.c.PlanVerify = true, true
+		s.c.PlanReport = planReport
 		s.c.ModelStep++
 		return s.commit(ctx, store.RunStep{Status: store.RunRunning, PlanVerification: true, PrivateCachedPromptTokens: uint64(usage.CachedPromptTokens)}, nil)
 	}
 	ev := harness.SessionEvent{Role: api.Assistant, Modality: api.Text}
 	if len(reply.ToolCalls) == 0 {
 		ev.Text = reply.Parts[0].Text
-		ev.Tool = answerReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.personalPulse(), s.reflexion(ctx, window.Events), s.feedbackRunID())
+		ev.Tool = answerReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.personalPulse(), s.reflexion(ctx, window.Events), s.feedbackRunID(), planReport)
 		ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
 		ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
 		delta := store.RunStep{Status: store.RunCompleted}
@@ -880,7 +890,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			}
 		}
 		delta.Events = []harness.SessionEvent{ev}
-		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text, PersonalPulse: s.personalPulse()}})
+		err := s.commit(ctx, delta, []RuntimeEvent{{Type: "turn.completed", Step: s.c.ModelStep, Text: ev.Text, PersonalPulse: s.personalPulse(), PlanVerification: planReport}})
 		if err == nil && !s.analysisPulse() {
 			s.h.compactCommitted(context.WithValue(ctx, postTurnMaintenanceKey{}, true), s.session)
 		}
@@ -907,6 +917,48 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		events = append(events, RuntimeEvent{Type: "tool.call", Step: s.c.ModelStep, CallID: call.ID, ToolName: call.Name})
 	}
 	return s.commit(ctx, store.RunStep{Status: store.RunRunning, Events: []harness.SessionEvent{ev}}, events)
+}
+
+func extractPlanReceipts(events []harness.SessionEvent, originSeq uint64) []plan.ReceiptSummary {
+	toolNames := make(map[string]string)
+	var receipts []plan.ReceiptSummary
+	for _, e := range events {
+		if originSeq > 0 && e.Seq < originSeq {
+			continue
+		}
+		if e.Modality != api.ToolUse {
+			continue
+		}
+		var payload eventPayload
+		if json.Unmarshal(e.Tool, &payload) != nil {
+			continue
+		}
+		if e.Role == api.Assistant {
+			for _, c := range payload.ToolCalls {
+				toolNames[c.ID] = c.Name
+			}
+			continue
+		}
+		if e.Role == api.Tool {
+			txt := joinMessageText(payload.Message)
+			uri := ""
+			if idx := strings.Index(txt, "artifact://"); idx >= 0 {
+				rest := txt[idx:]
+				end := strings.IndexAny(rest, " \t\n\r\"'`,)]}>")
+				if end > 0 {
+					uri = rest[:end]
+				} else {
+					uri = rest
+				}
+			}
+			receipts = append(receipts, plan.ReceiptSummary{
+				ToolName:    toolNames[payload.ToolCallID],
+				ArtifactURI: uri,
+				Succeeded:   isToolReceiptSuccess(txt),
+			})
+		}
+	}
+	return receipts
 }
 
 func (s *runStep) stream(e RuntimeEvent) store.RunEvent {

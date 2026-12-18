@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/lamp-agent/lampos/api"
@@ -50,15 +52,82 @@ type RouterConfig struct {
 	Enabled bool `yaml:"enabled"`
 }
 
+const telemetryWindowSize = 32
+
+type roleTelemetry struct {
+	outcomes [telemetryWindowSize]bool // true = error
+	pos      int
+	count    int
+	errors   int
+	avgTTFT  time.Duration
+}
+
 // Router selects among configured logical roles before the provider admission
 // path. Its availability predicate only checks route configuration.
 type Router struct {
 	config    RouterConfig
 	available func(Role) bool
+	mu        sync.RWMutex
+	stats     map[Role]*roleTelemetry
 }
 
 func NewRouter(config RouterConfig, available func(Role) bool) *Router {
-	return &Router{config: config, available: available}
+	return &Router{
+		config:    config,
+		available: available,
+		stats:     make(map[Role]*roleTelemetry),
+	}
+}
+
+// RecordOutcome updates bounded rolling latency and error telemetry for a role
+// so degraded tiers can automatically fail over to healthy alternatives.
+func (r *Router) RecordOutcome(role Role, ttft time.Duration, err error) {
+	if r == nil || role == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stats == nil {
+		r.stats = make(map[Role]*roleTelemetry)
+	}
+	s := r.stats[role]
+	if s == nil {
+		s = &roleTelemetry{}
+		r.stats[role] = s
+	}
+	if s.count == telemetryWindowSize && s.outcomes[s.pos] {
+		s.errors--
+	}
+	failed := err != nil
+	s.outcomes[s.pos] = failed
+	if failed {
+		s.errors++
+	}
+	s.pos = (s.pos + 1) % telemetryWindowSize
+	if s.count < telemetryWindowSize {
+		s.count++
+	}
+	if ttft > 0 {
+		if s.avgTTFT == 0 {
+			s.avgTTFT = ttft
+		} else {
+			s.avgTTFT = (s.avgTTFT*3 + ttft) / 4
+		}
+	}
+}
+
+func (r *Router) routeDegraded(role Role) bool {
+	if r == nil || role == "" {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s := r.stats[role]
+	if s == nil || s.count < 4 {
+		return false
+	}
+	// Trigger failover when >= 50% of the recent window failed.
+	return s.errors*2 >= s.count
 }
 
 func (r *Router) Enabled(blueprint ModelTier) bool {
@@ -75,7 +144,7 @@ func (d RoutingDecision) Valid() bool {
 		return false
 	}
 	switch d.Reason {
-	case "override", "defcon", "budget", "tool_failures", "complexity", "simple", "default", "tier_unconfigured":
+	case "override", "defcon", "budget", "tool_failures", "complexity", "simple", "default", "tier_unconfigured", "telemetry_failover":
 		return true
 	}
 	return false
@@ -143,10 +212,21 @@ func (r *Router) Select(req ChatRequest, q RoutingInput) (RoutingDecision, error
 		return choose(q.Override, "override")
 	}
 	tier, reason := classify(req)
+	if r.routeDegraded(tier.Role()) {
+		for _, fallback := range []ModelTier{TierFrontier, TierStandard, TierEconomy} {
+			if fallback != tier && has(fallback) && !r.routeDegraded(fallback.Role()) {
+				return RoutingDecision{Tier: fallback, Reason: "telemetry_failover"}, nil
+			}
+		}
+	}
 	if !has(tier) {
 		return choose(TierStandard, "tier_unconfigured")
 	}
 	return choose(tier, reason)
+}
+
+var zhComplexityKeywords = []string{
+	"架构", "重构", "调试", "排查", "根因", "证明", "设计", "并发", "死锁", "安全审计", "性能分析", "方案对比", "分布式", "事务", "状态机",
 }
 
 func classify(req ChatRequest) (ModelTier, string) {
@@ -176,16 +256,29 @@ func classify(req ChatRequest) (ModelTier, string) {
 	var inputTokens int
 	signals := make(map[string]bool)
 	for _, part := range latestUser.Parts {
-		inputTokens += EstimateTextTokens(part.Text)
-		if strings.Contains(part.Text, "```") {
+		text := part.Text
+		inputTokens += EstimateTextTokens(text)
+		if strings.Contains(text, "```") {
 			signals["code block"] = true
 		}
-		tokens := strings.FieldsFunc(strings.ToLower(part.Text), func(r rune) bool {
+		if strings.Contains(text, "panic:") || strings.Contains(text, "Traceback") || strings.Contains(text, "goroutine ") {
+			signals["stack trace"] = true
+		}
+		if strings.Count(text, "\n\n") >= 2 {
+			signals["multi_paragraph"] = true
+		}
+		lower := strings.ToLower(text)
+		for _, kw := range zhComplexityKeywords {
+			if strings.Contains(text, kw) {
+				signals["zh:"+kw] = true
+			}
+		}
+		words := strings.FieldsFunc(lower, func(r rune) bool {
 			return !unicode.IsLetter(r)
 		})
-		for _, word := range tokens {
+		for _, word := range words {
 			switch word {
-			case "architect", "debug", "design", "implement", "investigate", "refactor", "plan", "analyze":
+			case "architect", "architecture", "debug", "design", "implement", "investigate", "refactor", "plan", "analyze", "concurrency", "deadlock", "benchmark":
 				signals[word] = true
 			}
 		}
@@ -193,6 +286,9 @@ func classify(req ChatRequest) (ModelTier, string) {
 	score := len(signals)
 	if signals["code block"] {
 		score++
+	}
+	if signals["stack trace"] {
+		score += 2
 	}
 	if attachments > 0 {
 		score += 2

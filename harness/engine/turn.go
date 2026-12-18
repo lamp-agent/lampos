@@ -601,6 +601,10 @@ func estimateMessages(messages []providers.Message) int {
 }
 
 func project(messages []providers.Message, p HarnessProfile, defs []providers.ToolDefinition) ([]providers.Message, error) {
+	return projectWithCompaction(context.Background(), messages, p, defs, nil)
+}
+
+func projectWithCompaction(ctx context.Context, messages []providers.Message, p HarnessProfile, defs []providers.ToolDefinition, offload turnArtifactOffloader) ([]providers.Message, error) {
 	var prefix []providers.Message
 	var opening []providers.Message
 	var turns [][]providers.Message
@@ -627,12 +631,23 @@ func project(messages []providers.Message, p HarnessProfile, defs []providers.To
 		return nil, err
 	}
 	remaining := p.MaxContextTokens - (len(b)+2)/3
+	if remaining <= 0 {
+		return nil, ErrContextLimit
+	}
 	var out []providers.Message
 	n := len(turns)
 	if n > 0 {
 		last := estimateMessages(turns[n-1])
 		if last > remaining {
-			return nil, ErrContextLimit
+			compacted, ok := compactActiveTurn(ctx, turns[n-1], remaining, offload)
+			if !ok {
+				return nil, ErrContextLimit
+			}
+			turns[n-1] = compacted
+			last = estimateMessages(compacted)
+			if last > remaining {
+				return nil, ErrContextLimit
+			}
 		}
 		remaining -= last
 		n--

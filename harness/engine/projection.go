@@ -293,8 +293,12 @@ func (h *DynamicHarness) projectBudget(ctx context.Context, session harness.Sess
 	}
 	messages = buildModelMessages(ctx, messages, leases, state.Turn, h.cfg.KeepFullToolTurns, sources, allowScreenshot)
 	rehydrated := make(map[uint64]bool)
+	var offload turnArtifactOffloader
+	if sources == nil {
+		offload = h.turnOffloader(session)
+	}
 	for {
-		tail, err := project(messages, p, defs)
+		tail, err := projectWithCompaction(ctx, messages, p, defs, offload)
 		if err != nil {
 			return nil, err
 		}
