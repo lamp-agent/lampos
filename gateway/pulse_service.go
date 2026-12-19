@@ -47,7 +47,7 @@ func (s *service) initPulses(ctx context.Context, log *slog.Logger) error {
 	if s.config.Storage.Driver != "postgres" {
 		return nil
 	}
-	host, err := scheduler.Open(ctx, s.db, s.cache, s.config.Scheduler, log)
+	host, err := scheduler.OpenEmbedded(ctx, s.db, s.cache, s.config.Scheduler, log)
 	if err != nil {
 		return err
 	}

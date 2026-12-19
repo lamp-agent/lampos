@@ -62,6 +62,10 @@ spec:
           imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
           {{- if $signer }}
           args:
+            {{- if has $name (list "gateway" "runtime" "realtime") }}
+            - "--roles"
+            - {{ ternary "harness" $name (eq $name "runtime") | quote }}
+            {{- end }}
             - "--config"
             - {{ ternary $root.Values.config.schedulerConfigPath $root.Values.config.configPath (eq $name "scheduler") | quote }}
           {{- end }}

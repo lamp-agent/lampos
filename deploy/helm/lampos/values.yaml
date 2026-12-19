@@ -74,7 +74,7 @@ monitoring:
 services:
   gateway:
     enabled: true
-    image: lampos-gateway
+    image: lampos
     port: 8080
     replicas: 2
     gomemlimitMiB: 768
@@ -92,7 +92,7 @@ services:
 
   runtime:
     enabled: true
-    image: lampos-runtime
+    image: lampos
     port: 8081
     replicas: 2
     gomemlimitMiB: 1536
@@ -110,7 +110,7 @@ services:
 
   realtime:
     enabled: true
-    image: lampos-realtime
+    image: lampos
     port: 8082
     replicas: 2
     gomemlimitMiB: 1024

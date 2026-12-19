@@ -112,6 +112,8 @@ def check_schema_gate(compose):
         assert report["healthy"] is healthy and checks["database.schema"]["status"] == "ok"
         if healthy:
             assert checks["database.direct"]["status"] == "ok"
+            modes = {c["name"]: c["mode"] for c in report["checks"] if c["status"] == "ok"}
+            assert modes["valkey"] == "in-process" and modes["artifacts"] == "local-directory"
         else:
             assert checks["database.direct"]["code"] == "schema_mismatch"
 
@@ -131,8 +133,7 @@ def main():
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("LAMP_", "COMPOSE_")) and k not in ("GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
         env.update(LAMP_CONFIG_FILE=profile.as_posix(), LAMP_API_PORT="0", LAMP_WEB_PORT="0",
-                   LAMP_POSTGRES_PASSWORD=secrets.token_hex(16),
-                   LAMP_MINIO_PASSWORD=secrets.token_hex(16))
+                   LAMP_POSTGRES_PASSWORD=secrets.token_hex(16))
 
         def compose(*args, capture=False):
             return subprocess.run(
@@ -142,6 +143,7 @@ def main():
             ).stdout
 
         try:
+            assert set(compose("config", "--services", capture=True).splitlines()) == {"postgres", "lampd", "web"}
             compose("up", "-d", "--build", "--wait", "--wait-timeout", "150")
             check_schema_gate(compose)
             address = compose("port", "web", "3000", capture=True).strip()
@@ -169,7 +171,7 @@ def main():
             print("Doctor, generated persistent demo, ticket rotation and opt-in evolution checks passed.")
         except Exception:
             compose("ps", "-a")
-            compose("logs", "--tail", "25", "lampd", "web", "minio-init")
+            compose("logs", "--tail", "25", "lampd", "web", "postgres")
             raise
         finally:
             compose("down", "-v", "--rmi", "local")

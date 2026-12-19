@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"os"
 	"testing"
@@ -12,6 +13,62 @@ import (
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/redis/go-redis/v9"
 )
+
+func TestSchedulerStorageRequirements(t *testing.T) {
+	ctx := t.Context()
+	if _, err := Open(ctx, new(sql.DB), nil, Settings{}, nil); err == nil {
+		t.Fatal("standalone scheduler accepted missing Valkey")
+	}
+	if _, err := OpenEmbedded(ctx, nil, nil, Settings{}, nil); err == nil {
+		t.Fatal("embedded scheduler accepted missing PostgreSQL")
+	}
+}
+
+func TestEmbeddedSchedulerWithoutValkey(t *testing.T) {
+	db, _, _ := fixture(t)
+	t.Setenv("LAMP_ERASURE_ENABLED", "false")
+	h, err := OpenEmbedded(t.Context(), db, nil, Settings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	woke := false
+	h.SetLocalReady(func() { woke = true })
+	if err := h.pulse.NotifyReady(t.Context()); err != nil || !woke {
+		t.Fatal("embedded runtime missed a ready notification", err)
+	}
+	t.Setenv("LAMP_ERASURE_ENABLED", "true")
+	if _, err := OpenEmbedded(t.Context(), db, nil, Settings{}, nil); err == nil {
+		t.Fatal("erasure accepted missing Valkey")
+	}
+}
+
+func TestLocalReadyConcurrentRegistration(t *testing.T) {
+	h := &Host{}
+	if err := h.notifyLocalReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var wakes int
+	wake := func() { wakes++ }
+	h.SetLocalReady(wake)
+	h.SetLocalReady(nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			h.SetLocalReady(wake)
+		}
+	}()
+	for range 1000 {
+		if err := h.notifyLocalReady(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	<-done
+	if wakes != 1000 {
+		t.Fatalf("received %d wakeups, want 1000", wakes)
+	}
+}
 
 func TestReadySettings(t *testing.T) {
 	var cfg Settings

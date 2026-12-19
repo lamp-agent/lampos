@@ -100,10 +100,13 @@ func execute(target, dir string) error {
 			if err := os.Mkdir(out, 0700); err != nil {
 				return err
 			}
-			if err := run(env, "go", "build", "./cmd/...", "./..."); err != nil {
+			if err := run(env, "go", "build", "-o", out+string(os.PathSeparator), "./cmd/..."); err != nil {
 				return err
 			}
-			if err := run(env, "go", "build", "-o", out+string(os.PathSeparator), "./cmd/..."); err != nil {
+			// Compile the remaining packages without linking the commands again.
+			if err := run(env, "go", "build", "./api/...", "./app/...", "./benchmarks/...", "./computer/...",
+				"./deploy/...", "./eval/...", "./evolution/...", "./gateway/...", "./harness/...", "./internal/...",
+				"./pkg/...", "./providers/...", "./realtime/...", "./scheduler/..."); err != nil {
 				return err
 			}
 		}

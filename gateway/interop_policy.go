@@ -28,25 +28,6 @@ type interopWindow struct {
 	used   int
 }
 
-func checkInteropSchema(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `SELECT d.interop_config, a.interop_config, r.agent_id, r.app_id, r.window_start, r.used,
-		t.scope_key, t.task_id, t.request_hash, t.session_id, t.run_id, t.protocol,
-		p.scope_key, p.task_id, p.run_id, p.push_id, p.signing_key, p.endpoint, o.a2a_push_id
-		FROM agent_definitions d,tenant_apps a,interop_rate_limits r,interop_tasks t,a2a_push_configs p,outbox_events o LIMIT 0`); err != nil {
-		return err
-	}
-	var ready bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_catalog.pg_trigger
-		WHERE tgrelid='agent_runs'::regclass AND tgname='run_a2a_push'
-		AND tgfoid='lamp_capture_a2a_push()'::regprocedure AND tgenabled IN ('O','A') AND NOT tgisinternal)`).Scan(&ready); err != nil {
-		return err
-	}
-	if !ready {
-		return errors.New("A2A outbox trigger is inactive")
-	}
-	return nil
-}
-
 func decodeInteropPolicy(raw []byte) (interop.Config, error) {
 	var c interop.Config
 	if err := json.Unmarshal(raw, &c); err != nil {

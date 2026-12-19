@@ -29,6 +29,7 @@ services:
       retries: 20
 
   valkey:
+    profiles: ["cluster"]
     image: valkey/valkey:8-alpine
     restart: unless-stopped
     command: ["valkey-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
@@ -41,6 +42,7 @@ services:
       retries: 20
 
   minio:
+    profiles: ["cluster"]
     build:
       context: ./deploy/minio
       args: [GOPROXY]
@@ -58,6 +60,7 @@ services:
       retries: 20
 
   minio-init:
+    profiles: ["cluster"]
     image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
     depends_on:
       minio:
@@ -90,10 +93,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     environment:
       LAMP_LISTEN: 0.0.0.0:8080
       LAMP_DEMO_MODE: ${LAMP_DEMO_MODE:-0}
@@ -102,10 +101,9 @@ services:
       LAMP_WORKBENCH_ORIGIN: ${LAMP_WORKBENCH_ORIGIN:-}
       LAMP_INTEROP_PUBLIC_ORIGIN: ${LAMP_INTEROP_PUBLIC_ORIGIN:-}
       LAMP_POSTGRES_DSN: &pg-dsn postgres://lamp:${LAMP_POSTGRES_PASSWORD:-lampos_dev_password}@postgres:5432/lamp?sslmode=disable
-      LAMP_VALKEY_URL: redis://valkey:6379/0
-      LAMP_S3_ACCESS_KEY: ${LAMP_MINIO_USER:-lampos_minio}
-      LAMP_S3_SECRET_KEY: ${LAMP_MINIO_PASSWORD:-lampos_minio_password}
       LAMP_APP_POSTGRES_DSN: *pg-dsn
+      # Keep the optional embedded evaluation worker on the runtime's bundle store.
+      LAMP_SKILL_BUNDLE_DIR: /app/var/media/skill-bundles
       LAMP_APP_LUMI_AGENT_ID: ${LAMP_APP_LUMI_AGENT_ID:-}
       LAMP_APP_LUMI_CREATOR_ID: ${LAMP_APP_LUMI_CREATOR_ID:-}
       LAMP_APP_LUMI_TENANT_ID: ${LAMP_APP_LUMI_TENANT_ID:-}

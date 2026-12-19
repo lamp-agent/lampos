@@ -86,7 +86,7 @@ def main():
                                 env=injected, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace", timeout=1200)
         if env_file.exists():
-            for secret in env_file.read_text(encoding="ascii").splitlines()[5:9]:
+            for secret in env_file.read_text(encoding="ascii").splitlines()[5:8]:
                 assert secret.split("=", 1)[1] not in result.stdout
         if fail:
             assert result.returncode != 0
@@ -134,12 +134,12 @@ def main():
         check_evolution(origin, enabled=False)
         saved = env_file.read_text(encoding="ascii").splitlines()
         assert saved[0] == "# LampOS Personal v2 demo"
-        assert saved[9] == "LAMP_INTEROP_PUBLIC_ORIGIN=" + api
-        invalid = [*saved[:9], "LAMP_INTEROP_PUBLIC_ORIGIN=" + origin]
+        assert len(saved) == 9 and saved[8] == "LAMP_INTEROP_PUBLIC_ORIGIN=" + api
+        invalid = [*saved[:8], "LAMP_INTEROP_PUBLIC_ORIGIN=" + origin]
         env_file.write_text("\n".join(invalid) + "\n", encoding="ascii")
         launch("login", fail=True)
         assert env_file.read_text(encoding="ascii").splitlines() == invalid
-        legacy = ["# LampOS Personal v1 demo", *saved[1:3], "LAMP_API_PORT=0", "LAMP_WEB_PORT=0", *saved[5:9]]
+        legacy = ["# LampOS Personal v1 demo", *saved[1:3], "LAMP_API_PORT=0", "LAMP_WEB_PORT=0", *saved[5:8]]
         env_file.write_text("\n".join(legacy) + "\n", encoding="ascii")
         assert launch("status") == (origin, api)
         assert env_file.read_text(encoding="ascii").splitlines() == legacy
@@ -154,6 +154,8 @@ def main():
         check_evolution(origin, enabled=True)
         print("Personal demo evolution capability on fresh, upgraded and restarted profiles passed.")
         assert ticket() != first
+        rotated = env_file.read_text(encoding="ascii").splitlines()
+        assert rotated[:7] == saved[:7] and rotated[8:] == saved[8:]
         request = urllib.request.Request(
             origin + "/bff/v1/auth/passwordless",
             json.dumps({"handle": "personal", "bootstrap_token": ticket()}).encode(),

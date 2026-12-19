@@ -83,7 +83,9 @@ With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Wi
 
 After signing in to the demo, click **Prepare demo** and send `/demo launch`. Choose **Team pilot**, submit your answer and open the canvas. Edit and save the draft. The scripted planner exercises the actual run and revision APIs. Other messages echo back.
 
-The local Compose stack runs PostgreSQL 17 with pgvector, Valkey 8, MinIO, `lampd` and the web client. The first build compiles MinIO from the pinned source in this repository. Only the API and web ports are published on loopback.
+Compose starts three containers by default. `postgres` runs PostgreSQL 17 with pgvector, `lampd` runs the server, and `web` serves the workbench. Only the API and web ports are published on loopback. Back up both the database and the application volume, which holds identity keys, media, artifacts and skills.
+
+The optional `cluster` profile starts Valkey and MinIO and initializes the bucket. To use them with `lampd`, configure `object_storage` and pass its credentials and `LAMP_VALKEY_URL` through a Compose override.
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
@@ -210,6 +212,8 @@ Explore all **6 runnable examples** in [`examples/`](examples/):
 ---
 
 ## Kubernetes & Production Deployment
+
+Gateway, Runtime and Realtime share the `lampos` image. The chart starts each role separately with `--roles gateway`, `--roles harness` or `--roles realtime`. Split deployments require shared Valkey and object storage.
 
 Provision the database, per-role credentials, TLS, ServiceMonitor CRD and two configuration files in the [Helm deployment guide](deploy/helm/lampos/README.md). Use a packaged chart from the matching GitHub Release or select an image tag you have published.
 

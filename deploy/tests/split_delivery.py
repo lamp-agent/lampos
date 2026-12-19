@@ -30,6 +30,11 @@ def launch(manifest, directory):
         file.chmod(0o644)
     configs = ROOT / "deploy/configs"
     template = yaml.safe_load((configs / "lamp.quickstart.yaml").read_text(encoding="utf-8"))
+    template.pop("media_dir")
+    template["object_storage"] = {
+        "endpoint": "http://minio:9000", "bucket": "lamp", "region": "us-east-1",
+        "access_key_env": "LAMP_S3_ACCESS_KEY", "secret_key_env": "LAMP_S3_SECRET_KEY",
+    }
     template["providers"] = yaml.safe_load((configs / "lamp.loopback.yaml").read_text(encoding="utf-8"))["providers"]
     config = directory / "config.yaml"
     config.write_text(yaml.safe_dump(template), encoding="utf-8")
@@ -39,6 +44,8 @@ def launch(manifest, directory):
     services = stack["services"]
     for name in ("lampd", "web", "livekit", "jaeger", "searxng"):
         del services[name]
+    for name in ("valkey", "minio", "minio-init"):
+        services[name].pop("profiles")
     ticket, signing = secrets.token_hex(24), secrets.token_hex(24)
     password = secrets.token_hex(16)
     dsn = f"postgres://lamp:{password}@postgres:5432/lamp?sslmode=disable"
@@ -50,8 +57,6 @@ def launch(manifest, directory):
         ports = {p["name"]: p["containerPort"] for p in container["ports"]}
         probe = container["readinessProbe"]["httpGet"]
         svc = services[name] = {
-            "build": {"context": "./web"} if name == "web" else {
-                "context": ".", "target": "service", "args": {"SERVICE": "lamp-" + name}},
             "environment": env, "read_only": container["securityContext"]["readOnlyRootFilesystem"],
             "networks": {"default": {"aliases": [doc["metadata"]["name"]]}},
             "depends_on": {"postgres": {"condition": "service_healthy"},
@@ -63,8 +68,14 @@ def launch(manifest, directory):
                       for m in container["volumeMounts"] if not m.get("readOnly")],
         }
         if name == "web":
+            svc["build"] = {"context": "./web"}
             svc["ports"] = [f"127.0.0.1:0:{ports['http']}"]
             continue
+        if name in ("gateway", "runtime", "realtime"):
+            svc["image"] = "lampos-split-role:local"
+            svc["build"] = {"context": ".", "target": "allinone", "args": {"SERVICE": "lampd"}}
+        else:
+            svc["build"] = {"context": ".", "target": "service", "args": {"SERVICE": "lamp-" + name}}
         svc["volumes"] = [f"{keys.as_posix()}/jwks.json:/etc/lampos-jwks/jwks.json:ro"]
         if name == "app":
             env.update(LAMP_APP_POSTGRES_DSN=dsn)

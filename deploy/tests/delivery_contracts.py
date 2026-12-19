@@ -55,8 +55,7 @@ def check(manifest, version=None, mcp_servers=()):
     release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     matrix = release["jobs"]["containers"]["strategy"]["matrix"]["include"]
     images = {row["image"]: row for row in matrix}
-    assert len(images) == len(matrix)
-    assert images["lampos"]["target"] == "allinone" and images["lampos"]["service"] == "lampd"
+    assert len(images) == len(matrix) == 5
     docs = list(yaml.safe_load_all(Path(manifest).read_text(encoding="utf-8-sig")))
 
     def resources(kind):
@@ -82,7 +81,8 @@ def check(manifest, version=None, mcp_servers=()):
         container, = spec["containers"]
         repo, tag = container["image"].rsplit(":", 1)
         assert tag == version, (role, tag, version)
-        assert repo == "ghcr.io/lamp-agent/lampos-" + role
+        shared = role in {"gateway", "runtime", "realtime"}
+        assert repo == "ghcr.io/lamp-agent/" + ("lampos" if shared else "lampos-" + role)
         build = images[repo.split("/")[-1]]
         env = {e["name"]: e.get("value") for e in container["env"]}
         ports = {p["name"]: p["containerPort"] for p in container["ports"]}
@@ -99,7 +99,10 @@ def check(manifest, version=None, mcp_servers=()):
             assert "metrics" not in ports and "envFrom" not in container
             assert env["LAMP_APP_URL"] == endpoint("app") and int(env["PORT"]) == ports["http"]
             continue
-        assert build["target"] == "service" and build["service"] == "lamp-" + role
+        if shared:
+            assert build["target"] == "allinone" and build["service"] == "lampd"
+        else:
+            assert build["target"] == "service" and build["service"] == "lamp-" + role
         assert (ROOT / "cmd" / build["service"] / "main.go").is_file()
         listener = {"app": "LAMP_APP_LISTEN", "scheduler": "LAMP_SCHEDULER_LISTEN",
                     "evolved": "LAMP_EVOLUTION_LISTEN"}.get(role, "LAMP_LISTEN")
@@ -128,8 +131,12 @@ def check(manifest, version=None, mcp_servers=()):
         if role == "app":
             assert not projected and "args" not in container and "LAMP_APP_POSTGRES_DSN" in env
         else:
-            config = "scheduler.yaml" if role == "scheduler" else "config.yaml"
-            assert container["args"] == ["--config", "/etc/lampos/" + config], role
+            if shared:
+                selected = "harness" if role == "runtime" else role
+                assert container["args"] == ["--roles", selected, "--config", "/etc/lampos/config.yaml"], role
+            else:
+                config = "scheduler.yaml" if role == "scheduler" else "config.yaml"
+                assert container["args"] == ["--config", "/etc/lampos/" + config], role
             signing, = projected
             assert signing["items"] == [{"key": role + ".json", "path": role + ".json"}]
             assert env[f"LAMP_{role.upper()}_SIGNING_KEY_FILE"] == f"/etc/lampos-key/{role}.json"

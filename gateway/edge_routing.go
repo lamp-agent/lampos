@@ -131,7 +131,7 @@ func (s *service) initEdgeRouting(ctx context.Context) error {
 		return err
 	}
 	var dir routing.Directory
-	if s.cache == nil && s.config.Storage.Driver != "memory" {
+	if s.cache == nil && s.config.Storage.Driver != "memory" && s.useSharedCache(os.Getenv) {
 		if err = s.connectCache(os.Getenv); err != nil {
 			return err
 		}

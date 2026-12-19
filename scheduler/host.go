@@ -61,14 +61,15 @@ func (s *Settings) defaults() error {
 }
 
 type Host struct {
-	erasure   *erasureWorker
-	mediaPoll func(context.Context) (bool, error)
-	Control   *Store
-	pulse     Pulse
-	dispatch  *outbox.OutboxDispatcher
-	interval  time.Duration
-	log       *slog.Logger
-	ready     atomic.Bool
+	erasure    *erasureWorker
+	mediaPoll  func(context.Context) (bool, error)
+	Control    *Store
+	pulse      Pulse
+	dispatch   *outbox.OutboxDispatcher
+	interval   time.Duration
+	log        *slog.Logger
+	ready      atomic.Bool
+	localReady atomic.Pointer[func()]
 
 	ticks, failures, fired, thawed, weaves, joins, lostHints atomic.Uint64
 	memoryConsolidations                                     atomic.Uint64
@@ -87,6 +88,54 @@ func OpenWithPlugins(ctx context.Context, db *sql.DB, cache *redis.Client, cfg S
 	if db == nil || cache == nil {
 		return nil, errors.New("scheduler requires PostgreSQL and Valkey")
 	}
+	h, err := openHost(ctx, db, cache, cfg, logger, register)
+	if err != nil {
+		return nil, err
+	}
+	ready, err := NewReadyBus(cache, cfg)
+	if err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	h.pulse.NotifyReady = ready.publish
+	return h, nil
+}
+
+// OpenEmbedded lets a co-located runtime receive wakeups without Valkey.
+func OpenEmbedded(ctx context.Context, db *sql.DB, cache *redis.Client, cfg Settings, logger *slog.Logger) (*Host, error) {
+	if cache != nil {
+		return Open(ctx, db, cache, cfg, logger)
+	}
+	if db == nil {
+		return nil, errors.New("embedded scheduler requires PostgreSQL")
+	}
+	if err := cfg.defaults(); err != nil {
+		return nil, err
+	}
+	h, err := openHost(ctx, db, nil, cfg, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	h.pulse.NotifyReady = h.notifyLocalReady
+	return h, nil
+}
+
+// SetLocalReady may be called after Run starts. Earlier commits remain
+// discoverable through the runtime's normal SQL polling.
+func (h *Host) SetLocalReady(wake func()) {
+	if h != nil && wake != nil {
+		h.localReady.Store(&wake)
+	}
+}
+
+func (h *Host) notifyLocalReady(context.Context) error {
+	if fn := h.localReady.Load(); fn != nil {
+		(*fn)()
+	}
+	return nil
+}
+
+func openHost(ctx context.Context, db *sql.DB, cache *redis.Client, cfg Settings, logger *slog.Logger, register PluginRegistration) (*Host, error) {
 	key, err := pulse.NewSigningKeyResolver(cfg.StreamSigningKeys, os.Getenv)
 	if err != nil {
 		return nil, err
@@ -136,14 +185,9 @@ func OpenWithPlugins(ctx context.Context, db *sql.DB, cache *redis.Client, cfg S
 		return nil, err
 	}
 	p := Pulse{DB: db, BatchSize: cfg.BatchSize, WeaveIdleAfter: cfg.WeaveIdleAfter, MemoryConsolidationInterval: cfg.MemoryConsolidationInterval}
-	ready, err := NewReadyBus(cache, cfg)
-	if err != nil {
-		_ = erasure.close()
-		return nil, err
-	}
-	p.NotifyReady = ready.publish
 	return &Host{erasure: erasure, Control: &Store{DB: db, Keys: key, Adapters: r}, pulse: p, dispatch: dispatcher, interval: cfg.PollInterval, log: logger}, nil
 }
+
 func (h *Host) Run(ctx context.Context, postgresDSN string) {
 	var workers sync.WaitGroup
 	workers.Add(1)

@@ -83,7 +83,9 @@
 
 进入演示工作区后，点击 **Prepare demo**，发送 `/demo launch`，选择 **Team pilot** 并提交。打开画布，编辑并保存第 2 版。模型使用固定脚本，计划、选择、任务与画布保存都走真实接口。其他普通输入会原样回显。
 
-Compose 在本地启动 PostgreSQL 17、pgvector、Valkey 8、MinIO、`lampd` 和 Web 工作台。首次启动会从仓库锁定的源码编译 MinIO。默认仅在本机回环地址发布 API 和网页端口。
+Compose 默认启动三个容器。`postgres` 运行带 pgvector 的 PostgreSQL 17，`lampd` 运行服务端，`web` 提供工作台。API 和网页端口仅在本机回环地址开放。备份时请同时保留数据库卷和应用卷，后者保存身份密钥、媒体、产物和技能。
+
+可选的 `cluster` 配置会启动 Valkey 和 MinIO 并初始化存储桶。要让 `lampd` 使用它们，请配置 `object_storage`，并通过 Compose 覆盖文件传入存储凭据和 `LAMP_VALKEY_URL`。
 
 ```bash
 git clone https://github.com/lamp-agent/lampos.git
@@ -164,6 +166,8 @@ CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 强制�
 ---
 
 ## 生产 Kubernetes 部署
+
+网关、运行时和实时通信服务共用 `lampos` 镜像。Helm 分别通过 `--roles gateway`、`--roles harness` 和 `--roles realtime` 启动三个角色。分离部署需要共享的 Valkey 和对象存储。
 
 请先按 [Helm 部署指南](deploy/helm/lampos/README.md) 准备数据库、分角色凭据、TLS、ServiceMonitor CRD 与两份配置文件。推荐使用 GitHub Release 中与镜像配套的 Chart 包，或指定已发布的镜像版本。
 

@@ -99,7 +99,7 @@ func (s *service) initPreview() error {
 		h.FrameOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
 	}
 	if (s.hands != nil && s.hands.signed || s.edgeRouter != nil) && h.Signer != nil {
-		if s.cache == nil && s.config.Storage.Driver != "memory" {
+		if s.cache == nil && s.config.Storage.Driver != "memory" && s.useSharedCache(os.Getenv) {
 			if err = s.connectCache(os.Getenv); err != nil {
 				return err
 			}

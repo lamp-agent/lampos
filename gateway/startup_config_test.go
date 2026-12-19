@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lamp-agent/lampos/gateway/channels"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -109,6 +110,81 @@ func TestRoleChecksRequiredCredentialsAndPoolBeforeOpening(t *testing.T) {
 	env["LAMP_PGPOOL_MIN_CONNS"] = "3"
 	if err := c.ValidateStart(Roles{Harness: true}, getenv); err == nil || !strings.Contains(err.Error(), "PGPOOL_MIN_CONNS") {
 		t.Fatal(err)
+	}
+}
+
+func TestPostgresStartupStorageByRole(t *testing.T) {
+	cfg := Config{Storage: StorageConfig{Driver: "postgres"}, RuntimeURL: "http://127.0.0.1:8081"}
+	env := map[string]string{
+		"LAMP_POSTGRES_DSN":     "postgres://127.0.0.1:1/lamp",
+		"LAMP_CALL_SIGNING_KEY": strings.Repeat("x", 32),
+	}
+	getenv := func(k string) string { return env[k] }
+	check := func(selection, want string) {
+		t.Helper()
+		roles, err := ParseRoles(selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.ValidateStart(roles, getenv)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("roles %s: got %v, want %q", selection, err, want)
+		}
+	}
+	check("all", "object_storage or media_dir")
+	cfg.MediaDir = "var/media"
+	check("all", "")
+	check("gateway", "LAMP_VALKEY_URL")
+	for _, role := range []string{"harness", "realtime", "gateway,harness"} {
+		check(role, "requires object_storage for durable artifacts")
+	}
+	env["LAMP_REDIS_URL"] = "redis://127.0.0.1:6379"
+	check("all", "")
+	env["LAMP_VALKEY_URL"] = "bad"
+	check("all", "LAMP_VALKEY_URL")
+	delete(env, "LAMP_VALKEY_URL")
+	env["LAMP_ERASURE_ENABLED"] = "true"
+	check("all", "erasure requires object_storage and Valkey")
+
+	cfg.MediaDir = ""
+	cfg.Objects = ObjectConfig{Endpoint: "http://127.0.0.1:9000", Bucket: "lamp", Region: "us-east-1", AccessKeyEnv: "KEY", SecretKeyEnv: "SECRET"}
+	env["KEY"], env["SECRET"] = "fixture", "fixture"
+	check("all", "")
+	delete(env, "LAMP_REDIS_URL")
+	check("all", "LAMP_VALKEY_URL")
+	delete(env, "LAMP_ERASURE_ENABLED")
+	check("all", "")
+	for _, role := range []string{"harness", "realtime", "gateway,harness"} {
+		check(role, "LAMP_VALKEY_URL")
+		env["LAMP_REDIS_URL"] = "redis://127.0.0.1:6379"
+		check(role, "")
+		delete(env, "LAMP_REDIS_URL")
+	}
+}
+
+func TestCombinedPostgresSharedFeaturesRequireCache(t *testing.T) {
+	setDoctorWorkloadKeys(t, "gateway")
+	env := map[string]string{
+		"LAMP_POSTGRES_DSN":      "postgres://127.0.0.1:1/lamp",
+		"LAMP_CALL_SIGNING_KEY":  strings.Repeat("x", 32),
+		"LAMP_DRILL_PUBLIC_JWKS": os.Getenv("LAMP_IDENTITY_JWKS"),
+		"KEY":                    "fixture",
+		"SECRET":                 "fixture",
+	}
+	for name, cfg := range map[string]Config{
+		"livekit":  {LiveKit: LiveKitConfig{URL: "wss://localhost", KeyEnv: "KEY", SecretEnv: "SECRET"}},
+		"chaos":    {Resilience: ResilienceConfig{ChaosEnabled: true}},
+		"channels": {Channels: []channels.Config{{ID: "chat", Provider: "telegram", AppID: "app", AgentID: "dot-default", SecretEnv: "SECRET"}}},
+		"edge":     {Edge: EdgeConfig{Enabled: true, AdvertiseURL: "https://edge.local"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg.Storage.Driver = "postgres"
+			cfg.MediaDir = "var/media"
+			roles := Roles{Gateway: true, Harness: true, Realtime: true}
+			if err := cfg.ValidateStart(roles, func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), "LAMP_VALKEY_URL") {
+				t.Fatalf("expected cache requirement, got %v", err)
+			}
+		})
 	}
 }
 

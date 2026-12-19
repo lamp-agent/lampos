@@ -12,6 +12,12 @@ For a creator's tool evaluation, the [trial driver](../gateway/agenteval/eval_fi
 
 ## Service map
 
+The default [Compose stack](../docker-compose.yml) runs three containers, `postgres`, `lampd` and `web`. The combined server embeds the scheduler and BFF. It reads session windows directly from PostgreSQL and wakes workers and stream readers in process. The optional `cluster` profile adds Valkey, MinIO and a one-time bucket initializer.
+
+Configure Valkey for OIDC sign-in, OAuth connectors, messaging channels, LiveKit, chaos drills and Edge gateway advertisement. Owner erasure requires both Valkey and object storage.
+
+The [Helm chart](../deploy/helm/lampos/README.md) runs Gateway, Runtime and Realtime as separate deployments of the same `lampos` image using `--roles gateway`, `--roles harness` and `--roles realtime`. Each deployment receives its own signing key. Split services share Valkey and object storage.
+
 | Process | Authority and work | Peers |
 | --- | --- | --- |
 | `lamp-app` | Consumer BFF. Attaches presentation directives, lexes model text incrementally, publishes skeleton slots, and hydrates them asynchronously. Persists authorized UI projections. | Browser via `/bff/v1`, platform via authenticated Gateway HTTP, optional business enrichment RPC |
@@ -32,7 +38,7 @@ The server composition code lives in `gateway/` with cohesive domain sub-package
 ## From a message to a visible result
 
 1. Gateway resolves the authenticated tenant, owner, Agent and session. For a business room it also checks the application and acting participant. An external message ID deduplicates submission. An `INGEST_ONLY` event joins history without scheduling inference.
-2. Runtime serializes admission for the session and resolves the authorized session behavior revision under the current Agent grant. PostgreSQL commits work before a Valkey wake hint. A worker can discover committed work after a lost hint. The common SQL queue operation lives in `pkg/runqueue`.
+2. Runtime serializes admission for the session and resolves the authorized session behavior revision under the current Agent grant. PostgreSQL commits work before a local or Valkey wake hint. A worker can discover committed work after a lost hint. The common SQL queue operation lives in `pkg/runqueue`.
 3. TurnDriver constructs the model request from the active history, pinned skill guidance, plan and selected canvas lines. The context tail carries changing state. Provider adapters canonicalize schemas and the static prefix. StreamDriver uses the same policy for call history and tools.
 4. Runtime saves a model's proposed tool batch before executing it. A fenced step records the intent and stable operation ID. A result and its associated history or journal events become visible after commit. A run transition also records any business notification in its transaction. Scheduler delivers the outbox outside that transaction.
 5. BFF consumes neutral events and addresses hydration by slot ID. Browsers retrieve authorized canvas revisions or short-lived media access when displaying a card. Session history sequence, session journal cursor and BFF view cursor are different positions. A reconnect must present the cursor from that endpoint under the same viewing authority.
@@ -46,10 +52,10 @@ At stream admission the gateway bounds the connection by the remaining verified 
 | State | Authority and recovery |
 | --- | --- |
 | Users, sessions, events and revisions | PostgreSQL 17 is authoritative. Bootstrap creates the user, default Lumi companion, and primary session atomically. Each installed companion has one primary per owner. Published Agent revisions are execution preconditions. A subsequent turn resolves the current active revision or an eligible experiment assignment. Manual publishing supersedes experimental pins. |
-| Session windows | Valkey 8 stores expiring owner- and session-scoped projections. Fills coalesce per owner, session and lineage. The SQL snapshot loads the latest eligible summary and events after its coverage boundary. A stale fill cannot replace a newer head. The default window is 10 conversational turns for a companion and 50 for a specialist. |
+| Session windows | The SQL snapshot loads the latest eligible summary and events after its coverage boundary. When configured, Valkey 8 caches expiring projections. Fills coalesce per owner, session and lineage. A stale fill cannot replace a newer head. The default window is 10 conversational turns for a companion and 50 for a specialist. |
 | Branches, rewind and memory | A fork records visible event intervals. New commits allocate above the physical high-water mark. Rewind can select conversation, workspace or both. Restoring files first saves a safety checkpoint and preserves Git metadata and ignored paths. Memory extraction uses authorized local evidence with coverage and supersession lineage. |
 | Agent runs | PostgreSQL stores the checkpoint, lease epoch, expiry, tool journal, steering, queue and barriers. Workers recheck the current grant and lease before side effects. Only an expired running lease increments the crash-takeover counter. The fourth consecutive takeover with the default maximum of three quarantines the run. |
-| Skills, artifacts and workspaces | Skill bundles are content addressed and verified before installation. Object storage holds immutable bytes and portable snapshots. SQL metadata binds references to the owner and session. One owner has one logical computer, with separate session directories and browser targets. Guestd stores shadow objects under its private state directory on the persistent volume, outside the writable checkout. |
+| Skills, artifacts and workspaces | Single-node Compose stores media, immutable artifacts, skill bundles and imports under `/app/var/media` on the application volume. Split services use object storage for immutable bytes and portable snapshots. SQL metadata binds references to the owner and session. Skill bundles are content addressed and verified before installation. One owner has one logical computer, with separate session directories and browser targets. Guestd stores shadow objects under its private state directory on the persistent volume, outside the writable checkout. |
 | Evolution campaigns | PostgreSQL stores idempotent triggers, leased stages, immutable candidate blueprints, evidence receipts and cohort outcomes. Skills use create-only CAS writes. The watchdog fences revoked revisions and switches routing in one transaction. |
 | Interactive surfaces | Plan changes, swarm results and canvas revisions use the same run and session fences. Human canvas saves use revision preconditions. Private previews and generated media use scoped, limited-lived access. Persisted UI projections hold durable references. |
 

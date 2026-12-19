@@ -78,7 +78,9 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 			return err
 		}
 	}
+	combined := roles.combined()
 	persistent := (roles.Harness || roles.Realtime) && c.Storage.Driver != "memory"
+	erasureOn := getenv("LAMP_ERASURE_ENABLED") == "true"
 	if persistent {
 		if err := pgpool.Validate(getenv("LAMP_POSTGRES_DSN"), 32, getenv); err != nil {
 			return err
@@ -86,15 +88,19 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 		if _, err := pgpool.LockSettings(getenv); err != nil {
 			return err
 		}
-		if c.Objects.Endpoint == "" {
+		switch {
+		case erasureOn && c.Objects.Endpoint == "":
+			return errors.New("erasure requires object_storage and Valkey")
+		case !combined && c.Objects.Endpoint == "":
 			return errors.New("postgres storage requires object_storage for durable artifacts")
+		case c.Objects.Endpoint == "" && c.MediaDir == "":
+			return errors.New("postgres storage requires object_storage or media_dir for durable artifacts")
 		}
 	}
-	cacheURL := getenv("LAMP_VALKEY_URL")
-	if cacheURL == "" {
-		cacheURL = getenv("LAMP_REDIS_URL")
-	}
-	if persistent || (!roles.Harness && roles.Gateway && c.needsGatewayCache(getenv)) {
+	cacheURL := cacheAddress(getenv)
+	needsValkey := !combined && (persistent || roles.Gateway && c.needsGatewayCache(getenv)) ||
+		combined && persistent && (cacheURL != "" || c.requiresSharedCache(erasureOn))
+	if needsValkey {
 		if _, err := redis.ParseURL(cacheURL); err != nil {
 			return errors.New("set a valid LAMP_VALKEY_URL")
 		}
@@ -112,11 +118,23 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 	return nil
 }
 
+func cacheAddress(getenv func(string) string) string {
+	if addr := getenv("LAMP_VALKEY_URL"); addr != "" {
+		return addr
+	}
+	return getenv("LAMP_REDIS_URL")
+}
+
+// These features require shared coordination even on a single persistent server.
+func (c Config) requiresSharedCache(erasureOn bool) bool {
+	return erasureOn || c.LiveKit.URL != "" || c.Resilience.ChaosEnabled || len(c.Channels) > 0 || c.Edge.AdvertiseURL != ""
+}
+
 // A split gateway shares transport sessions and discovery with its replicas
 // even when rate limiting and realtime calls are disabled.
 func (c Config) needsGatewayCache(getenv func(string) string) bool {
 	return c.Storage.Driver == "postgres" || c.RealtimeURL != "" || c.RealtimePublicURL != "" ||
-		c.LiveKit.URL != "" || getenv("LAMP_VALKEY_URL") != "" || getenv("LAMP_REDIS_URL") != ""
+		c.LiveKit.URL != "" || cacheAddress(getenv) != ""
 }
 
 func (cfg Config) validateErasure(roles Roles, getenv func(string) string) error {

@@ -59,9 +59,6 @@ jobs:
           - {image: lampos, service: lampd, target: allinone, context: .}
           - {image: lampos-app, service: lamp-app, target: service, context: .}
           - {image: lampos-evolved, service: lamp-evolved, target: service, context: .}
-          - {image: lampos-gateway, service: lamp-gateway, target: service, context: .}
-          - {image: lampos-realtime, service: lamp-realtime, target: service, context: .}
-          - {image: lampos-runtime, service: lamp-runtime, target: service, context: .}
           - {image: lampos-scheduler, service: lamp-scheduler, target: service, context: .}
           - {image: lampos-web, context: ./web}
     runs-on: ubuntu-24.04

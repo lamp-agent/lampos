@@ -110,11 +110,6 @@ func executeInit(opt initOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	minioUser := "lampos"
-	minioPass, err := randomHex(16)
-	if err != nil {
-		return "", err
-	}
 	userToken, err := randomHex(24)
 	if err != nil {
 		return "", err
@@ -167,8 +162,6 @@ func executeInit(opt initOptions) (string, error) {
 	}
 	fmt.Fprintf(&env, "LAMP_CONFIG_FILE=%s\n", bindPath)
 	fmt.Fprintf(&env, "LAMP_POSTGRES_PASSWORD=%s\n", pgPass)
-	fmt.Fprintf(&env, "LAMP_MINIO_USER=%s\n", minioUser)
-	fmt.Fprintf(&env, "LAMP_MINIO_PASSWORD=%s\n", minioPass)
 	fmt.Fprintf(&env, "LAMP_USER_TOKEN=%s\n", userToken)
 	fmt.Fprintf(&env, "LAMP_PERSONAL_BOOTSTRAP_TOKEN=%s\n", bootstrapToken)
 	fmt.Fprintf(&env, "LAMP_CALL_SIGNING_KEY=%s\n", callKey)
@@ -255,12 +248,7 @@ interop_public_origin: "http://127.0.0.1:8080"
 sync_call_context: true
 session_cache_ttl: 24h
 storage: {driver: postgres, refresh_ttl_on_hit: true}
-object_storage:
-  endpoint: "http://minio:9000"
-  bucket: "lamp"
-  region: "us-east-1"
-  access_key_env: LAMP_S3_ACCESS_KEY
-  secret_key_env: LAMP_S3_SECRET_KEY
+media_dir: "/app/var/media"
 principals:
   - {tenant_id: local, user_id: personal, token_env: LAMP_USER_TOKEN}
 passwordless_bootstrap:

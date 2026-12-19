@@ -68,7 +68,7 @@ jobs:
           python deploy/tests/personal_launcher.py --pwsh --browser
       - name: Rehearse populated upgrades, briefing reviews and rollback guards
         run: python deploy/tests/upgrade_schema.py
-      - name: Start all seven split images on the configured ports
+      - name: Start all seven split workloads on the configured ports
         run: python deploy/tests/split_delivery.py "$RUNNER_TEMP/oauth.yaml"
 
   web:

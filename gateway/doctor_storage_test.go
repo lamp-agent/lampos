@@ -16,6 +16,40 @@ import (
 	"github.com/lamp-agent/lampos/pkg/lifecycle"
 )
 
+func TestDoctorSingleNodePostgresStorage(t *testing.T) {
+	setDoctorWorkloadKeys(t, "gateway", "runtime", "realtime")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := fmt.Sprintf("listen: 127.0.0.1:8080\nstorage: {driver: postgres}\nmedia_dir: %q\n", dir)
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The local checks run independently of the unavailable database.
+	env := map[string]string{
+		"LAMP_POSTGRES_DSN":     "postgres://127.0.0.1:1/lamp",
+		"LAMP_CALL_SIGNING_KEY": strings.Repeat("x", 32),
+	}
+	check := func(want string) {
+		t.Helper()
+		var report, stderr bytes.Buffer
+		runDoctor(t.Context(), []string{"--config", path}, func(k string) string { return env[k] }, &report, &stderr)
+		for _, probe := range []string{
+			`"name":"valkey","mode":"in-process","status":"ok"`,
+			`"name":"media","mode":"local-directory","status":"ok"`,
+			`"name":"artifacts","mode":"local-directory","status":"` + want + `"`,
+		} {
+			if !strings.Contains(report.String(), probe) {
+				t.Fatalf("missing %s in %s %s", probe, &report, &stderr)
+			}
+		}
+	}
+	check("ok")
+	if err := os.WriteFile(filepath.Join(dir, "artifacts"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("failed")
+}
+
 // These checks use the real public command parser and the deployment's SQL,
 // authenticated object storage and Valkey protocols on disposable fixtures.
 func TestDoctorPersistentDependencies(t *testing.T) {

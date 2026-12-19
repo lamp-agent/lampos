@@ -35,6 +35,7 @@ type EvalEnvironment struct {
 	db              *sql.DB
 	cache           *redis.Client
 	skillsDir       string
+	importsDir      string
 	objects         ObjectConfig
 	cleanupErr      error
 	scratchSlots    chan struct{}
@@ -104,6 +105,7 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 			return nil, err
 		}
 		e.skillsDir, e.objects = cfg.SkillsDir, cfg.Objects
+		e.importsDir = cfg.importedSkillDir()
 		mode = cfg.Durable.ToolContinuationMode
 		if embedded {
 			mode, err = cfg.runtimeCheckpoints(&engine.Config{}, os.Getenv)
@@ -254,7 +256,7 @@ func (e *EvalEnvironment) evalSkillMounts(ctx context.Context, viewer api.Scope,
 		return nil, err
 	}
 	objects, _ := cas.(*s3.Client)
-	imports := &importedSkillStore{dir: e.skillsDir, objects: objects}
+	imports := &importedSkillStore{dir: e.importsDir, objects: objects}
 	catalog.SetImportReader(imports.readRevision)
 	var creator api.Scope
 	if snapshot.Definition.Visibility == registry.Private || snapshot.Definition.Visibility == registry.Public {

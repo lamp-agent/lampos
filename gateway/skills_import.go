@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -109,11 +110,19 @@ func (s *service) registerImportedSkill(ctx context.Context, owner api.Scope, re
 	return receipt, nil
 }
 
+// Keep owner imports separate from discovery of deployment-wide skills.
+func (c Config) importedSkillDir() string {
+	if c.SkillsDir == "" && c.Storage.Driver == "postgres" && c.Objects.Endpoint == "" && c.MediaDir != "" {
+		return filepath.Join(c.MediaDir, "skills")
+	}
+	return c.SkillsDir
+}
+
 func (s *service) saveImportedSkill(ctx context.Context, owner api.Scope, doc skills.ImportedSkill, digest string, overwrite bool) error {
 	if s.config.Storage.Driver != "postgres" {
 		return s.importedSkills.save(ctx, owner, doc, digest, overwrite)
 	}
-	if s.db == nil || s.importedSkills.objects == nil {
+	if s.db == nil || (s.importedSkills.objects == nil && s.importedSkills.dir == "") {
 		return errWorkbenchUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

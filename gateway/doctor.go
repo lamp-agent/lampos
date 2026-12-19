@@ -89,7 +89,7 @@ func checkDeployment(ctx context.Context, cfg Config, roles Roles, getenv func(s
 		}
 		checks = append(checks, lifecycle.PreflightCheck{Name: name, Mode: mode, DependsOn: deps, Probe: probe})
 	}
-	all := roles.Gateway && roles.Harness && roles.Realtime
+	all := roles.combined()
 	add("identity", "workload-keys", func(context.Context) error {
 		keys, err := cfg.hostAuthorities(roles, true, true)
 		if err == nil && roles.Gateway && cfg.Resilience.ChaosEnabled {
@@ -138,11 +138,9 @@ func checkDeployment(ctx context.Context, cfg Config, roles Roles, getenv func(s
 			}, "database")
 		}
 	}
-	addr := getenv("LAMP_VALKEY_URL")
-	if addr == "" {
-		addr = getenv("LAMP_REDIS_URL")
-	}
-	if addr == "" && driver == "memory" {
+	addr := cacheAddress(getenv)
+	erasureOn := getenv("LAMP_ERASURE_ENABLED") == "true"
+	if addr == "" && (driver == "memory" || all && driver == "postgres" && !cfg.requiresSharedCache(erasureOn)) {
 		add("valkey", "in-process", local)
 	} else if ownsSessions || roles.Gateway && cfg.needsGatewayCache(getenv) {
 		add("valkey", "ping", func(ctx context.Context) error {
@@ -173,6 +171,10 @@ func checkDeployment(ctx context.Context, cfg Config, roles Roles, getenv func(s
 	} else {
 		if driver == "memory" {
 			add("artifacts", "memory", local)
+		} else if all && driver == "postgres" && cfg.MediaDir != "" {
+			add("artifacts", "local-directory", func(context.Context) error {
+				return checkLocalVolume(filepath.Join(cfg.MediaDir, "artifacts"))
+			})
 		} else {
 			add("artifacts", "disabled", func(context.Context) error { return lifecycle.ErrNotConfigured })
 		}
@@ -262,7 +264,7 @@ func checkReadiness(ctx context.Context, addr string) error {
 
 func modelChecks(cfg Config, roles Roles, getenv func(string) string) []lifecycle.PreflightCheck {
 	selected := make(map[string]bool)
-	if roles.Harness && roles.Gateway && roles.Realtime {
+	if roles.combined() {
 		for name := range cfg.Providers.Endpoints {
 			selected[name] = true
 		}

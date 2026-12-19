@@ -56,7 +56,7 @@ func DevMain(args []string, start DevHandsStarter, app DevAppMount, evolution ..
 // hostAuthorities loads only keys owned by this process. Ephemeral keys are
 // confined to an explicitly selected combined loopback memory fixture.
 func (cfg Config) hostAuthorities(roles Roles, combinedLauncher, embeddedHands bool) (map[string]*identity.Authority, error) {
-	all := roles.Gateway && roles.Harness && roles.Realtime
+	all := roles.combined()
 	startHands := embeddedHands && all && cfg.DevHands && !cfg.Hands.enabled()
 	if startHands && cfg.Storage.Driver != "memory" {
 		return nil, errors.New("dev_mock_hands requires cmd/lampd with memory storage")
@@ -183,14 +183,19 @@ func runDistribution(ctx context.Context, args []string, logger *slog.Logger, us
 	if err := cfg.ValidateStart(roles, os.Getenv); err != nil {
 		return err
 	}
+	all := roles.combined()
 	serviceName := "lampd"
-	if standalone {
-		serviceName = "lamp-" + selection
-		if selection == "harness" {
+	if standalone || !all {
+		switch roles {
+		case Roles{Gateway: true}:
+			serviceName = "lamp-gateway"
+		case Roles{Harness: true}:
 			serviceName = "lamp-runtime"
+		case Roles{Realtime: true}:
+			serviceName = "lamp-realtime"
 		}
 	}
-	cfg.authorities, err = cfg.hostAuthorities(roles, !standalone, start != nil)
+	cfg.authorities, err = cfg.hostAuthorities(roles, !standalone && all, start != nil && all)
 	if err != nil {
 		return fmt.Errorf("initialize workload identities: %w", err)
 	}
@@ -206,7 +211,7 @@ func runDistribution(ctx context.Context, args []string, logger *slog.Logger, us
 	}
 	defer stopTelemetry()
 	var localRuntime atomic.Pointer[service]
-	if cfg.DevHands && start != nil && !cfg.Hands.enabled() && roles.Gateway && roles.Harness && roles.Realtime {
+	if cfg.DevHands && start != nil && !cfg.Hands.enabled() && all {
 		bundles := skillbundle.NewMemory()
 		cfg.bundlePublisher = bundles
 		endpoint, stopHands, err := start(ctx, cfg.authorities[identity.Computerd], func(ctx context.Context, owner api.Scope, actor identity.Actor) error {
@@ -273,7 +278,7 @@ func runDistribution(ctx context.Context, args []string, logger *slog.Logger, us
 		}
 	}
 	var bff http.Handler
-	if roles.Gateway && app != nil {
+	if all && roles.Gateway && app != nil {
 		host, port, err := net.SplitHostPort(listener.Addr().String())
 		if err != nil {
 			return err

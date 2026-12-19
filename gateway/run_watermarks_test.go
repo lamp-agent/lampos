@@ -18,12 +18,13 @@ import (
 )
 
 func TestRunWatermarkFanout(t *testing.T) {
-	b := &runWatermarks{watches: make(map[string]map[chan struct{}]struct{})}
+	b := newRunWatermarks(nil, Roles{Gateway: true, Harness: true})
+	defer b.close()
 	a, leave := b.watch("session")
 	peer, leavePeer := b.watch("session")
 	other, leaveOther := b.watch("another")
-	for range 100 {
-		wakeJournalReaders(b.watches["session"])
+	for i := range 100 {
+		b.enqueue(store.RunWatermark{SessionID: "session", RunID: "run", Seq: uint64(i + 1)})
 	}
 	if len(a) != 1 || len(peer) != 1 || len(other) != 0 {
 		t.Fatal("wakeups must be coalesced per reader and scoped to a session")
@@ -33,6 +34,30 @@ func TestRunWatermarkFanout(t *testing.T) {
 	leaveOther()
 	if len(b.watches) != 0 {
 		t.Fatal("leaked closed watchers")
+	}
+}
+
+func TestLocalRunWatermarks(t *testing.T) {
+	for _, roles := range []Roles{{Gateway: true}, {Harness: true}, {Realtime: true}} {
+		if newRunWatermarks(nil, roles) != nil {
+			t.Fatalf("unexpected local watermarks for %v", roles)
+		}
+	}
+	b := newRunWatermarks(nil, Roles{Gateway: true, Harness: true, Realtime: true})
+	defer b.close()
+	if b == nil || b.cancel != nil || b.queue != nil {
+		t.Fatal("expected in-process journal notifications")
+	}
+	ch, leave := b.watch("session")
+	b.enqueue(store.RunWatermark{SessionID: "session", Seq: 1})
+	b.enqueue(store.RunWatermark{SessionID: "session", RunID: "run"})
+	if len(ch) != 0 {
+		t.Fatal("incomplete watermark woke a reader")
+	}
+	leave()
+	b.enqueue(store.RunWatermark{SessionID: "session", RunID: "run", Seq: 1})
+	if len(ch) != 0 {
+		t.Fatal("unsubscribed reader received a watermark")
 	}
 }
 

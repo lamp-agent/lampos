@@ -12,18 +12,26 @@ import (
 	"github.com/lamp-agent/lampos/gateway"
 )
 
-func mockSecretEnv(k string) string {
+func singleNodeEnv(k string) string {
 	switch k {
 	case "LAMP_POSTGRES_DSN":
 		return "postgres://lamp@postgres:5432/lamp?sslmode=disable"
-	case "LAMP_VALKEY_URL":
-		return "redis://valkey:6379"
 	case "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-		"LAMP_USER_TOKEN", "LAMP_PERSONAL_BOOTSTRAP_TOKEN", "LAMP_CALL_SIGNING_KEY",
-		"LAMP_S3_ACCESS_KEY", "LAMP_S3_SECRET_KEY":
+		"LAMP_USER_TOKEN", "LAMP_PERSONAL_BOOTSTRAP_TOKEN", "LAMP_CALL_SIGNING_KEY":
 		return "test-secret-value-for-quickstart-validation-" + k
 	default:
 		return ""
+	}
+}
+
+func mockSecretEnv(k string) string {
+	switch k {
+	case "LAMP_VALKEY_URL":
+		return "redis://valkey:6379"
+	case "LAMP_S3_ACCESS_KEY", "LAMP_S3_SECRET_KEY":
+		return "test-secret-value-for-quickstart-validation-" + k
+	default:
+		return singleNodeEnv(k)
 	}
 }
 
@@ -41,6 +49,9 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 			env, err := os.ReadFile(envPath)
 			if err != nil || !strings.Contains(string(env), "LAMP_CONFIG_FILE="+filepath.ToSlash(durable)+"\n") {
 				t.Fatal("generated env does not select the persistent profile")
+			}
+			if bytes.Contains(env, []byte("LAMP_MINIO_")) {
+				t.Fatal("single-node init generated unused MinIO credentials")
 			}
 			readRing := func(name string) string {
 				_, rest, ok := strings.Cut(string(env), name+"='")
@@ -108,11 +119,12 @@ func checkComposeProfile(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := gateway.Load(bytes.NewReader(raw), mockSecretEnv)
+	cfg, err := gateway.Load(bytes.NewReader(raw), singleNodeEnv)
 	if err != nil {
 		t.Fatalf("load %s: %v", path, err)
 	}
-	if cfg.Storage.Driver != "postgres" || cfg.DevHands || cfg.PasswordlessLocalFixture ||
+	if cfg.Storage.Driver != "postgres" || cfg.MediaDir != "/app/var/media" || cfg.Objects.Endpoint != "" ||
+		cfg.DevHands || cfg.PasswordlessLocalFixture ||
 		cfg.DevEphemeralIdentity || len(cfg.PasswordlessBootstrap) != 1 || cfg.Listen != "0.0.0.0:8080" {
 		t.Fatalf("%s cannot start a persistent all-in-one container", path)
 	}
@@ -122,6 +134,9 @@ func checkComposeProfile(t *testing.T, path string) {
 	}
 	if err := cfg.ValidateStart(roles, mockSecretEnv); err != nil {
 		t.Fatalf("validate %s: %v", path, err)
+	}
+	if err := cfg.ValidateStart(roles, singleNodeEnv); err != nil {
+		t.Fatalf("validate %s without Valkey or S3: %v", path, err)
 	}
 	for _, endpoint := range cfg.Providers.Endpoints {
 		if endpoint.Protocol == "openai-chat" && endpoint.APIKeyEnv == "" && endpoint.FirstTokenTimeout != 45*time.Second {

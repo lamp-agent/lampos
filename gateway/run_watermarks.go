@@ -23,7 +23,13 @@ type runWatermarks struct {
 }
 
 func newRunWatermarks(cache *redis.Client, roles Roles) *runWatermarks {
-	if cache == nil || (!roles.Harness && !roles.Gateway) {
+	if cache == nil {
+		if roles.Harness && roles.Gateway {
+			return &runWatermarks{watches: make(map[string]map[chan struct{}]struct{})}
+		}
+		return nil
+	}
+	if !roles.Harness && !roles.Gateway {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -48,7 +54,7 @@ func newRunWatermarks(cache *redis.Client, roles Roles) *runWatermarks {
 }
 
 func (b *runWatermarks) close() {
-	if b != nil {
+	if b != nil && b.cancel != nil {
 		b.cancel()
 		b.wg.Wait()
 	}
@@ -59,9 +65,15 @@ func (b *runWatermarks) enqueue(mark store.RunWatermark) {
 	if b == nil {
 		return
 	}
-	select {
-	case b.queue <- mark:
-	default: // A missed hint is covered by the journal poll.
+	if b.queue != nil {
+		select {
+		case b.queue <- mark:
+		default: // A missed hint is covered by the journal poll.
+		}
+	} else if mark.SessionID != "" && mark.RunID != "" && mark.Seq > 0 {
+		b.mu.Lock()
+		wakeJournalReaders(b.watches[mark.SessionID])
+		b.mu.Unlock()
 	}
 }
 

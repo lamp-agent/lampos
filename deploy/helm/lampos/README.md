@@ -1,8 +1,11 @@
 # LampOS on Kubernetes
 
-Use a chart from the same release as the images. The six backend images each
-contain their own binary. The Web image resolves its BFF origin at runtime.
-Computer hosts and Edge devices run separately.
+Use a chart from the same release as the four backend images and `lampos-web`.
+Gateway, Runtime and Realtime share the `lampos` image. The chart selects
+`--roles gateway`, `--roles harness` and `--roles realtime` respectively.
+App, Scheduler and Evolved use `lampos-app`, `lampos-scheduler` and
+`lampos-evolved`. Web resolves its BFF origin at runtime. Computer hosts
+and Edge devices run separately.
 
 ## Before installation
 

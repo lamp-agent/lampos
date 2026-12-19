@@ -11,12 +11,7 @@ context_policy:
 storage:
   driver: postgres
   refresh_ttl_on_hit: true
-object_storage:
-  endpoint: "http://minio:9000"
-  bucket: "lamp"
-  region: "us-east-1"
-  access_key_env: LAMP_S3_ACCESS_KEY
-  secret_key_env: LAMP_S3_SECRET_KEY
+media_dir: "/app/var/media"
 principals:
   - tenant_id: local
     user_id: personal

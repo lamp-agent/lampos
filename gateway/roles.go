@@ -10,6 +10,8 @@ type Roles struct {
 	Gateway, Harness, Realtime bool
 }
 
+func (r Roles) combined() bool { return r.Gateway && r.Harness && r.Realtime }
+
 func ParseRoles(value string) (Roles, error) {
 	if value == "all" {
 		return Roles{true, true, true}, nil

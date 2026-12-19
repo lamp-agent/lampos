@@ -52,7 +52,7 @@ Use `status` to find both addresses. If a port is already in use, release
 it before starting the profile again. The launcher never silently moves
 an existing profile to a new origin.
 
-On the first `start` or `login` after upgrading a v1 profile, the launcher
+For a v1 profile with local media, the first `start` or `login` after an upgrade
 saves the currently published ports of running services. Stopped services
 receive new ports once. The upgrade preserves existing credentials and
 storage. Only `login` or an explicit request for a new ticket rotates it.
@@ -90,19 +90,22 @@ storage. Only `login` or an explicit request for a new ticket rotates it.
 ## Storage and troubleshooting
 
 Managed profiles use the shared [Compose stack](../docker-compose.yml).
-PostgreSQL 17, Valkey, MinIO, `lampd` and Web run together. The one-shot
-`minio-init` job should exit successfully. LiveKit, Hands, Jaeger and
-SearXNG are outside this launch path. The launcher has no silent fallback
-to volatile storage.
+The launcher starts `postgres`, `lampd` and `web`. PostgreSQL 17 stores
+conversation history. Media, artifacts and skills live on the application volume.
 
 The project name is `lampos-personal-<profile>`. The default profile is
-`default`. Keep the private `var/personal/<profile>/.env` and all four
-named volumes together when backing up a stopped instance. The application
-volume contains persistent signing and encryption material. A fresh checkout
+`default`. Stop the instance before backing up the private
+`var/personal/<profile>/.env` file with both volumes, `lampos_postgres` and
+`lampos_app_var`. The application volume contains persistent signing and
+encryption material. A fresh checkout
 with missing profile metadata refuses to replace passwords on existing
 volumes. Restore the matching file or choose another profile. Rebuilding
 images does not migrate an existing database. For a version 0030 or 0034 database,
 follow the [0041 upgrade guide](UPGRADE_0041.md) before starting this release.
+
+For a profile that used MinIO, keep its original configuration and volumes.
+The launcher accepts local media profiles only. Use a new profile name to try
+local storage while retaining the earlier installation and its objects.
 
 If startup fails, check Docker Desktop for the named project and inspect
 the service reported by the launcher. A failed image build can be retried

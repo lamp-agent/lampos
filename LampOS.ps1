@@ -65,8 +65,7 @@ function Invoke-LampCompose([string[]]$Command) {
 }
 
 function Write-PersonalConfig([string[]]$Lines) {
-    # A power interruption during ticket rotation must not truncate the
-    # passwords required to reopen the PostgreSQL and object store volumes.
+    # Preserve the PostgreSQL password if ticket rotation is interrupted.
     $staged = Join-Path $state ([IO.Path]::GetRandomFileName())
     try {
         [IO.File]::WriteAllLines($staged, $Lines, [Text.Encoding]::ASCII)
@@ -81,7 +80,7 @@ function Write-PersonalConfig([string[]]$Lines) {
 }
 
 function New-PersonalConfig {
-    # All profiles have their own volume set. Never reset storage passwords
+    # All profiles have their own volume set. Never reset the database password
     # behind an existing stack, including a stack from another checkout.
     $volumes = & docker volume ls --quiet --filter "label=com.docker.compose.project=$project"
     if ($LASTEXITCODE) { throw 'Unable to check existing project volumes.' }
@@ -97,7 +96,6 @@ function New-PersonalConfig {
         'LAMP_API_PORT=0'
         'LAMP_WEB_PORT=0'
         "LAMP_POSTGRES_PASSWORD=$(New-PersonalSecret)"
-        "LAMP_MINIO_PASSWORD=$(New-PersonalSecret)"
         "LAMP_USER_TOKEN=$(New-PersonalSecret)"
         "LAMP_PERSONAL_BOOTSTRAP_TOKEN=$(New-PersonalSecret)"
     )
@@ -143,14 +141,14 @@ function Get-PersonalPorts([bool]$ExistingProfile) {
 
 function Test-PersonalPorts([string[]]$Lines,[bool]$Legacy) {
     if ($Legacy) {
-        return $Lines.Length -eq 9 -and $Lines[3] -ceq 'LAMP_API_PORT=0' -and $Lines[4] -ceq 'LAMP_WEB_PORT=0'
+        return $Lines.Length -eq 8 -and $Lines[3] -ceq 'LAMP_API_PORT=0' -and $Lines[4] -ceq 'LAMP_WEB_PORT=0'
     }
-    if ($Lines.Length -ne 10 -or $Lines[3] -cnotmatch '^LAMP_API_PORT=([1-9][0-9]{0,4})$') { return $false }
+    if ($Lines.Length -ne 9 -or $Lines[3] -cnotmatch '^LAMP_API_PORT=([1-9][0-9]{0,4})$') { return $false }
     $apiPort = [int]$Matches[1]
     if ($Lines[4] -cnotmatch '^LAMP_WEB_PORT=([1-9][0-9]{0,4})$') { return $false }
     $webPort = [int]$Matches[1]
     return $apiPort -le 65535 -and $webPort -le 65535 -and $apiPort -ne $webPort -and
-        $Lines[9] -ceq "LAMP_INTEROP_PUBLIC_ORIGIN=http://127.0.0.1:$apiPort"
+        $Lines[8] -ceq "LAMP_INTEROP_PUBLIC_ORIGIN=http://127.0.0.1:$apiPort"
 }
 
 function Test-PersonalReady([string]$Api,[string]$Web) {
@@ -263,9 +261,8 @@ try {
             $content[1] -cne "LAMP_CONFIG_FILE=./deploy/configs/lamp.$config.yaml" -or
             $content[2] -cne "LAMP_DEMO_MODE=$([int]($mode -eq 'demo'))" -or
             $content[5] -cnotmatch '^LAMP_POSTGRES_PASSWORD=[0-9a-f]{64}$' -or
-            $content[6] -cnotmatch '^LAMP_MINIO_PASSWORD=[0-9a-f]{64}$' -or
-            $content[7] -cnotmatch '^LAMP_USER_TOKEN=[0-9a-f]{64}$' -or
-            $content[8] -cnotmatch '^LAMP_PERSONAL_BOOTSTRAP_TOKEN=([0-9a-f]{64})$') {
+            $content[6] -cnotmatch '^LAMP_USER_TOKEN=[0-9a-f]{64}$' -or
+            $content[7] -cnotmatch '^LAMP_PERSONAL_BOOTSTRAP_TOKEN=([0-9a-f]{64})$') {
             throw "Incomplete Personal configuration. Restore $envFile before starting."
         }
         $ticket = $Matches[1]
@@ -291,7 +288,7 @@ try {
         }
         if ($Action -eq 'login') {
             $ticket = New-PersonalSecret
-            $content[8] = 'LAMP_PERSONAL_BOOTSTRAP_TOKEN=' + $ticket
+            $content[7] = 'LAMP_PERSONAL_BOOTSTRAP_TOKEN=' + $ticket
         }
         if (($legacy -and $starting) -or $Action -eq 'login') {
             Write-PersonalConfig $content
@@ -302,7 +299,7 @@ try {
     Invoke-LampCompose @('config','--quiet')
     $readyToInspect = $true
     if ($Action -eq 'stop') {
-        Invoke-LampCompose @('stop','web','lampd','minio-init','minio','valkey','postgres')
+        Invoke-LampCompose @('stop','web','lampd','postgres')
         Write-Host 'Stopped. Named volumes and local configuration retained.'
         return
     }
@@ -317,8 +314,8 @@ try {
     }
     $api = Get-LoopbackOrigin lampd 8080
     $web = Get-LoopbackOrigin web 3000
-    if (!$Checkout -and $content.Length -eq 10 -and
-        ($content[9] -cne "LAMP_INTEROP_PUBLIC_ORIGIN=$api" -or $content[4] -cne "LAMP_WEB_PORT=$(([Uri]$web).Port)")) {
+    if (!$Checkout -and $content.Length -eq 9 -and
+        ($content[8] -cne "LAMP_INTEROP_PUBLIC_ORIGIN=$api" -or $content[4] -cne "LAMP_WEB_PORT=$(([Uri]$web).Port)")) {
         throw 'Running ports do not match this profile. Run start to apply the saved addresses.'
     }
     Test-PersonalReady $api $web

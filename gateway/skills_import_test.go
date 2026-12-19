@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/pkg/identity"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -132,6 +135,69 @@ func TestImportSkillPublicAPI(t *testing.T) {
 	}
 	if len(catalog.Catalog([]string{first.Name})) != 0 {
 		t.Fatal("owner import appeared in the deployment catalog")
+	}
+}
+
+func TestSingleNodeSkillImportAndEvaluation(t *testing.T) {
+	dsn := os.Getenv("LAMP_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	t.Setenv("LAMP_POSTGRES_DSN", agentFixturePostgres(t, dsn))
+	t.Setenv("LAMP_CALL_SIGNING_KEY", strings.Repeat("s", 32))
+	t.Setenv("LAMP_TEST_OWNER", newUUID())
+	for _, k := range []string{"LAMP_VALKEY_URL", "LAMP_REDIS_URL", "LAMP_ERASURE_ENABLED", "LAMP_SKILL_BUNDLE_DIR"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lamp.yaml")
+	raw := "listen: 127.0.0.1:8080\nstorage: {driver: postgres}\nmedia_dir: " + strconv.Quote(dir) + `
+principals: [{tenant_id: local, user_id: owner, token_env: LAMP_TEST_OWNER}]
+providers:
+  endpoints:
+    local: {protocol: loopback, model: echo, timeout: 10s, max_concurrency: 4}
+  routes:
+    dot.chat: [local]
+    dot.realtime: [local]
+    dot.compactor: [local]
+    subagent.worker: [local]
+    eval.judge: [local]
+    memory.embedding: [local]
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(strings.NewReader(raw), os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.authorities, err = identity.NewDevelopmentAuthorities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newService(t.Context(), cfg, Roles{Gateway: true, Harness: true, Realtime: true}, slog.Default(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	server := httptest.NewServer(s.handler(func() bool { return true }))
+	defer server.Close()
+	client := splitAgentClient{t, server.URL, os.Getenv("LAMP_TEST_OWNER")}
+	client.request("POST", "/v1/me/bootstrap", "", nil, nil, 200)
+	client.base += agentAPIPrefix
+	var imported skillImportReceipt
+	client.request("POST", "/skills/import", "", skillImportRequest{Content: skillHeader + "First edition."}, &imported, 201)
+	agent := createAgent{ID: "local-reporter", Visibility: registry.Private, Archetype: registry.TaskSpecialist,
+		Version: registry.Version{SystemPrompt: "Prepare briefs", SandboxPolicy: api.AgentSandboxEphemeral,
+			MountedSkills: []api.MountedSkill{{SkillName: imported.Name, BundleDigest: imported.BundleDigest}}}}
+	client.request("POST", "/agents", "", agent, nil, 201)
+	env, err := OpenEvalEnvironment(t.Context(), path, "hermetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Close()
+	if _, err := env.SelectCatalogAgent(t.Context(), s.agents, api.Scope{TenantID: "local", UserID: "owner"}, agent.ID, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 

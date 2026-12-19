@@ -31,21 +31,21 @@ WORKDIR /app
 COPY deploy/configs /app/configs
 USER 10001:10001
 
-# ---- Split-service production image (set --build-arg SERVICE=lamp-gateway) ----
+# ---- Dedicated service image (set --build-arg SERVICE=lamp-scheduler) ----
 FROM base AS service
 COPY --from=builder /out/service /usr/local/bin/lamp-service
 EXPOSE 8080 8081 8082 8084 8093 8095 9464
 ENTRYPOINT ["/usr/local/bin/lamp-service"]
 
-# ---- Combined lampd image (default) ----
+# ---- lampd image for combined or individual roles (default) ----
 FROM base AS allinone
 COPY --from=builder /out/service /usr/local/bin/lampd
 COPY deploy/compose/start.sh /app/start.sh
 COPY deploy/postgres/migrations /app/migrations
-EXPOSE 8080 8084
+EXPOSE 8080 8081 8082 8084 9464
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=6 \
-    CMD wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1 || exit 1
+    CMD wget -qO- "http://127.0.0.1:${LAMP_LISTEN##*:}/readyz" >/dev/null 2>&1 || wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1 || exit 1
 
 ENTRYPOINT ["/usr/local/bin/lampd"]
 CMD ["--config", "/app/configs/lamp.quickstart.yaml", "--roles=all"]
