@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/lamp-agent/lampos/internal/host/allinone"
+	"github.com/lamp-agent/lampos/gateway"
 )
 
 func runImportSkill(args []string, stdout, stderr io.Writer) int {
@@ -36,7 +36,7 @@ func runImportSkill(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	path, err := allinone.ImportSkillFile(source, *out, *overwrite)
+	path, err := gateway.ImportSkillFile(source, *out, *overwrite)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			fmt.Fprintln(stderr, "skill already exists (pass --overwrite to replace its guide)")

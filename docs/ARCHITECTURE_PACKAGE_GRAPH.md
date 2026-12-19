@@ -15,16 +15,16 @@ The closure includes the entry point itself and the union of dependencies across
 | `lamp-edge` | 8 | 23 |
 | `lamp-eval` | 20 | 126 |
 | `lamp-evolved` | 5 | 120 |
-| `lamp-gateway` | 1 | 110 |
+| `lamp-gateway` | 1 | 109 |
 | `lamp-guest-relay` | 3 | 16 |
 | `lamp-guestd` | 3 | 24 |
 | `lamp-mcp-worker` | 3 | 12 |
-| `lamp-realtime` | 1 | 110 |
-| `lamp-runtime` | 1 | 110 |
+| `lamp-realtime` | 1 | 109 |
+| `lamp-runtime` | 1 | 109 |
 | `lamp-scheduler` | 1 | 35 |
-| `lampd` | 4 | 131 |
+| `lampd` | 4 | 130 |
 
-The 13 deployment commands collectively reach 164 production package directories.
+The 13 deployment commands collectively reach 160 production package directories.
 
 ## Standalone tools and test support
 
@@ -43,7 +43,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 
 ## Direct production edges
 
-170 production packages and 901 distinct internal edges. A dash denotes an empty dependency set.
+166 production packages and 897 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -84,14 +84,14 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `cmd/lamp-edge` | yes | `api`, `api/edge`, `computer/edge/exec`, `computer/edge/transport`, `computer/edge/workspace`, `pkg/identity`, `pkg/lifecycle`, `pkg/telemetry` |
 | `cmd/lamp-eval` | yes | `api`, `api/hands`, `api/specialists`, `benchmarks/adapters/gaia`, `benchmarks/adapters/longmemeval`, `benchmarks/adapters/osworld`, `benchmarks/adapters/swebench`, `benchmarks/adapters/taubench`, `benchmarks/lamp-personal-bench`, `benchmarks/specialists`, `computer/hands`, `eval`, `eval/graders`, `eval/replay`, `eval/runner`, `eval/storage`, `internal/evalhost`, `pkg/lifecycle`, `pkg/telemetry`, `providers` |
 | `cmd/lamp-evolved` | no | `api/evolution/controlrpc`, `internal/evolved`, `pkg/identity`, `pkg/lifecycle`, `pkg/telemetry` |
-| `cmd/lamp-gateway` | no | `internal/host/gateway` |
+| `cmd/lamp-gateway` | no | `gateway` |
 | `cmd/lamp-guest-relay` | no | `computer/security/egress`, `pkg/lifecycle`, `pkg/telemetry` |
 | `cmd/lamp-guestd` | no | `computer/guestd`, `pkg/lifecycle`, `pkg/telemetry` |
 | `cmd/lamp-mcp-worker` | yes | `pkg/fault`, `pkg/lifecycle`, `pkg/telemetry` |
-| `cmd/lamp-realtime` | no | `internal/host/realtime` |
-| `cmd/lamp-runtime` | no | `internal/host/runtime` |
+| `cmd/lamp-realtime` | no | `gateway` |
+| `cmd/lamp-runtime` | no | `gateway` |
 | `cmd/lamp-scheduler` | no | `scheduler` |
-| `cmd/lampd` | yes | `app`, `computer/hands`, `internal/evolved`, `internal/host/allinone` |
+| `cmd/lampd` | yes | `app`, `computer/hands`, `gateway`, `internal/evolved` |
 | `computer/cluster` | yes | `api`, `api/hands`, `api/s3`, `computer/drivers`, `computer/drivers/dockerdev`, `computer/drivers/firecracker`, `computer/drivers/mock`, `computer/guestd`, `computer/hands`, `computer/internal/pressure`, `computer/lifecycle`, `computer/node`, `computer/scheduler`, `computer/security`, `computer/security/egress`, `computer/skillcache`, `computer/snapshot`, `pkg/lifecycle`, `pkg/pgpool`, `pkg/plugin`, `pkg/telemetry` |
 | `computer/drivers` | yes | `api`, `computer/security`, `pkg/plugin` |
 | `computer/drivers/dockerdev` | yes | `api`, `computer/drivers`, `computer/guestd`, `computer/security`, `computer/security/egress`, `computer/snapshot` |
@@ -180,10 +180,6 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `internal/evalhost` | yes | `api`, `api/canvas`, `api/hands`, `api/outbox`, `api/pulse`, `api/rewind`, `api/traffic`, `benchmarks/specialists`, `eval`, `eval/drills`, `eval/replay`, `gateway`, `harness`, `harness/artifacts`, `harness/codemode`, `harness/engine`, `harness/memory`, `harness/plan`, `harness/quota`, `harness/registry`, `harness/rewind`, `harness/security/ifc`, `harness/skills`, `harness/store`, `harness/swarm`, `harness/tools/media`, `internal/evalhost/drillfixture`, `pkg/boundary`, `pkg/identity`, `pkg/lifecycle`, `pkg/outbox`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/stream`, `pkg/telemetry`, `providers`, `providers/mediagen`, `scheduler` |
 | `internal/evalhost/drillfixture` | no | `api`, `harness`, `harness/tools/remote` |
 | `internal/evolved` | yes | `api`, `api/evolution`, `api/s3`, `api/skillbundle`, `api/specialists`, `benchmarks/specialists`, `eval`, `evolution/arena`, `evolution/crystallizer`, `evolution/miner`, `evolution/mutator`, `evolution/pipeline`, `evolution/storage`, `evolution/workflow`, `gateway`, `harness/registry`, `harness/store`, `pkg/lifecycle`, `pkg/pgpool`, `pkg/resilience/defcon`, `pkg/resilience/host`, `providers` |
-| `internal/host/allinone` | no | `gateway` |
-| `internal/host/gateway` | no | `gateway` |
-| `internal/host/realtime` | no | `gateway` |
-| `internal/host/runtime` | no | `gateway` |
 | `internal/streamtest` | no | — |
 | `pkg/admission` | yes | `api`, `api/netpolicy`, `pkg/fault` |
 | `pkg/boundary` | yes | `api` |

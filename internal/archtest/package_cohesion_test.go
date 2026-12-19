@@ -2,41 +2,53 @@ package archtest
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// Count files across build targets so platform-specific implementations cannot
-// silently increase a package's responsibilities on a different CI worker.
+// Measure total non-empty, non-test Go source lines across all build targets so
+// monolith regrowth is prevented without penalizing small single-purpose files.
 func TestPackageCohesionBudgets(t *testing.T) {
-	const defaultBudget = 45
+	const defaultBudget = 7500
 	budgets := map[string]int{
-		"gateway":                 110,
-		"harness/engine":          62,
-		"harness/store":           15,
-		"harness/store/contracts": 30,
-		"harness/store/memstore":  40,
-		"harness/store/pgstore":   40,
+		"gateway":                 26000,
+		"harness/engine":          16000,
+		"harness/store":           1500,
+		"harness/store/contracts": 3500,
+		"harness/store/memstore":  7000,
+		"harness/store/pgstore":   7000,
 	}
-	counts := make(map[string]int)
-	err := walkGoFiles(t, filepath.Join("..", ".."), func(_, pkg string, test bool) error {
-		if !test {
-			counts[pkg]++
+	root := filepath.Join("..", "..")
+	loc := make(map[string]int)
+	err := walkGoFiles(t, root, func(path, pkg string, test bool) error {
+		if test {
+			return nil
+		}
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.TrimSpace(line) != "" {
+				loc[pkg]++
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pkg := range slices.Sorted(maps.Keys(counts)) {
-		maxFiles, ok := budgets[pkg]
+	for _, pkg := range slices.Sorted(maps.Keys(loc)) {
+		maxLOC, ok := budgets[pkg]
 		if !ok {
-			maxFiles = defaultBudget
+			maxLOC = defaultBudget
 		}
-		if n := counts[pkg]; n > maxFiles {
-			t.Errorf("%s has %d non-test Go files (limit %d), extract a cohesive package", pkg, n, maxFiles)
+		if n := loc[pkg]; n > maxLOC {
+			t.Errorf("%s has %d non-test Go LOC (limit %d), extract a cohesive package", pkg, n, maxLOC)
 		}
 	}
-	t.Logf("checked %d production packages, gateway has %d/%d non-test Go files", len(counts), counts["gateway"], budgets["gateway"])
+	t.Logf("checked %d production packages, gateway has %d/%d non-test Go LOC", len(loc), loc["gateway"], budgets["gateway"])
 }

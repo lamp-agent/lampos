@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lamp-agent/lampos/internal/host/allinone"
+	"github.com/lamp-agent/lampos/gateway"
 )
 
 func mockSecretEnv(k string) string {
@@ -84,9 +84,9 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read generated config: %v", err)
 			}
-			loaded, err := allinone.LoadProfile(bytes.NewReader(rawCfg), mockSecretEnv)
+			loaded, err := gateway.Load(bytes.NewReader(rawCfg), mockSecretEnv)
 			if err != nil {
-				t.Fatalf("invalid generated profile: %v", err)
+				t.Fatalf("generated config failed gateway.Load: %v", err)
 			}
 			if provider == "ollama" && loaded.Providers.Endpoints["chat"].FirstTokenTimeout != 45*time.Second {
 				t.Fatal("local inference needs a bounded cold start budget")
@@ -94,7 +94,7 @@ func TestInitPresetsValidateThroughDoctorAndProtectOverwrite(t *testing.T) {
 
 			// Loopback preset must pass full doctor check cleanly with zero external deps.
 			if provider == "loopback" {
-				if code := allinone.RunDev([]string{"doctor", "--config", cfgPath}, startDevHands, mountApp, nil); code != 0 {
+				if code := gateway.DevMain([]string{"doctor", "--config", cfgPath}, startDevHands, mountApp, nil); code != 0 {
 					t.Fatalf("doctor rejected generated loopback config (exit %d)", code)
 				}
 			}
@@ -108,13 +108,20 @@ func checkComposeProfile(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := allinone.LoadProfile(bytes.NewReader(raw), mockSecretEnv)
+	cfg, err := gateway.Load(bytes.NewReader(raw), mockSecretEnv)
 	if err != nil {
 		t.Fatalf("load %s: %v", path, err)
 	}
 	if cfg.Storage.Driver != "postgres" || cfg.DevHands || cfg.PasswordlessLocalFixture ||
 		cfg.DevEphemeralIdentity || len(cfg.PasswordlessBootstrap) != 1 || cfg.Listen != "0.0.0.0:8080" {
 		t.Fatalf("%s cannot start a persistent all-in-one container", path)
+	}
+	roles, err := gateway.ParseRoles("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateStart(roles, mockSecretEnv); err != nil {
+		t.Fatalf("validate %s: %v", path, err)
 	}
 	for _, endpoint := range cfg.Providers.Endpoints {
 		if endpoint.Protocol == "openai-chat" && endpoint.APIKeyEnv == "" && endpoint.FirstTokenTimeout != 45*time.Second {

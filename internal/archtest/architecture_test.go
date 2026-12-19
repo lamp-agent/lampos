@@ -22,9 +22,9 @@ const storeFixture = "harness/store/internal/storetest"
 var commands = map[string][]string{
 	"lamp-evolved":     {"api/evolution/controlrpc", "internal/evolved", "pkg/identity", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-app":         {"app", "pkg/telemetry", "pkg/identity", "pkg/lifecycle", "pkg/resilience/host", "pkg/resilience/defcon"},
-	"lamp-gateway":     {"internal/host/gateway"},
-	"lamp-runtime":     {"internal/host/runtime"},
-	"lamp-realtime":    {"internal/host/realtime"},
+	"lamp-gateway":     {"gateway"},
+	"lamp-runtime":     {"gateway"},
+	"lamp-realtime":    {"gateway"},
 	"lamp-scheduler":   {"scheduler"},
 	"lamp-computerd":   {"computer/hands", "computer/cluster", "pkg/telemetry", "pkg/lifecycle", "pkg/resilience/host", "pkg/resilience/defcon"},
 	"lamp-guestd":      {"computer/guestd", "pkg/telemetry", "pkg/lifecycle"},
@@ -32,7 +32,7 @@ var commands = map[string][]string{
 	"lamp-edge":        {"api", "api/edge", "pkg/identity", "computer/edge/exec", "computer/edge/transport", "computer/edge/workspace", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-mcp-worker":  {"pkg/lifecycle", "pkg/telemetry", "pkg/fault"},
 	"lamp-eval":        {"api", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "internal/evalhost", "providers", "pkg/lifecycle", "pkg/telemetry"},
-	"lampd":            {"internal/host/allinone", "app", "computer/hands", "internal/evolved"},
+	"lampd":            {"gateway", "app", "computer/hands", "internal/evolved"},
 }
 
 var layers = map[string][]string{
@@ -278,19 +278,14 @@ var providerAdapters = map[string][]string{
 	"harness/tools/media": {"providers/mediagen"}, // Operation, request and streaming asset contracts.
 }
 
-// Role hosts, the eval host and its fixtures are libraries linked by their commands.
+// The eval host and its fixtures are libraries linked by their commands.
 // Other registered tools are standalone executables outside deployment closures.
 func standaloneTool(pkg string) bool {
 	_, registered := toolImports[pkg]
-	return registered && !within(pkg, "internal/evalhost") && !within(pkg, "internal/host")
+	return registered && !within(pkg, "internal/evalhost")
 }
 
 var toolImports = map[string][]string{
-	"internal/host/gateway":  {"gateway"},
-	"internal/host/runtime":  {"gateway"},
-	"internal/host/realtime": {"gateway"},
-	"internal/host/allinone": {"gateway"},
-
 	"internal/evalhost":              {"api", "api/canvas", "api/hands", "api/outbox", "api/pulse", "api/rewind", "api/traffic", "benchmarks/specialists", "eval", "eval/drills", "eval/replay", "gateway", "harness", "harness/artifacts", "harness/codemode", "harness/engine", "harness/memory", "harness/plan", "harness/quota", "harness/registry", "harness/rewind", "harness/security/ifc", "harness/skills", "harness/store", "harness/swarm", "harness/tools/media", "internal/evalhost/drillfixture", "pkg/identity", "pkg/lifecycle", "pkg/outbox", "pkg/stream", "pkg/telemetry", "providers", "providers/mediagen", "scheduler"},
 	"internal/evalhost/drillfixture": {"api", "harness", "harness/tools/remote"},
 	"internal/buildtool":             {},

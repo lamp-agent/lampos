@@ -14,8 +14,9 @@ const (
 	maxBackchannelDurationMS = 550
 )
 
-// IsBackchannelUtterance classifies short listener acknowledgements (e.g., "嗯嗯", "uh-huh")
-// so smart barge-in can keep assistant playback flowing while explicit interruptions cancel immediately.
+// IsBackchannelUtterance classifies pure non-directive listener vocalizations
+// (e.g., "嗯嗯", "uh-huh") so smart barge-in can keep assistant playback flowing
+// without swallowing short confirmation or directive answers such as "好的" or "ok".
 func IsBackchannelUtterance(text string, durationMS int) bool {
 	if durationMS > maxBackchannelDurationMS {
 		return false
@@ -25,14 +26,8 @@ func IsBackchannelUtterance(text string, durationMS int) bool {
 	if cleaned == "" {
 		return true
 	}
-	for _, hard := range []string{"停", "等等", "等一下", "不对", "别说了", "打断", "wait", "stop", "hold on", "no,", "actually"} {
-		if cleaned == hard || strings.HasPrefix(cleaned, hard) {
-			return false
-		}
-	}
 	switch cleaned {
-	case "嗯", "嗯嗯", "哦", "哦哦", "噢", "好", "好的", "好啊", "明白", "了解了", "收到", "对", "对对", "是的", "没错", "可以", "行", "继续",
-		"uh-huh", "uh huh", "mm-hmm", "mm hmm", "mhm", "hmm", "yeah", "yep", "yes", "ok", "okay", "right", "got it", "sure", "go on":
+	case "嗯", "嗯嗯", "uh-huh", "uh huh", "mm-hmm", "mm hmm", "mhm", "hmm":
 		return true
 	default:
 		return false

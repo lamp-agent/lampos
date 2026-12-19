@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 
 	"github.com/lamp-agent/lampos/app"
+	"github.com/lamp-agent/lampos/gateway"
 	"github.com/lamp-agent/lampos/internal/evolved"
-	"github.com/lamp-agent/lampos/internal/host/allinone"
 )
 
 func main() {
@@ -21,7 +21,7 @@ func main() {
 			os.Exit(runImportSkill(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
-	os.Exit(allinone.RunDev(os.Args[1:], startDevHands, mountApp, evolved.Dev))
+	os.Exit(gateway.DevMain(os.Args[1:], startDevHands, mountApp, evolved.Dev))
 }
 
 func mountApp(ctx context.Context, origin, mediaDir string) (http.Handler, func() error, error) {
