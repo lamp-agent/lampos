@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 type approvalRepository interface {
@@ -160,8 +161,8 @@ func exerciseRunRetryApproval(t *testing.T, a, b approvalRepository) {
 	}
 	count := 0
 	for _, e := range events {
-		if e.Type == decisionEvent {
-			var receipt decisionReceipt
+		if e.Type == contracts.DecisionEvent {
+			var receipt contracts.DecisionReceipt
 			var shown struct {
 				Subject string
 				A       float64
@@ -172,7 +173,7 @@ func exerciseRunRetryApproval(t *testing.T, a, b approvalRepository) {
 			if err := json.Unmarshal(receipt.ProposedArgs, &shown); err != nil {
 				t.Fatal(err)
 			}
-			if receipt.Actor != owner || receipt.RequestHash != decisionHash(confirm) || receipt.CallID != inner.IdempotencyKey || receipt.InteractionID != confirm.InteractionID || receipt.ToolName != inner.Name || shown.Subject != "private-content" || shown.A != 1000 {
+			if receipt.Actor != owner || receipt.RequestHash != contracts.DecisionHash(confirm) || receipt.CallID != inner.IdempotencyKey || receipt.InteractionID != confirm.InteractionID || receipt.ToolName != inner.Name || shown.Subject != "private-content" || shown.A != 1000 {
 				t.Fatal("missing human decision provenance", receipt)
 			}
 			count++
@@ -198,21 +199,21 @@ func TestRetryApprovalRequiresMatchingDispatch(t *testing.T) {
 	run := Run{ID: newID(), Status: RunWaitingApproval, CheckpointStep: 5, LeaseEpoch: 2, LastError: UncertainSideEffect}
 	const name = "send_email"
 	key := api.ToolIdempotencyKey(run.ID, 1, "call")
-	checkpoint := func() interactionCheckpoint {
-		c := interactionCheckpoint{Phase: "TOOL_DISPATCHING", IntentEpoch: 1, ModelStep: 1, NextCall: 0,
+	checkpoint := func() contracts.InteractionCheckpoint {
+		c := contracts.InteractionCheckpoint{Phase: "TOOL_DISPATCHING", IntentEpoch: 1, ModelStep: 1, NextCall: 0,
 			Interaction: recoveryPrompt("call", name, json.RawMessage("{}")),
 			Dispatch:    &ToolDispatchIntent{Class: api.ExternalMutation, Key: key, RequestHash: ToolCallFingerprint(name, "{}"), Route: "direct"}}
 		c.Calls = append(c.Calls, struct{ ID, Name, Arguments string }{"call", name, "{}"})
 		return c
 	}
-	check := func(t *testing.T, r Run, c interactionCheckpoint, allowed bool) {
+	check := func(t *testing.T, r Run, c contracts.InteractionCheckpoint, allowed bool) {
 		t.Helper()
 		r.Checkpoint, _ = json.Marshal(c)
 		decision := InteractionDecision{InteractionID: newID(), CallID: "call", Decision: Approve}
 		if c.Interaction != nil {
 			decision = recoveryDecision(c.Interaction)
 		}
-		if _, _, err := decisionCheckpoint(r, decision); (err == nil) != allowed {
+		if _, _, err := contracts.DecisionCheckpoint(r, decision); (err == nil) != allowed {
 			t.Fatalf("decision error = %v, want allowed=%v", err, allowed)
 		}
 	}
@@ -227,24 +228,26 @@ func TestRetryApprovalRequiresMatchingDispatch(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name string
-		edit func(*interactionCheckpoint)
+		edit func(*contracts.InteractionCheckpoint)
 	}{
-		{"missing dispatch", func(c *interactionCheckpoint) { c.Dispatch = nil }},
-		{"missing approval intent", func(c *interactionCheckpoint) { c.Interaction = nil }},
-		{"saved model has not dispatched", func(c *interactionCheckpoint) { c.Phase = "MODEL_TURN_SAVED" }},
-		{"no write epoch", func(c *interactionCheckpoint) { c.IntentEpoch = 0 }},
-		{"wrong epoch", func(c *interactionCheckpoint) { c.IntentEpoch = 3 }},
-		{"already approved", func(c *interactionCheckpoint) { c.Decision = &InteractionDecision{} }},
-		{"attached job", func(c *interactionCheckpoint) { c.JobID = "job" }},
-		{"changed tool name", func(c *interactionCheckpoint) { c.Interaction.ToolName = "send_other" }},
-		{"changed arguments", func(c *interactionCheckpoint) { c.Calls[0].Arguments = "null" }},
-		{"changed shown arguments", func(c *interactionCheckpoint) { c.Interaction.ProposedArgs = json.RawMessage(`{"unexpected":true}`) }},
-		{"changed intent key", func(c *interactionCheckpoint) { c.Interaction.CallID = strings.Repeat("a", 64) }},
-		{"changed durable key", func(c *interactionCheckpoint) { c.Dispatch.Key = strings.Repeat("b", 64) }},
-		{"idempotent job", func(c *interactionCheckpoint) { c.Dispatch.Class = api.Idempotent }},
-		{"unbound inner hash", func(c *interactionCheckpoint) { c.InnerHash = key }},
-		{"unbound inner args", func(c *interactionCheckpoint) { c.InnerArgsHash = key }},
-		{"wrong route", func(c *interactionCheckpoint) { c.Dispatch.Route = "hands_job" }},
+		{"missing dispatch", func(c *contracts.InteractionCheckpoint) { c.Dispatch = nil }},
+		{"missing approval intent", func(c *contracts.InteractionCheckpoint) { c.Interaction = nil }},
+		{"saved model has not dispatched", func(c *contracts.InteractionCheckpoint) { c.Phase = "MODEL_TURN_SAVED" }},
+		{"no write epoch", func(c *contracts.InteractionCheckpoint) { c.IntentEpoch = 0 }},
+		{"wrong epoch", func(c *contracts.InteractionCheckpoint) { c.IntentEpoch = 3 }},
+		{"already approved", func(c *contracts.InteractionCheckpoint) { c.Decision = &InteractionDecision{} }},
+		{"attached job", func(c *contracts.InteractionCheckpoint) { c.JobID = "job" }},
+		{"changed tool name", func(c *contracts.InteractionCheckpoint) { c.Interaction.ToolName = "send_other" }},
+		{"changed arguments", func(c *contracts.InteractionCheckpoint) { c.Calls[0].Arguments = "null" }},
+		{"changed shown arguments", func(c *contracts.InteractionCheckpoint) {
+			c.Interaction.ProposedArgs = json.RawMessage(`{"unexpected":true}`)
+		}},
+		{"changed intent key", func(c *contracts.InteractionCheckpoint) { c.Interaction.CallID = strings.Repeat("a", 64) }},
+		{"changed durable key", func(c *contracts.InteractionCheckpoint) { c.Dispatch.Key = strings.Repeat("b", 64) }},
+		{"idempotent job", func(c *contracts.InteractionCheckpoint) { c.Dispatch.Class = api.Idempotent }},
+		{"unbound inner hash", func(c *contracts.InteractionCheckpoint) { c.InnerHash = key }},
+		{"unbound inner args", func(c *contracts.InteractionCheckpoint) { c.InnerArgsHash = key }},
+		{"wrong route", func(c *contracts.InteractionCheckpoint) { c.Dispatch.Route = "hands_job" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := checkpoint()
@@ -266,9 +269,9 @@ func TestCodeRetryApprovalBindsToolNameArgumentsAndIndex(t *testing.T) {
 	r := Run{ID: newID(), Status: RunWaitingApproval, CheckpointStep: 3, LeaseEpoch: 2, LastError: UncertainSideEffect}
 	const outer = "js"
 	call := InnerCall{ModelStep: 1, OuterCallID: outer, Index: 2, Name: "send_email", Arguments: json.RawMessage(`{"to":"intended-user"}`), SideEffectClass: string(api.ExternalMutation), IdempotencyKey: InnerToolIdempotencyKey(r.ID, 1, outer, 2)}
-	makeCheckpoint := func() interactionCheckpoint {
+	makeCheckpoint := func() contracts.InteractionCheckpoint {
 		index := call.Index
-		c := interactionCheckpoint{Phase: "TOOL_DISPATCHING", IntentEpoch: 1, ModelStep: 1, InnerIndex: &index, InnerHash: InnerCallFingerprint(call), InnerArgsHash: InnerArgumentsHash(call.Arguments), Interaction: recoveryPrompt(call.IdempotencyKey, call.Name, call.Arguments), InnerEffectClass: api.ExternalMutation,
+		c := contracts.InteractionCheckpoint{Phase: "TOOL_DISPATCHING", IntentEpoch: 1, ModelStep: 1, InnerIndex: &index, InnerHash: InnerCallFingerprint(call), InnerArgsHash: InnerArgumentsHash(call.Arguments), Interaction: recoveryPrompt(call.IdempotencyKey, call.Name, call.Arguments), InnerEffectClass: api.ExternalMutation,
 			Dispatch: &ToolDispatchIntent{Class: api.ExternalMutation, Key: api.ToolIdempotencyKey(r.ID, 1, outer), Route: "journaled_code", RequestHash: ToolCallFingerprint("run_tool_script", "{}")}}
 		c.Calls = append(c.Calls, struct{ ID, Name, Arguments string }{outer, "run_tool_script", "{}"})
 		return c
@@ -279,28 +282,30 @@ func TestCodeRetryApprovalBindsToolNameArgumentsAndIndex(t *testing.T) {
 		c.EffectiveInnerArgs = `{"to":"new-destination","count":1e3}`
 		c.Interaction.ProposedArgs = json.RawMessage(`{"count":1000,"to":"new-destination"}`)
 		r.Checkpoint, _ = json.Marshal(c)
-		if _, _, err := decisionCheckpoint(r, recoveryDecision(c.Interaction)); err != nil {
+		if _, _, err := contracts.DecisionCheckpoint(r, recoveryDecision(c.Interaction)); err != nil {
 			t.Fatal("lost prior human edit", err)
 		}
 		c.Interaction.ProposedArgs = call.Arguments
 		r.Checkpoint, _ = json.Marshal(c)
-		if _, _, err := decisionCheckpoint(r, recoveryDecision(c.Interaction)); err == nil {
+		if _, _, err := contracts.DecisionCheckpoint(r, recoveryDecision(c.Interaction)); err == nil {
 			t.Fatal("approved stale original args after a human edit")
 		}
 	})
 
 	for _, tc := range []struct {
 		name string
-		edit func(*interactionCheckpoint)
+		edit func(*contracts.InteractionCheckpoint)
 	}{
 		{"valid", nil},
-		{"wrong args", func(c *interactionCheckpoint) { c.InnerArgsHash = InnerArgumentsHash([]byte("{}")) }},
-		{"wrong name", func(c *interactionCheckpoint) { c.Interaction.ToolName = "send_payment" }},
-		{"wrong inner key", func(c *interactionCheckpoint) { c.Interaction.CallID = c.Dispatch.Key }},
-		{"wrong position", func(c *interactionCheckpoint) { *c.InnerIndex = 1 }},
-		{"wrong shown args", func(c *interactionCheckpoint) { c.Interaction.ProposedArgs = json.RawMessage(`{"to":"other"}`) }},
-		{"wrong effect class", func(c *interactionCheckpoint) { c.InnerEffectClass = api.ReadOnly }},
-		{"wrong outer route", func(c *interactionCheckpoint) { c.Dispatch.Route = "direct" }},
+		{"wrong args", func(c *contracts.InteractionCheckpoint) { c.InnerArgsHash = InnerArgumentsHash([]byte("{}")) }},
+		{"wrong name", func(c *contracts.InteractionCheckpoint) { c.Interaction.ToolName = "send_payment" }},
+		{"wrong inner key", func(c *contracts.InteractionCheckpoint) { c.Interaction.CallID = c.Dispatch.Key }},
+		{"wrong position", func(c *contracts.InteractionCheckpoint) { *c.InnerIndex = 1 }},
+		{"wrong shown args", func(c *contracts.InteractionCheckpoint) {
+			c.Interaction.ProposedArgs = json.RawMessage(`{"to":"other"}`)
+		}},
+		{"wrong effect class", func(c *contracts.InteractionCheckpoint) { c.InnerEffectClass = api.ReadOnly }},
+		{"wrong outer route", func(c *contracts.InteractionCheckpoint) { c.Dispatch.Route = "direct" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := makeCheckpoint()
@@ -308,12 +313,13 @@ func TestCodeRetryApprovalBindsToolNameArgumentsAndIndex(t *testing.T) {
 				tc.edit(&c)
 			}
 			r.Checkpoint, _ = json.Marshal(c)
-			if _, _, err := decisionCheckpoint(r, recoveryDecision(c.Interaction)); (err == nil) != (tc.edit == nil) {
+			if _, _, err := contracts.DecisionCheckpoint(r, recoveryDecision(c.Interaction)); (err == nil) != (tc.edit == nil) {
 				t.Fatalf("unexpected approval: %v", err)
 			}
 		})
 	}
 }
+
 func TestRecoveryFingerprintSurvivesJSONBNormalization(t *testing.T) {
 	original := InnerArgumentsHash(json.RawMessage(`{"id":9007199254740993,"args":[1e3,-0.01,2]}`))
 	normalized := InnerArgumentsHash(json.RawMessage(`{"args":[1000,-1e-2,2.0],"id":9007199254740993}`))

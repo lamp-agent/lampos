@@ -58,7 +58,7 @@ func TestPlatformHandoffMountsOnlyExactTypedChannels(t *testing.T) {
 			if def.Name == "spawn_swarm" {
 				body = fmt.Sprintf(`{"tasks":[{"task_key":"one","max_tokens":100,"target_agent_id":%q,"input":%s}],"join_policy":"ALL","timeout_sec":60}`, tc.ref, tc.input)
 			}
-			err = f.h.schemas.validate(def, []byte(body))
+			err = f.h.schemas.Validate(def, []byte(body))
 			if (err == nil) != tc.ok {
 				t.Errorf("%s %s: %v", def.Name, body, err)
 			}

@@ -9,6 +9,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/browserflow"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/fault"
@@ -181,10 +182,10 @@ func (s *runStep) tool(ctx context.Context, defs []providers.ToolDefinition) (to
 	}
 	ctx = api.WithToolIdempotencyKey(ctx, intent.Key)
 	ctx = context.WithValue(ctx, approvedDispatchKey{}, dispatchAuthorization{c, intent.Class, s.run})
-	if canvasTool(c.Name) {
+	if builtins.IsCanvasTool(c.Name) {
 		return s.executeCanvasTool(ctx, c)
 	}
-	if wakeupTool(c.Name) {
+	if builtins.IsWakeupTool(c.Name) {
 		return s.handleWakeup(ctx, c)
 	}
 	if videoCall(c) {

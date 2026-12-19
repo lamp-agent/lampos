@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/codemode"
+	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -78,8 +79,8 @@ func TestDirectAndScriptShareSchemaAndTrace(t *testing.T) {
 }
 
 func TestRemoteSchemaReferencesFailClosed(t *testing.T) {
-	var c schemaCache
-	err := c.validate(providers.ToolDefinition{Name: "inspect", Parameters: []byte(`{"$ref":"https://example.invalid/tool"}`)}, []byte("{}"))
+	var c tools.SchemaCache
+	err := c.Validate(providers.ToolDefinition{Name: "inspect", Parameters: []byte(`{"$ref":"https://example.invalid/tool"}`)}, []byte("{}"))
 	if !errors.Is(err, api.ErrInvalid) {
 		t.Fatal(err)
 	}

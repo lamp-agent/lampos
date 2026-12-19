@@ -4,11 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 )
+
+// PrewarmProfile honors delegated restrictions and the current publication.
+// It does not claim work, initialize a turn, or open a provider.
+func (h *DynamicHarness) PrewarmProfile(ctx context.Context, session harness.Session) (HarnessProfile, bool, error) {
+	p, _, err := h.sessionProfile(ctx, session, RunOverrides{SkillNames: []string{}})
+	operator := p.archetype == registry.TaskSpecialist && (p.AgentID == "computer-operator" || slices.ContainsFunc(p.ToolNames, hands.PersonalTool))
+	return p, operator, err
+}
 
 // A continuation inherits the original, immutable delegation ceiling.
 func (h *DynamicHarness) sessionProfile(ctx context.Context, s harness.Session, overrides RunOverrides) (HarnessProfile, json.RawMessage, error) {

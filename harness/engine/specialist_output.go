@@ -127,7 +127,7 @@ func uniqueSpecialistJSON(raw string) bool {
 // different value than the schema validator or the downstream consumer.
 func (h *DynamicHarness) specialistAnswer(raw string, contract *api.DelegationContract) (SpecialistSynthesis, string, error) {
 	var answer SpecialistSynthesis
-	if contract == nil || !utf8.ValidString(raw) || h.schemas.validate(providers.ToolDefinition{Name: "specialist_result", Parameters: contract.OutputSchema}, []byte(raw)) != nil {
+	if contract == nil || !utf8.ValidString(raw) || h.schemas.Validate(providers.ToolDefinition{Name: "specialist_result", Parameters: contract.OutputSchema}, []byte(raw)) != nil {
 		return answer, "", errSpecialistOutput
 	}
 	d := json.NewDecoder(strings.NewReader(raw))

@@ -8,6 +8,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 type inboxRepository interface {
@@ -96,7 +97,7 @@ func exerciseProactiveInbox(t *testing.T, a, b inboxRepository) {
 	}
 	approval := func(i api.ProactiveInboxItem) Run {
 		t.Helper()
-		input, err := json.Marshal(queueContent{
+		input, err := json.Marshal(contracts.QueueContent{
 			Text: i.ForegroundPrompt,
 			InboxApproval: &InboxApproval{ItemID: i.ItemID, ExpectedActionHash: i.ActionHash,
 				TargetConnector: i.TargetConnector, TargetAccountLabel: i.TargetAccountLabel},
@@ -182,7 +183,7 @@ func exerciseProactiveInbox(t *testing.T, a, b inboxRepository) {
 		t.Fatal("approval must admit exactly one run", success, approved)
 	}
 	run, err := b.GetRun(ctx, owner, approved.ApprovalRunID)
-	if err != nil || run.Origin != OriginUserTurn || contentOf(run).Text != item.ForegroundPrompt {
+	if err != nil || run.Origin != OriginUserTurn || contracts.ContentOf(run).Text != item.ForegroundPrompt {
 		t.Fatal("foreground run", run, err)
 	}
 	if retry, err := a.CreateRun(ctx, run); err != nil || retry.ID != run.ID {

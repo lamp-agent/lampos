@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/canvas"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 func TestMemoryTurnQueue(t *testing.T) {
@@ -222,10 +223,10 @@ func exerciseTurnQueue(t *testing.T, a, b runRepository) {
 	}
 	assertPositions(fourth.ID)
 	next := claim(a, third.ID)
-	if contentOf(next).Text != edit {
+	if contracts.ContentOf(next).Text != edit {
 		t.Fatal("worker received stale edited text", string(next.Input))
 	}
-	if sel := contentOf(next).CanvasSelection; sel == nil || *sel != selection {
+	if sel := contracts.ContentOf(next).CanvasSelection; sel == nil || *sel != selection {
 		t.Fatal("editing the queued instruction lost its selection")
 	}
 	if err := a.DeleteQueue(ctx, o, sid, fourth.ID); err != nil {

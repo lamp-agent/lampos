@@ -126,7 +126,7 @@ func (h *DynamicHarness) validateDelegationInput(target HarnessProfile, input js
 	if len(input) > 64<<10 || target.DelegationContract == nil {
 		return fmt.Errorf("%w: invalid specialist input", api.ErrInvalid)
 	}
-	return h.schemas.validate(providers.ToolDefinition{Name: "specialist_input", Parameters: target.DelegationContract.InputSchema}, input)
+	return h.schemas.Validate(providers.ToolDefinition{Name: "specialist_input", Parameters: target.DelegationContract.InputSchema}, input)
 }
 
 type specialistArtifactKey struct{}

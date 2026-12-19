@@ -177,7 +177,7 @@ func TestRunOutboxAtomicDeliveryAndDelegatedCorrelation(t *testing.T) {
 			defer endpoint.Close()
 			var repo appRunStore
 			var queue outbox.Store
-			var pg *Postgres
+			var pg *postgresFixture
 			if driver == "postgres" {
 				a, b := isolatedDispatchPools(t)
 				pg = a

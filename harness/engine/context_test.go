@@ -8,6 +8,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/compaction"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
@@ -26,13 +27,13 @@ func TestProjectionRetainsOpeningInCommitOrderWithinBudget(t *testing.T) {
 	current := msg(api.User, "late user transcript")
 	history := []providers.Message{summary, greeting, marker, earlyFinal, old, current}
 	for _, tc := range []struct {
-		name string
+		name        string
 		input, want []providers.Message
-		budget int
+		budget      int
 	}{
 		{"before any user", history[:4], history[:4], 8000},
 		{"one user turn and opening", history, []providers.Message{summary, greeting, marker, earlyFinal, current}, 8000},
-		{"recent turn and summary take priority", history, []providers.Message{summary, current}, 2 + estimateMessages([]providers.Message{summary, current})},
+		{"recent turn and summary take priority", history, []providers.Message{summary, current}, 2 + compaction.EstimateMessages([]providers.Message{summary, current})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p.MaxContextTokens = tc.budget
@@ -67,9 +68,9 @@ func TestTemporaryProjectionAndDurableCompactionUseDifferentPolicies(t *testing.
 	var repo store.Repository
 	var lastInput []providers.Message
 	model := scriptModel{next: func(_ context.Context, r providers.ChatRequest, e func(providers.ChatDelta) error) error {
-			lastInput = r.Messages
-			return finish(e)
-		}}
+		lastInput = r.Messages
+		return finish(e)
+	}}
 	h, s := setup(t, Config{
 		Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
 			return model, nil

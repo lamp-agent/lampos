@@ -15,6 +15,20 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// Reading a large reference may outlive a lease or an Agent publication.
+// Recheck the billable dispatch at the adapter boundary after preparing input.
+func (h *DynamicHarness) mediaDispatchContext(ctx context.Context, s harness.Session, p HarnessProfile) context.Context {
+	return media.WithPollFence(ctx, func() error {
+		if err := h.checkAgentRevision(ctx, s, p); err != nil {
+			return err
+		}
+		if permit, ok := ctx.Value(approvedDispatchKey{}).(dispatchAuthorization); ok {
+			return h.cfg.Durable.CheckRunLease(ctx, permit.run)
+		}
+		return ctx.Err()
+	})
+}
+
 func videoCall(c providers.ToolCall) bool {
 	if c.Name != "generate_media" {
 		return false

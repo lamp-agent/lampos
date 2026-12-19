@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api/edge"
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
@@ -34,17 +35,6 @@ type edgeRunContext struct {
 	Epoch            uint64
 }
 
-const edgePathSchema = `{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":1024}},"required":["path"],"additionalProperties":false}`
-
-var edgeDefinitions = []providers.ToolDefinition{
-	{Name: "edge_list_files", Description: "List a paired workspace directory. Use . for the root.", Parameters: json.RawMessage(edgePathSchema), UntrustedOutput: true},
-	{Name: "edge_read_file", Description: "Read up to 256 KiB from a relative workspace path.", Parameters: json.RawMessage(edgePathSchema), UntrustedOutput: true},
-	{Name: "edge_write_file", Description: "Atomically replace or create a workspace file with UTF-8 content. The device checkpoints the file before the edit.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":1024},"content":{"type":"string","maxLength":2097152}},"required":["path","content"],"additionalProperties":false}`), UntrustedOutput: true},
-	{Name: "edge_delete_file", Description: "Delete one workspace file after a device safety checkpoint.", Parameters: json.RawMessage(edgePathSchema), UntrustedOutput: true},
-	{Name: "edge_exec_command", Description: "Request human approval to run an executable with this exact argument vector on the paired device. Use . for the workspace root.", Parameters: json.RawMessage(`{"type":"object","properties":{"argv":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},"cwd":{"type":"string","minLength":1,"maxLength":1024},"timeout_seconds":{"type":"integer","minimum":1,"maximum":300}},"required":["argv","cwd"],"additionalProperties":false}`), UntrustedOutput: true},
-	{Name: "edge_expose_port", Description: "Open a private preview of an allowed loopback HTTP service on the paired device.", Parameters: json.RawMessage(`{"type":"object","properties":{"port":{"type":"integer","minimum":1024,"maximum":65535},"label":{"type":"string","minLength":1,"maxLength":128}},"required":["port"],"additionalProperties":false}`)},
-}
-
 func validateEdgeOverride(o RunOverrides) error {
 	if o.TargetEdgeDeviceID == "" && o.TargetMountID == "" {
 		return nil
@@ -56,7 +46,7 @@ func validateEdgeOverride(o RunOverrides) error {
 }
 
 func edgeSession(s harness.Session, p HarnessProfile) bool {
-	return s.AppID == "" && !strings.HasPrefix(s.Owner.TenantID, "app.") && s.ParentSessionID == "" && p.AgentID == s.AgentID && p.edgePolicy() && slices.ContainsFunc(edgeDefinitions, func(def providers.ToolDefinition) bool { return p.grants(def.Name) })
+	return s.AppID == "" && !strings.HasPrefix(s.Owner.TenantID, "app.") && s.ParentSessionID == "" && p.AgentID == s.AgentID && p.edgePolicy() && slices.ContainsFunc(builtins.EdgeDefinitions(), func(def providers.ToolDefinition) bool { return p.grants(def.Name) })
 }
 
 func (h *DynamicHarness) mountCapabilities(ctx context.Context, owner api.Scope, target edge.Target) (edge.Capabilities, error) {
@@ -112,7 +102,7 @@ func (h *DynamicHarness) edgeRequest(ctx context.Context, s harness.Session, p H
 		return edge.Request{}, api.ErrForbidden
 	}
 	var args edgeToolArgs
-	if err := parseArgs(c.Arguments, &args); err != nil {
+	if err := builtins.ParseArgs(c.Arguments, &args); err != nil {
 		return edge.Request{}, err
 	}
 	q := edge.Request{Owner: s.Owner, SessionID: s.ID, RunID: r.RunID, LeaseEpoch: r.Epoch, DeviceID: r.DeviceID, MountID: r.MountID, AgentID: p.AgentID, AgentVersion: p.AgentVersion, ToolCallID: c.ID, Operation: edge.ToolOperation(c.Name), Path: args.Path}
@@ -192,7 +182,7 @@ func (h *DynamicHarness) invokeEdge(ctx context.Context, s harness.Session, p Ha
 		return json.Marshal(result)
 	case edge.Preview:
 		var args edgeToolArgs
-		if err := parseArgs(c.Arguments, &args); err != nil {
+		if err := builtins.ParseArgs(c.Arguments, &args); err != nil {
 			return nil, err
 		}
 		if args.Label == "" {
@@ -258,7 +248,7 @@ func edgeExecutionApproval(run store.Run, q edge.Request) (string, error) {
 	}
 	call := cp.Calls[cp.NextCall]
 	var args edgeToolArgs
-	if call.Name != "edge_exec_command" || call.ID != q.ToolCallID || (cp.EffectiveArgs != "" && cp.EffectiveArgs != call.Arguments) || parseArgs(call.Arguments, &args) != nil ||
+	if call.Name != "edge_exec_command" || call.ID != q.ToolCallID || (cp.EffectiveArgs != "" && cp.EffectiveArgs != call.Arguments) || builtins.ParseArgs(call.Arguments, &args) != nil ||
 		!slices.Equal(args.Argv, q.Argv) || args.Cwd != q.Cwd || args.TimeoutSeconds != q.TimeoutSeconds {
 		return "", api.ErrForbidden
 	}

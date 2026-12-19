@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -216,5 +217,5 @@ func (c Compactor) Compact(ctx context.Context, s harness.Session, w harness.Win
 	if strings.TrimSpace(text.String()) == "" {
 		return none, fmt.Errorf("%w: empty compaction result", api.ErrInvalid)
 	}
-	return harness.SessionEvent{ID: newID(), DotID: s.DotID, Owner: s.Owner, SessionID: s.ID, Role: api.System, Modality: api.Summary, Text: text.String(), Tool: metadata, InputTokens: uint64(result.Usage.InputTokens), OutputTokens: uint64(result.Usage.OutputTokens), CachedPromptTokens: uint64(result.Usage.CachedPromptTokens), CoveredThrough: w.Events[cut-1].Seq}, nil
+	return harness.SessionEvent{ID: contracts.NewID(), DotID: s.DotID, Owner: s.Owner, SessionID: s.ID, Role: api.System, Modality: api.Summary, Text: text.String(), Tool: metadata, InputTokens: uint64(result.Usage.InputTokens), OutputTokens: uint64(result.Usage.OutputTokens), CachedPromptTokens: uint64(result.Usage.CachedPromptTokens), CoveredThrough: w.Events[cut-1].Seq}, nil
 }

@@ -31,7 +31,7 @@ func reachable(graph map[string]map[string]bool, start string) map[string]bool {
 
 // Compute the inventory from the exact all-platform imports used by the
 // boundary and cycle checks. A test importing a service does not wire it into
-// a deployment. Only deployment tools and the named test helper have separate roots.
+// a deployment. Only deployment tools and the named test helpers have separate roots.
 func checkPackageGraph(t *testing.T, root string, graph map[string]map[string]bool, tests map[string]bool, testImports []testImport) {
 	t.Helper()
 	var report strings.Builder
@@ -61,12 +61,13 @@ func checkPackageGraph(t *testing.T, root string, graph map[string]map[string]bo
 		fmt.Fprintf(&report, "- `%s`\n", pkg)
 		maps.Copy(used, reachable(graph, pkg))
 	}
-	const streamFixture = "internal/streamtest"
-	if used[streamFixture] || !slices.ContainsFunc(testImports, func(i testImport) bool { return i.other == streamFixture }) {
-		t.Errorf("%s must have a test consumer and stay outside deployment and tooling closures", streamFixture)
+	for _, fixture := range []string{"internal/streamtest", storeFixture} {
+		if used[fixture] || !slices.ContainsFunc(testImports, func(i testImport) bool { return i.other == fixture }) {
+			t.Errorf("%s must have a test consumer and stay outside deployment and tooling closures", fixture)
+		}
+		fmt.Fprintf(&report, "\nThe test-only fixture `%s` is consumed by package tests.\n", fixture)
+		maps.Copy(used, reachable(graph, fixture))
 	}
-	fmt.Fprintf(&report, "\nThe test-only stream fixture `%s` is consumed by package tests.\n", streamFixture)
-	maps.Copy(used, reachable(graph, streamFixture))
 	for pkg := range graph {
 		if !used[pkg] {
 			t.Errorf("%s: production code is unreachable from deployment commands, supported tools and test support", pkg)

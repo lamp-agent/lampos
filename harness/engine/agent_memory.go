@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	temporal "github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/pkg/fault"
@@ -156,8 +157,6 @@ func (h *DynamicHarness) searchRankedMemories(ctx context.Context, s harness.Ses
 	return rows, nil
 }
 
-var saveMemoryDefinition = providers.ToolDefinition{Name: "save_memory", Description: "Save a user fact or preference. It stays with this agent by default. USER_GLOBAL makes it available to other agents of this user.", Parameters: json.RawMessage(`{"type":"object","properties":{"fact":{"type":"string","minLength":1,"maxLength":8192},"scope":{"type":"string","enum":["AGENT_SCOPED","USER_GLOBAL"]}},"required":["fact"],"additionalProperties":false}`)}
-
 func (h *DynamicHarness) saveMemory(ctx context.Context, s harness.Session, origin harness.SessionEvent, p HarnessProfile, c providers.ToolCall) (json.RawMessage, error) {
 	memory := h.sessionMemory(s)
 	if memory == nil || !canReadMemory(p) || origin.Participant != nil && (origin.Participant.ActorType != "HUMAN" || origin.Participant.ActorID != s.Owner.UserID) {
@@ -174,7 +173,7 @@ func (h *DynamicHarness) saveMemory(ctx context.Context, s harness.Session, orig
 		Fact  string `json:"fact"`
 		Scope string `json:"scope"`
 	}
-	if err := parseArgs(c.Arguments, &q); err != nil {
+	if err := builtins.ParseArgs(c.Arguments, &q); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(q.Fact) == "" || utf8.RuneCountInString(q.Fact) > 8192 {

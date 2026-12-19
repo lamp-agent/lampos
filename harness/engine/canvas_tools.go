@@ -9,22 +9,12 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	wire "github.com/lamp-agent/lampos/api/canvas"
 	"github.com/lamp-agent/lampos/harness"
-	"github.com/lamp-agent/lampos/harness/canvas"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
 
 type canvasTailKey struct{}
-
-var canvasDefinitions = []providers.ToolDefinition{
-	{Name: "canvas_create", Description: "Create an editable document for this conversation. Return its canvas tag to the user.", Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["title","kind","content"],"properties":{"title":{"type":"string"},"kind":{"type":"string","enum":["markdown","code","html","mermaid","svg"]},"language":{"type":"string"},"content":{"type":"string"}}}`)},
-	{Name: "canvas_read", Description: "Read an editable document in this conversation. Omit revision to read the latest version.", Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["canvas_id"],"properties":{"canvas_id":{"type":"string"},"revision":{"type":"integer","minimum":1}}}`)},
-	{Name: "canvas_patch", Description: "Apply ordered edits to one base revision. Use unique exact text or inclusive one-based line ranges. On conflict read the latest revision before retrying.", Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["canvas_id","base_revision","operations"],"properties":{"canvas_id":{"type":"string"},"base_revision":{"type":"integer","minimum":1},"patch_summary":{"type":"string"},"operations":{"type":"array","minItems":1,"maxItems":32,"items":{"oneOf":[{"type":"object","additionalProperties":false,"required":["old_str","new_str"],"properties":{"type":{"const":"search_replace"},"old_str":{"type":"string"},"new_str":{"type":"string"}}},{"type":"object","additionalProperties":false,"required":["start_line","end_line","replacement"],"properties":{"type":{"const":"line_range"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replacement":{"type":"string"}}}]}}}}`)},
-}
-
-func canvasTool(name string) bool {
-	return name == "canvas_create" || name == "canvas_read" || name == "canvas_patch"
-}
 
 func (h *DynamicHarness) canvasStore() wire.Store {
 	db, _ := h.cfg.Store.(wire.Store)
@@ -62,11 +52,7 @@ func (h *DynamicHarness) canvasContext(ctx context.Context, s harness.Session, p
 			return "", api.ErrForbidden
 		}
 	}
-	numbered, err := canvas.SelectionContext(selected, *selection)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Active canvas title=%q language=%q current_revision=%d.\n%s", current.Title, current.Language, current.CurrentRevision, numbered), nil
+	return builtins.SelectionContext(current, selected, *selection)
 }
 
 func (h *DynamicHarness) readCanvasTool(ctx context.Context, session harness.Session, c providers.ToolCall) (json.RawMessage, error) {
@@ -74,7 +60,7 @@ func (h *DynamicHarness) readCanvasTool(ctx context.Context, session harness.Ses
 		ID       string `json:"canvas_id"`
 		Revision int    `json:"revision"`
 	}
-	if err := parseArgs(c.Arguments, &q); err != nil {
+	if err := builtins.ParseArgs(c.Arguments, &q); err != nil {
 		return nil, err
 	}
 	if q.ID == "" || q.Revision < 0 {
@@ -114,7 +100,7 @@ func (s *runStep) executeCanvasTool(ctx context.Context, c providers.ToolCall) e
 				Title, Kind, Language string
 				Content               *string
 			}
-			if err = parseArgs(c.Arguments, &q); err == nil && q.Content == nil {
+			if err = builtins.ParseArgs(c.Arguments, &q); err == nil && q.Content == nil {
 				err = api.ErrInvalid
 			}
 			if err == nil {
@@ -128,7 +114,7 @@ func (s *runStep) executeCanvasTool(ctx context.Context, c providers.ToolCall) e
 				Summary    string           `json:"patch_summary"`
 				Operations []wire.Operation `json:"operations"`
 			}
-			err = parseArgs(c.Arguments, &q)
+			err = builtins.ParseArgs(c.Arguments, &q)
 			edit.Action, edit.CanvasID, edit.BaseRevision, edit.PatchSummary, edit.Operations = "patch", q.ID, q.Base, q.Summary, q.Operations
 		}
 		if err == nil {

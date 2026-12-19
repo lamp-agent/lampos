@@ -13,6 +13,7 @@ import (
 	"github.com/lamp-agent/lampos/api/ownerkeys"
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/resilience/chaos"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
@@ -21,9 +22,9 @@ import (
 )
 
 const DefaultCacheTTL = 24 * time.Hour
+
 const cacheProbeTimeout = 150 * time.Millisecond
 
-var ErrFallbackLimited = fault.Limit(time.Second, errors.New("session cache fallback capacity exhausted"))
 var errCorruptProjection = fault.New(fault.TransientUpstream, errors.New("unreadable cached session window"))
 
 type CacheOptions struct {
@@ -42,7 +43,7 @@ type WindowCache interface {
 }
 
 type Cached struct {
-	Repository
+	contracts.Repository
 	cache                       WindowCache
 	options                     CacheOptions
 	loads                       singleflight.Group
@@ -121,12 +122,12 @@ func windowKey(s harness.Session) string {
 
 func copyWindow(w harness.Window) harness.Window {
 	if w.Summary != nil {
-		s := clone(*w.Summary)
+		s := contracts.CloneEvent(*w.Summary)
 		w.Summary = &s
 	}
 	out := make([]harness.SessionEvent, len(w.Events))
 	for i, e := range w.Events {
-		out[i] = clone(e)
+		out[i] = contracts.CloneEvent(e)
 	}
 	w.Events = out
 	return w
@@ -290,6 +291,7 @@ if redis.call("HGET", KEYS[1], "head") ~= ARGV[1] then return false end
 if ARGV[2] ~= "0" then redis.call("PEXPIRE", KEYS[1], ARGV[2]) end
 return redis.call("HGETALL", KEYS[1])
 `)
+
 var writeWindow = redis.NewScript(`
 if redis.call("EXISTS", KEYS[2]) == 1 then return 0 end
 local head = redis.call("HGET", KEYS[1], "head")
@@ -371,6 +373,7 @@ func (c *Cached) ForkSession(ctx context.Context, o api.Scope, id, child string,
 	}
 	return backend.ForkSession(ctx, o, id, child, point)
 }
+
 func (c *Cached) RewindSession(ctx context.Context, o api.Scope, id string, point uint64) (harness.Session, error) {
 	backend, ok := c.Repository.(LineageStore)
 	if !ok {

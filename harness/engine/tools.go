@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/codemode"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/skills"
@@ -42,19 +42,6 @@ func validateCalls(calls []providers.ToolCall) error {
 	return nil
 }
 
-func parseArgs(s string, v any) error {
-	d := json.NewDecoder(strings.NewReader(s))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return fmt.Errorf("%w: tool arguments: %v", api.ErrInvalid, err)
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return fmt.Errorf("%w: trailing tool arguments", api.ErrInvalid)
-	}
-	return nil
-}
-
 func (h *DynamicHarness) available(ctx context.Context, s harness.Session, p HarnessProfile) ([]providers.ToolDefinition, error) {
 	defs, _, err := h.listAvailable(ctx, s, p, nil)
 	return defs, err
@@ -73,7 +60,7 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 	}
 	if h.cfg.EdgeDispatch != nil && h.cfg.EdgeBinding != nil && edgeSession(s, p) {
 		if r, active := ctx.Value(edgeRunKey{}).(edgeRunContext); active {
-			for _, def := range edgeDefinitions {
+			for _, def := range builtins.EdgeDefinitions() {
 				op := edge.ToolOperation(def.Name)
 				allowed := r.Capabilities.Allows(op, 0) || op == edge.Preview && len(r.Capabilities.PreviewPorts) != 0
 				if p.grants(def.Name) && allowed && (op != edge.Exec || h.interactive) {
@@ -83,7 +70,7 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 		}
 	}
 	if h.cfg.Wakeups != nil && ctx.Value(wakeupRunKey{}) == true {
-		for _, d := range wakeupTools {
+		for _, d := range builtins.WakeupTools() {
 			if p.grants(d.Name) {
 				defs = append(defs, d)
 			}
@@ -150,14 +137,14 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 		defs = append(defs, swarmDefinition(defcon.Current().Fanout(h.cfg.MaxSwarmFanout), p.HandoffAgentIDs))
 	}
 	if ctx.Value(durablePlanKey{}) == true && h.canvasStore() != nil {
-		for _, def := range canvasDefinitions {
+		for _, def := range builtins.CanvasTools() {
 			if p.grants(def.Name) {
 				defs = append(defs, def)
 			}
 		}
 	}
 	if ctx.Value(durablePlanKey{}) == true {
-		for _, d := range planTools {
+		for _, d := range builtins.PlanTools() {
 			if p.grants(d.Name) {
 				defs = append(defs, d)
 			}
@@ -175,14 +162,14 @@ func (h *DynamicHarness) listAvailable(ctx context.Context, s harness.Session, p
 	}
 	memory := h.sessionMemory(s)
 	if canReadMemory(p) && memory != nil && s.Topology != "GROUP" {
-		for _, name := range []string{"search_memory", "memory_search"} {
-			if p.grants(name) {
-				defs = append(defs, memorySearchDefinition(name))
+		for _, def := range builtins.SearchMemoryDefinitions() {
+			if p.grants(def.Name) {
+				defs = append(defs, def)
 			}
 		}
 	}
 	if memory != nil && p.grants("save_memory") && canReadMemory(p) {
-		defs = append(defs, saveMemoryDefinition)
+		defs = append(defs, builtins.SaveMemoryDefinition())
 	}
 	if skills := h.skillRegistry(p); skills != nil {
 		for _, d := range skills.Definitions(p.SkillNames) {
@@ -220,7 +207,7 @@ func builtin(name string) bool {
 	if name == media.Name {
 		return true
 	}
-	if canvasTool(name) || wakeupTool(name) || edge.ToolOperation(name) != "" {
+	if builtins.IsCanvasTool(name) || builtins.IsWakeupTool(name) || edge.ToolOperation(name) != "" {
 		return true
 	}
 	switch name {
@@ -521,7 +508,7 @@ func (h *DynamicHarness) invoke(ctx context.Context, s harness.Session, origin h
 		var q struct {
 			SessionID string `json:"session_id"`
 		}
-		if err := parseArgs(c.Arguments, &q); err != nil {
+		if err := builtins.ParseArgs(c.Arguments, &q); err != nil {
 			return nil, err
 		}
 		status, err := h.CallTaskStatus(ctx, s, q.SessionID)
@@ -537,7 +524,7 @@ func (h *DynamicHarness) invoke(ctx context.Context, s harness.Session, origin h
 		var q struct {
 			Skills []string `json:"skills"`
 		}
-		if err := parseArgs(c.Arguments, &q); err != nil {
+		if err := builtins.ParseArgs(c.Arguments, &q); err != nil {
 			return nil, err
 		}
 		for _, name := range q.Skills {
@@ -552,7 +539,7 @@ func (h *DynamicHarness) invoke(ctx context.Context, s harness.Session, origin h
 		return h.memoryTool(ctx, s, p, c)
 	case "spawn_subagent":
 		var req SpawnRequest
-		if err := parseArgs(c.Arguments, &req); err != nil {
+		if err := builtins.ParseArgs(c.Arguments, &req); err != nil {
 			return nil, err
 		}
 		req.OperationID = c.ID
@@ -583,7 +570,7 @@ func (h *DynamicHarness) invoke(ctx context.Context, s harness.Session, origin h
 		var req struct {
 			Script string `json:"script"`
 		}
-		if err := parseArgs(c.Arguments, &req); err != nil {
+		if err := builtins.ParseArgs(c.Arguments, &req); err != nil {
 			return nil, err
 		}
 		// The VM deliberately hides host errors. Retain a security stop in
@@ -642,7 +629,7 @@ func (h *DynamicHarness) authorize(ctx context.Context, s harness.Session, p Har
 	if index < 0 || !p.grants(c.Name) && c.Name != "ask_user" {
 		return fmt.Errorf("%w: tool %s is unavailable", api.ErrUnauthorizedForAgent, c.Name)
 	}
-	if err := h.schemas.validate(defs[index], []byte(c.Arguments)); err != nil {
+	if err := h.schemas.Validate(defs[index], []byte(c.Arguments)); err != nil {
 		return err
 	}
 	if defcon.Current() >= defcon.SafeReadonly {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 type interactiveRepository interface {
@@ -22,10 +23,12 @@ func TestMemoryConcurrentInteractionDecision(t *testing.T) {
 	db := NewMemory()
 	exerciseConcurrentDecision(t, db, db)
 }
+
 func TestPostgresConcurrentInteractionDecision(t *testing.T) {
 	a, b := isolatedDispatchPools(t)
 	exerciseConcurrentDecision(t, a, b)
 }
+
 func exerciseConcurrentDecision(t *testing.T, a, b interactiveRepository) {
 	ctx := t.Context()
 	owner := api.Scope{TenantID: "review", UserID: newID()}
@@ -70,9 +73,9 @@ func exerciseConcurrentDecision(t *testing.T, a, b interactiveRepository) {
 	}
 	n := 0
 	for _, event := range events {
-		if event.Type == decisionEvent {
+		if event.Type == contracts.DecisionEvent {
 			n++
-			var audit decisionReceipt
+			var audit contracts.DecisionReceipt
 			if err := json.Unmarshal(event.Data, &audit); err != nil || audit.Actor != owner || audit.Time.IsZero() || audit.RequestHash == "" || audit.InteractionID != p.InteractionID {
 				t.Fatal("missing actor or proof", err)
 			}

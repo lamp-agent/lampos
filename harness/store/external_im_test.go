@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -120,7 +121,7 @@ func TestExternalIMPublishedRevisionAndCrossAgentReplies(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := newID()
-			out := harness.SessionEvent{ID: id, ExternalMessageID: platformEventPrefix + id, Owner: q.Owner, DotID: room.DotID, SessionID: room.ID, Role: api.Assistant, Modality: api.Text, Text: "Two hops", BotHopCount: 2, Participant: &api.Participant{ActorID: room.AgentID, DisplayName: "Bot", ActorType: "AGENT"}}
+			out := harness.SessionEvent{ID: id, ExternalMessageID: contracts.PlatformEventPrefix + id, Owner: q.Owner, DotID: room.DotID, SessionID: room.ID, Role: api.Assistant, Modality: api.Text, Text: "Two hops", BotHopCount: 2, Participant: &api.Participant{ActorID: room.AgentID, DisplayName: "Bot", ActorType: "AGENT"}}
 			if _, err := db.AppendEvent(ctx, out, source.Seq); err != nil {
 				t.Fatal(err)
 			}
@@ -191,7 +192,7 @@ func TestExternalIMPublishedRevisionAndCrossAgentReplies(t *testing.T) {
 				t.Fatal(err)
 			}
 			out.ID = newID()
-			out.ExternalMessageID, out.SessionID = platformEventPrefix+out.ID, s.ID
+			out.ExternalMessageID, out.SessionID = contracts.PlatformEventPrefix+out.ID, s.ID
 			if _, err := db.AppendEvent(ctx, out, src.Seq); err != nil {
 				t.Fatal(err)
 			}

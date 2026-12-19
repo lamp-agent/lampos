@@ -90,7 +90,7 @@ func TestMissionOwnerFleetProjection(t *testing.T) {
 			}
 			q := MissionQuery{Owner: owner, MaxRunTokens: 2000}
 			out, e := db.Mission(ctx, q)
-			if e != nil || len(out.Active) != 3 || len(out.Inbox) != 2 || out.Active[2].Used != 15 || out.Active[2].Quota != 1000 || out.Active[2].Plan != (MissionProgress{1, 1, 2}) || out.Active[2].Diff != (MissionDiff{1, 2, 9, 1}) {
+			if e != nil || len(out.Active) != 3 || len(out.Inbox) != 2 || out.Active[2].Used != 15 || out.Active[2].Quota != 1000 || out.Active[2].Plan != (MissionProgress{Revision: 1, Completed: 1, Total: 2}) || out.Active[2].Diff != (MissionDiff{Checkpoints: 1, Files: 2, Added: 9, Deleted: 1}) {
 				t.Fatal("fleet", out, e)
 			}
 			raw, _ := json.Marshal(out)
@@ -146,7 +146,7 @@ func TestMissionOwnerFleetProjection(t *testing.T) {
 			if e != nil || len(actual.Active) != 1 || actual.Active[0].ID != id {
 				t.Fatal("app room/actor", actual, e)
 			}
-			if db, ok := db.(*Postgres); ok {
+			if db, ok := db.(*postgresFixture); ok {
 				if _, e = db.db.Exec(`UPDATE tenant_apps SET allowed_agent_ids='["research"]' WHERE id='im'`); e != nil {
 					t.Fatal(e)
 				}

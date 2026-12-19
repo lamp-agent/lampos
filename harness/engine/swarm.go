@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/harness/swarm"
@@ -162,7 +163,7 @@ func (s *runStep) spawnSwarm(ctx context.Context, call providers.ToolCall, origi
 		return s.finishTool(ctx, call, resultBytes, activity{})
 	}
 	var input swarm.Request
-	if err := parseArgs(call.Arguments, &input); err != nil {
+	if err := builtins.ParseArgs(call.Arguments, &input); err != nil {
 		return s.toolError(ctx, call, err)
 	}
 	if err := input.Validate(defcon.Current().Fanout(s.h.cfg.MaxSwarmFanout)); err != nil {

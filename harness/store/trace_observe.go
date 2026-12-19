@@ -5,14 +5,9 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
-	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
-
-func liveAccounting(owner api.Scope) bool {
-	c, err := traffic.ForOwner(owner.TenantID, owner.UserID)
-	return err == nil && c.Class == traffic.Live
-}
 
 type runUsageReader interface {
 	RunTraceNode(context.Context, api.Scope, string) (api.TraceNode, error)
@@ -23,7 +18,7 @@ type runUsageReader interface {
 // single bounded budget. Observation failures cannot change execution status.
 func RecordTraceUsage(ctx context.Context, repo any, claim Run) {
 	reader, ok := repo.(runUsageReader)
-	if !ok || !liveAccounting(claim.Owner) {
+	if !ok || !contracts.LiveAccounting(claim.Owner) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -33,12 +28,12 @@ func RecordTraceUsage(ctx context.Context, repo any, claim Run) {
 		return
 	}
 	telemetry.RecordTraceUsage(ctx, node)
-	if !terminalRun(RunStatus(node.Status)) {
+	if !contracts.TerminalRun(RunStatus(node.Status)) {
 		return
 	}
 	// A late child can settle after a quorum or timeout released its parent.
 	for depth := 0; node.ParentRunID != ""; depth++ {
-		if depth >= maxTraceNodes {
+		if depth >= contracts.MaxTraceNodes {
 			return
 		}
 		node, err = reader.RunTraceNode(ctx, claim.Owner, node.ParentRunID)
@@ -47,7 +42,7 @@ func RecordTraceUsage(ctx context.Context, repo any, claim Run) {
 		}
 	}
 	limit := telemetry.CostAnomalyMultiplier()
-	if !terminalRun(RunStatus(node.Status)) || node.SelfUsage.CostMicros <= 0 || node.SelfUsage.UnpricedCalls > 0 ||
+	if !contracts.TerminalRun(RunStatus(node.Status)) || node.SelfUsage.CostMicros <= 0 || node.SelfUsage.UnpricedCalls > 0 ||
 		float64(node.SubtreeUsage.CostMicros) <= float64(node.SelfUsage.CostMicros)*limit {
 		return
 	}

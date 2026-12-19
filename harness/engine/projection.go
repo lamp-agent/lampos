@@ -10,6 +10,8 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
+	"github.com/lamp-agent/lampos/harness/compaction"
 	"github.com/lamp-agent/lampos/harness/middleware"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/providers"
@@ -155,7 +157,7 @@ type preparedTailKey struct{}
 
 func dynamicTail(ctx context.Context) []providers.Message {
 	active, _ := ctx.Value(activePlanKey{}).(planProjection)
-	reminder := active.message()
+	reminder := builtins.ReminderMessage(active.ledger, active.verify, active.report)
 	if text, ok := ctx.Value(canvasTailKey{}).(string); ok {
 		reminder = append(reminder, providers.Message{Role: api.User, Parts: []providers.Part{{Text: text}}})
 	}
@@ -285,7 +287,7 @@ func (h *DynamicHarness) projectBudget(ctx context.Context, session harness.Sess
 	if draft, ok := ctx.Value(inboxDraftKey{}).(providers.Message); ok {
 		reminder = append([]providers.Message{draft}, reminder...)
 	}
-	p.MaxContextTokens -= estimateMessages(prefix) + estimateMessages(reminder)
+	p.MaxContextTokens -= compaction.EstimateMessages(prefix) + compaction.EstimateMessages(reminder)
 	if p.MaxContextTokens <= 0 {
 		return nil, ErrContextLimit
 	}
@@ -296,7 +298,7 @@ func (h *DynamicHarness) projectBudget(ctx context.Context, session harness.Sess
 	}
 	messages = buildModelMessages(ctx, messages, leases, state.Turn, h.cfg.KeepFullToolTurns, sources, allowScreenshot)
 	rehydrated := make(map[uint64]bool)
-	var offload turnArtifactOffloader
+	var offload compaction.Offloader
 	if sources == nil {
 		offload = h.turnOffloader(session)
 	}

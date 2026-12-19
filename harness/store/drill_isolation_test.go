@@ -3,11 +3,11 @@ package store
 import (
 	"context"
 	"errors"
-	"github.com/lamp-agent/lampos/api/traffic"
 	"testing"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/pkg/compliance"
 )
 

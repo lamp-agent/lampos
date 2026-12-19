@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/compaction"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/boundary"
@@ -581,30 +582,11 @@ func completeHistory(in []providers.Message) []providers.Message {
 	return out
 }
 
-// The budget is an estimate. Charge image inputs by modality rather than
-// counting a transport URL (possibly a large base64 data URI) as text tokens.
-func estimateMessages(messages []providers.Message) int {
-	total := 0
-	for _, m := range messages {
-		total += 4
-		for _, part := range m.Parts {
-			total += providers.EstimateTextTokens(part.Text)
-			if part.ImageURL != "" {
-				total += 256
-			}
-		}
-		for _, c := range m.ToolCalls {
-			total += 4 + (len(c.Name)+len(c.Arguments)+2)/3
-		}
-	}
-	return total
-}
-
 func project(messages []providers.Message, p HarnessProfile, defs []providers.ToolDefinition) ([]providers.Message, error) {
 	return projectWithCompaction(context.Background(), messages, p, defs, nil)
 }
 
-func projectWithCompaction(ctx context.Context, messages []providers.Message, p HarnessProfile, defs []providers.ToolDefinition, offload turnArtifactOffloader) ([]providers.Message, error) {
+func projectWithCompaction(ctx context.Context, messages []providers.Message, p HarnessProfile, defs []providers.ToolDefinition, offload compaction.Offloader) ([]providers.Message, error) {
 	var prefix []providers.Message
 	var opening []providers.Message
 	var turns [][]providers.Message
@@ -637,14 +619,14 @@ func projectWithCompaction(ctx context.Context, messages []providers.Message, p 
 	var out []providers.Message
 	n := len(turns)
 	if n > 0 {
-		last := estimateMessages(turns[n-1])
+		last := compaction.EstimateMessages(turns[n-1])
 		if last > remaining {
-			compacted, ok := compactActiveTurn(ctx, turns[n-1], remaining, offload)
+			compacted, ok := compaction.CompactActiveTurn(ctx, turns[n-1], remaining, offload)
 			if !ok {
 				return nil, ErrContextLimit
 			}
 			turns[n-1] = compacted
-			last = estimateMessages(compacted)
+			last = compaction.EstimateMessages(compacted)
 			if last > remaining {
 				return nil, ErrContextLimit
 			}
@@ -652,12 +634,12 @@ func projectWithCompaction(ctx context.Context, messages []providers.Message, p 
 		remaining -= last
 		n--
 	}
-	if cost := estimateMessages(prefix); cost <= remaining {
+	if cost := compaction.EstimateMessages(prefix); cost <= remaining {
 		out = append(out, prefix...)
 		remaining -= cost
 	}
 	for n > 0 {
-		cost := estimateMessages(turns[n-1])
+		cost := compaction.EstimateMessages(turns[n-1])
 		if cost > remaining {
 			break
 		}
@@ -666,7 +648,7 @@ func projectWithCompaction(ctx context.Context, messages []providers.Message, p 
 	}
 	// A greeting or early assistant transcript precedes the first user-led
 	// turn. The opening keeps its commit order and uses the remaining tokens.
-	if estimateMessages(opening) <= remaining {
+	if compaction.EstimateMessages(opening) <= remaining {
 		out = append(out, opening...)
 	}
 	for _, turn := range turns[n:] {

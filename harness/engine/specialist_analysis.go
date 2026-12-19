@@ -18,6 +18,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness/artifacts"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
@@ -101,7 +102,7 @@ func (s *runStep) bindAnalysisJob(ctx context.Context, c providers.ToolCall, op 
 		Skill  string `json:"skill"`
 		Script string `json:"script"`
 	}
-	if parseArgs(c.Arguments, &q) != nil || q.Skill != analyticSkill || q.Script != analyticScript {
+	if builtins.ParseArgs(c.Arguments, &q) != nil || q.Skill != analyticSkill || q.Script != analyticScript {
 		return c, api.ErrForbidden
 	}
 	if !s.profile.grants("read_artifact") {
@@ -142,7 +143,7 @@ func (s *runStep) bindAnalysisJob(ctx context.Context, c providers.ToolCall, op 
 
 func validateNumbers(raw json.RawMessage, hash string) (analysisNumbers, error) {
 	var v analysisNumbers
-	if len(raw) > 4096 || parseArgs(string(raw), &v) != nil || v.SourceSHA != hash || len(hash) != 64 || v.Count <= 0 || v.Count > 20000 || v.NullCount < 0 || v.NullCount > 20000-v.Count || v.OutlierCount < 0 || v.OutlierCount > v.Count {
+	if len(raw) > 4096 || builtins.ParseArgs(string(raw), &v) != nil || v.SourceSHA != hash || len(hash) != 64 || v.Count <= 0 || v.Count > 20000 || v.NullCount < 0 || v.NullCount > 20000-v.Count || v.OutlierCount < 0 || v.OutlierCount > v.Count {
 		return v, api.ErrInvalid
 	}
 	values := make([]*big.Rat, 0, 4)

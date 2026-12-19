@@ -17,6 +17,7 @@ type overridesRepository interface {
 }
 
 func TestMemoryEvalTurnOverrides(t *testing.T) { exerciseEvalTurnOverrides(t, NewMemory()) }
+
 func TestPostgresEvalTurnOverrides(t *testing.T) {
 	db, _ := isolatedDispatchPools(t)
 	exerciseEvalTurnOverrides(t, db)

@@ -11,6 +11,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
@@ -225,7 +226,7 @@ func searchTools(ctx context.Context, arguments string) (json.RawMessage, error)
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
 	}
-	if err := parseArgs(arguments, &q); err != nil {
+	if err := builtins.ParseArgs(arguments, &q); err != nil {
 		return nil, err
 	}
 	g, _ := ctx.Value(generationKey{}).(*generation)

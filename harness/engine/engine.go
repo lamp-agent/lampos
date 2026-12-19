@@ -45,9 +45,8 @@ type Store interface {
 // SessionWriteAdmission serializes operations that must observe a consistent
 // session head across model and tool calls. The callback context is canceled
 // when the writer loses admission or the caller cancels.
-type SessionWriteAdmission interface {
-	WithSessionWrite(context.Context, api.Scope, string, func(context.Context) error) error
-}
+type SessionWriteAdmission = store.SessionWriteAdmission
+
 type SkillRegistry interface {
 	Definitions(allowedSkills []string) []providers.ToolDefinition
 	Invoke(ctx context.Context, owner api.Scope, allowedSkills []string, call providers.ToolCall) (json.RawMessage, error)
@@ -165,7 +164,7 @@ type DynamicHarness struct {
 
 	cfg       Config
 	scheduler *durable.Scheduler
-	schemas   schemaCache
+	schemas   tools.SchemaCache
 	ctx       context.Context
 	cancel    context.CancelFunc
 	slots     chan struct{}
@@ -335,6 +334,18 @@ func (h *DynamicHarness) NotifyRunReady(ctx context.Context, owner api.Scope) {
 	if h.cfg.NotifyReady != nil && h.cfg.WorkerCompartment.Class != traffic.DrillShadow {
 		h.cfg.NotifyReady(ctx, owner)
 	}
+}
+
+// WorkerLoad reports the local execution pool without querying storage.
+// During drain, advertise no spare capacity for optional work.
+func (h *DynamicHarness) WorkerLoad() (active, capacity int) {
+	if h.ctx.Err() != nil || h.scheduler != nil && h.scheduler.Draining() {
+		return 0, 0
+	}
+	if h.scheduler != nil {
+		return h.scheduler.WorkerLoad()
+	}
+	return len(h.slots), cap(h.slots)
 }
 
 func (h *DynamicHarness) Close() {

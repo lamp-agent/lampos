@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/lamp-agent/lampos/api"
 	"testing"
 	"time"
+
+	"github.com/lamp-agent/lampos/api"
 )
 
 func TestSwarmOrphanAllocationAfterCancel(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/lamp-agent/lampos/api/browserflow"
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/codemode"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -61,7 +62,7 @@ func (s *runStep) runCode(ctx context.Context, outer providers.ToolCall, defs []
 	var req struct {
 		Script string `json:"script"`
 	}
-	if err := parseArgs(outer.Arguments, &req); err != nil {
+	if err := builtins.ParseArgs(outer.Arguments, &req); err != nil {
 		return s.toolError(ctx, outer, err)
 	}
 	replay := codeReplay{step: s, outer: outer, journal: journal}

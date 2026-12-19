@@ -952,48 +952,6 @@ func (s *runStep) streamDurableModel(ctx, modelCtx, stepCtx context.Context, p H
 	return s.h.streamWithPrefetch(modelCtx, stepCtx, s.session, p, model, req, s.c.ModelStep, emit)
 }
 
-func extractPlanReceipts(events []harness.SessionEvent, originSeq uint64) []plan.ReceiptSummary {
-	toolNames := make(map[string]string)
-	var receipts []plan.ReceiptSummary
-	for _, e := range events {
-		if originSeq > 0 && e.Seq < originSeq {
-			continue
-		}
-		if e.Modality != api.ToolUse {
-			continue
-		}
-		var payload eventPayload
-		if json.Unmarshal(e.Tool, &payload) != nil {
-			continue
-		}
-		if e.Role == api.Assistant {
-			for _, c := range payload.ToolCalls {
-				toolNames[c.ID] = c.Name
-			}
-			continue
-		}
-		if e.Role == api.Tool {
-			txt := joinMessageText(payload.Message)
-			uri := ""
-			if idx := strings.Index(txt, "artifact://"); idx >= 0 {
-				rest := txt[idx:]
-				end := strings.IndexAny(rest, " \t\n\r\"'`,)]}>")
-				if end > 0 {
-					uri = rest[:end]
-				} else {
-					uri = rest
-				}
-			}
-			receipts = append(receipts, plan.ReceiptSummary{
-				ToolName:    toolNames[payload.ToolCallID],
-				ArtifactURI: uri,
-				Succeeded:   isToolReceiptSuccess(txt),
-			})
-		}
-	}
-	return receipts
-}
-
 func (s *runStep) stream(e RuntimeEvent) store.RunEvent {
 	e.SessionID = s.session.ID
 	b, _ := json.Marshal(e)

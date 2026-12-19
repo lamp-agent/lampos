@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api/ownerkeys"
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/redis/go-redis/v9"
 )
@@ -78,7 +79,7 @@ func (c *Cached) publishCommitted(ctx context.Context, e harness.SessionEvent) {
 		w = copyWindow(prev)
 	}
 	if e.Modality == api.Summary {
-		summary := clone(e)
+		summary := contracts.CloneEvent(e)
 		w.Summary = &summary
 		tail := w.Events[:0]
 		for _, raw := range w.Events {
@@ -88,7 +89,7 @@ func (c *Cached) publishCommitted(ctx context.Context, e harness.SessionEvent) {
 		}
 		w.Events = tail
 	} else {
-		w.Events = append(w.Events, clone(e))
+		w.Events = append(w.Events, contracts.CloneEvent(e))
 	}
 	w.Head = e.Seq
 	w.LineageRevision = session.LineageRevision

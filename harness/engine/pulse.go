@@ -8,6 +8,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
@@ -199,7 +200,7 @@ func (s *runStep) proposePulse(ctx context.Context, call providers.ToolCall, usa
 		ForegroundPrompt   string          `json:"foreground_prompt"`
 		DraftPreview       json.RawMessage `json:"draft_preview"`
 	}
-	if s.h.schemas.Validate(ownerActionDefinition, []byte(call.Arguments)) != nil || parseArgs(call.Arguments, &args) != nil {
+	if s.h.schemas.Validate(ownerActionDefinition, []byte(call.Arguments)) != nil || builtins.ParseArgs(call.Arguments, &args) != nil {
 		return api.ErrInvalid
 	}
 	item := s.inboxItem()
@@ -218,6 +219,28 @@ func (s *runStep) proposePulse(ctx context.Context, call providers.ToolCall, usa
 		return err
 	}
 	return s.commit(ctx, store.RunStep{Status: store.RunCompleted, InboxItem: item, PrivateCachedPromptTokens: uint64(usage.CachedPromptTokens)}, nil)
+}
+
+// Called only on the analysis step, after the lease, quota and personal
+// profile have been established. Never persist a copy in the checkpoint.
+func (s *runStep) readPulseSnapshot(ctx context.Context, allowed []string) error {
+	if s.c.ModelStep != 1 || len(allowed) == 0 {
+		return api.ErrForbidden
+	}
+	if err := chargeTool(ctx, api.ToolIdempotencyKey(s.run.ID, s.c.ModelStep, "scheduled-snapshot")); err != nil {
+		return err
+	}
+	evidence, err := s.h.cfg.PulseSnapshot(ctx, s.in.SnapshotRevision, allowed)
+	if err != nil {
+		return err
+	}
+	if len(evidence) < 3 || len(evidence) > 16<<10 || evidence[0] != '[' || !json.Valid(evidence) {
+		return api.ErrInvalid
+	}
+	// pulseWindow wraps this input as external_events. The projection layer
+	// persists its IFC provenance before any model receives the data.
+	s.in.Events = evidence
+	return nil
 }
 
 // Build the private model turn from the pinned public prefix and this run's
@@ -248,7 +271,7 @@ func (s *runStep) suppressPulse(ctx context.Context, reply providers.Message, us
 		var args struct {
 			Reason string `json:"reason"`
 		}
-		if parseArgs(call.Arguments, &args) != nil || strings.TrimSpace(args.Reason) == "" || len([]rune(args.Reason)) > 512 {
+		if builtins.ParseArgs(call.Arguments, &args) != nil || strings.TrimSpace(args.Reason) == "" || len([]rune(args.Reason)) > 512 {
 			continue // The normal durable tool batch returns an argument error.
 		}
 		// No external action takes place. Its receipt is the fenced terminal

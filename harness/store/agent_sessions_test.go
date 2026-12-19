@@ -9,6 +9,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/registry"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 func TestMemoryAgentSessions(t *testing.T) {
@@ -173,7 +174,7 @@ func exerciseAgentSessions(t *testing.T, db Repository, catalog registry.Store) 
 	}
 	childGot, err := db.Get(ctx, o, child.ID)
 	if err != nil || childGot.AgentID != child.AgentID || childGot.AgentVersion != child.AgentVersion || childGot.ParentSessionID != primary.ID || childGot.SpawnedFromEventID != origin.ID ||
-		string(canonicalJSON([]byte(childGot.DelegationCeiling))) != child.DelegationCeiling {
+		string(contracts.CanonicalJSON([]byte(childGot.DelegationCeiling))) != child.DelegationCeiling {
 		t.Fatal(childGot, err)
 	}
 	target, err := catalog.Get(ctx, o, ids[1], 0)
@@ -231,11 +232,11 @@ func TestPostgresQueuedHandoffPreservesAgentAndCeiling(t *testing.T) {
 		t.Fatal("changed grant", err)
 	}
 	claim, err := replica.ClaimRun(ctx, "replica", time.Minute)
-	if err != nil || claim == nil || claim.ID != run.ID || claim.SessionID != child.ID || string(canonicalJSON(claim.Overrides)) != child.DelegationCeiling {
+	if err != nil || claim == nil || claim.ID != run.ID || claim.SessionID != child.ID || string(contracts.CanonicalJSON(claim.Overrides)) != child.DelegationCeiling {
 		t.Fatal("worker claim", claim, err)
 	}
 	current, err := replica.Get(ctx, o, claim.SessionID)
-	if err != nil || current.AgentID != child.AgentID || current.AgentVersion != child.AgentVersion || string(canonicalJSON([]byte(current.DelegationCeiling))) != child.DelegationCeiling {
+	if err != nil || current.AgentID != child.AgentID || current.AgentVersion != child.AgentVersion || string(contracts.CanonicalJSON([]byte(current.DelegationCeiling))) != child.DelegationCeiling {
 		t.Fatal("worker session", current, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/edge"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/builtins"
 	"github.com/lamp-agent/lampos/harness/codemode"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -293,7 +294,7 @@ func TestEdgeToolsIntersectAdmittedAndCurrentMount(t *testing.T) {
 	target := edge.Target{DeviceID: "d", MountID: "m"}
 	s := harness.Session{Owner: owner, ID: "session", AgentID: "editor", AgentVersion: 1}
 	p := HarnessProfile{AgentID: s.AgentID, AgentVersion: 1, ComputerAccess: true, SandboxPolicy: registry.ClientEdge}
-	for _, d := range edgeDefinitions {
+	for _, d := range builtins.EdgeDefinitions() {
 		p.ToolNames = append(p.ToolNames, d.Name)
 	}
 	all := edge.Capabilities{Read: true, Write: true, Exec: true, PreviewPorts: []int{5173}}
@@ -365,7 +366,7 @@ func TestEdgeToolsIntersectAdmittedAndCurrentMount(t *testing.T) {
 			t.Fatal(c.Name, err)
 		}
 	}
-	vm := h.bindOrdinary(s, p, edgeDefinitions)
+	vm := h.bindOrdinary(s, p, builtins.EdgeDefinitions())
 	for _, name := range []string{"edge_exec_command", "edge_expose_port"} {
 		if _, ok := vm[name]; ok {
 			t.Fatalf("direct-only tool leaked into Code Mode: %s", name)

@@ -16,6 +16,18 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 )
 
+// ResolveExecutionSpec also serves the runtime's grant issuer, including
+// recovery before the scheduler has finished starting.
+func (cfg *Config) ResolveExecutionSpec(ctx context.Context, session harness.Session, overrides RunOverrides) (HarnessProfile, error) {
+	return (&DynamicHarness{cfg: *cfg}).ResolveExecutionSpec(ctx, session, overrides)
+}
+
+// ResolveNewExecutionSpec calculates the grant for a proposed child before
+// admission. The admission transaction checks its assignment under lock.
+func (cfg *Config) ResolveNewExecutionSpec(ctx context.Context, session harness.Session, overrides RunOverrides) (HarnessProfile, error) {
+	return (&DynamicHarness{cfg: *cfg}).executionSpec(ctx, session, overrides, true)
+}
+
 // ResolveExecutionSpec resolves the authorized session revision and the active grant.
 func (h *DynamicHarness) ResolveExecutionSpec(ctx context.Context, s harness.Session, o RunOverrides) (HarnessProfile, error) {
 	return h.executionSpec(ctx, s, o, false)

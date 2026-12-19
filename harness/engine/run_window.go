@@ -6,7 +6,14 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
+
+// recallWindow is the shared history hydration boundary across direct, durable and live turns.
+func (h *DynamicHarness) recallWindow(ctx context.Context, owner api.Scope, sessionID, agentID string) (harness.Window, error) {
+	defer telemetry.TimeStage(ctx, agentID, telemetry.StageContext)()
+	return h.cfg.Store.Recall(ctx, owner, sessionID)
+}
 
 func (s *runStep) executionWindow(ctx context.Context) (harness.Window, error) {
 	if s.analysisPulse() {

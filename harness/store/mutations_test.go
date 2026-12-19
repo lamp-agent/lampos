@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/canvas"
@@ -226,51 +225,4 @@ func exerciseMutationGeneration(t *testing.T, a, b generationRepo) {
 		t.Fatal(err)
 	}
 	changed("timeline resolution")
-	// A disconnected desktop can lose its closing callback. Only a hard
-	// deadline can release that marker without a terminal receipt.
-	const desktop = "bounded-desktop"
-	if err := a.BeginBoundedMutation(ctx, o, s.ID, desktop, time.Now().Add(-time.Minute)); !errors.Is(err, api.ErrInvalid) {
-		t.Fatal("accepted an already expired desktop", err)
-	}
-	if err := a.BeginBoundedMutation(ctx, o, s.ID, desktop, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	read(sibling.ID, false)
-	expireTestDesktop(t, a, o, s.ID, desktop)
-	changed("abandoned desktop")
-	if err := b.BeginJobMutation(ctx, o, s.ID, key); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BeginBoundedMutation(ctx, o, s.ID, key, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	expireTestDesktop(t, a, o, s.ID, key)
-	read(sibling.ID, false)
-	if err := a.FinishJobMutation(ctx, o, s.ID, key); err != nil {
-		t.Fatal(err)
-	}
-	changed("unbounded job completion")
-}
-
-func expireTestDesktop(t *testing.T, db generationRepo, owner api.Scope, sid, key string) {
-	t.Helper()
-	digest, err := jobMutationHash(sid, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	switch v := db.(type) {
-	case *Memory:
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		if w := v.mutations[owner].writers; !w[digest].IsZero() {
-			w[digest] = time.Unix(1, 0)
-		}
-	case *Postgres:
-		_, err = v.db.ExecContext(t.Context(), "UPDATE speculative_mutations SET expires_at_us=1 WHERE session_id=$1 AND operation_hash=$2 AND expires_at_us IS NOT NULL", sid, digest[:])
-	default:
-		t.Fatal("unknown backend")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 }

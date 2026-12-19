@@ -15,6 +15,7 @@ import (
 )
 
 const module = "github.com/lamp-agent/lampos/"
+const storeFixture = "harness/store/internal/storetest"
 
 // Command imports are exact. The two local Hands factories are explicit development
 // and evaluation fixtures. Production entry points only compose their own role.
@@ -58,16 +59,63 @@ var planeConsumers = map[string][]string{
 	"pkg/crypto/envelope":           {"gateway", "pkg/outbox"},
 	"pkg/resilience":                {"app", "gateway", "harness/engine"},
 	"pkg/resilience/chaos":          {"pkg/resilience", "gateway", "providers", "harness/engine", "harness/store", "harness/artifacts", "app/enrichers", "internal/evalhost"},
-	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "harness/engine", "harness/store", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler", "internal/evalhost"},
+	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "harness/engine", "harness/store/memstore", "harness/store/pgstore", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler", "internal/evalhost"},
 	"pkg/resilience/defcon/cluster": {"pkg/resilience/host"},
 	"pkg/resilience/host":           {"gateway", "scheduler"},
 	"pkg/boundary":                  {"gateway", "harness/engine", "harness/tools", "providers/internal/model", "providers/mediagen", "providers/openai", "realtime", "internal/evalhost"},
 	"pkg/admission":                 {"app", "computer/hands", "computer/security", "gateway", "gateway/preview"},
-	"pkg/fault":                     {"harness/durable", "app", "computer/hands", "computer/node", "computer/scheduler", "computer/skillcache", "gateway", "gateway/preview", "harness/engine", "harness/store", "harness/tools/remote", "pkg/admission", "pkg/resilience/chaos", "pkg/resilience/defcon", "pkg/telemetry", "providers", "providers/anthropic", "providers/gemini", "providers/mediagen", "providers/openai", "providers/search", "scheduler/adapters", "scheduler/rpc"},
+	"pkg/fault":                     {"harness/durable", "app", "computer/hands", "computer/node", "computer/scheduler", "computer/skillcache", "gateway", "gateway/preview", "harness/engine", "harness/store", "harness/store/contracts", "harness/tools/remote", "pkg/admission", "pkg/resilience/chaos", "pkg/resilience/defcon", "pkg/telemetry", "providers", "providers/anthropic", "providers/gemini", "providers/mediagen", "providers/openai", "providers/search", "scheduler/adapters", "scheduler/rpc"},
 }
 
 func within(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// Only the facade composes store implementations. Both backends can run
+// shared contract assertions without importing one another, even in tests.
+func allowsStoreImport(pkg, name string, test bool) bool {
+	if within(name, "database/sql") {
+		return !within(pkg, "harness/store/contracts") && !within(pkg, "harness/store/memstore") && !within(pkg, storeFixture)
+	}
+	if name == module+storeFixture {
+		return test && slices.Contains(testFixtures[pkg], storeFixture)
+	}
+	if !within(name, module+"harness/store") || within(name, module+"harness/store/contracts") {
+		return true
+	}
+	for _, component := range []string{"harness/store/contracts", "harness/store/memstore", "harness/store/pgstore", "harness/store/admission", storeFixture} {
+		if within(pkg, component) {
+			return within(name, module+component)
+		}
+	}
+	return true
+}
+
+func TestStoreIsolation(t *testing.T) {
+	if allowsStoreImport("harness/store", module+storeFixture, false) || !allowsStoreImport("harness/store", module+storeFixture, true) {
+		t.Error("only facade tests may use store fixtures in the root package")
+	}
+	components := []string{"contracts", "memstore", "pgstore", "admission"}
+	for _, component := range components {
+		pkg := "harness/store/" + component
+		sql := component == "pgstore" || component == "admission"
+		if allowsStoreImport(pkg, "database/sql", false) != sql {
+			t.Errorf("unexpected database/sql access for %s", pkg)
+		}
+		if allowsStoreImport(pkg, module+"harness/store", false) {
+			t.Errorf("%s may not depend on its facade", pkg)
+		}
+		backend := component == "memstore" || component == "pgstore"
+		if allowsStoreImport(pkg, module+storeFixture, false) || allowsStoreImport(pkg, module+storeFixture, true) != backend {
+			t.Errorf("unexpected store fixture access for %s", pkg)
+		}
+		for _, dep := range components {
+			name := module + "harness/store/" + dep
+			if allowsStoreImport(pkg+"/helper", name, false) != (dep == "contracts" || dep == component) {
+				t.Errorf("unexpected access from %s/helper to %s", pkg, name)
+			}
+		}
+	}
 }
 
 func checkImport(t *testing.T, file, pkg, name string) {
@@ -103,6 +151,9 @@ func checkImport(t *testing.T, file, pkg, name string) {
 	}
 	layer, _, _ := strings.Cut(pkg, "/")
 	if other, ok := strings.CutPrefix(name, module); ok {
+		if (pkg == "harness/registry" || pkg == "harness/compaction") && within(other, "harness/store") {
+			t.Errorf("%s: %s must be independent of session storage: %s", file, pkg, name)
+		}
 		if other == "computer/edge/exec" && pkg != "cmd/lamp-edge" {
 			t.Errorf("%s: local execution belongs to the paired device command dispatcher", file)
 			return
@@ -308,6 +359,9 @@ func TestPackageBoundaries(t *testing.T) {
 			}
 			if name == strings.TrimSuffix(module, "/") || strings.HasPrefix(name, ".") {
 				t.Errorf("%s: invalid local package import %q", path, name)
+			}
+			if !allowsStoreImport(pkg, name, test) {
+				t.Errorf("%s: forbidden store dependency %s", path, name)
 			}
 			other, local := strings.CutPrefix(name, module)
 			if test {

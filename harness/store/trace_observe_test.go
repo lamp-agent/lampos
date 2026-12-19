@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
 
@@ -27,21 +29,62 @@ func TestCostAnomalyAfterLateChildSettlement(t *testing.T) {
 	var buf bytes.Buffer
 	slog.SetDefault(slog.New(telemetry.NewLogHandler(&buf, nil)))
 	db := NewMemory()
-	db.runs = make(map[string]Run)
+	ctx := t.Context()
 	owner := api.Scope{TenantID: newID(), UserID: "user"}
-	root := Run{ID: newID(), Owner: owner, SessionID: newID(), agentID: "planner", Status: RunCompleted,
-		SelfUsage: api.RunUsage{CostMicros: 10}, SubtreeUsage: api.RunUsage{CostMicros: 25, ChildRuns: 1}}
-	child := Run{ID: newID(), Owner: owner, SessionID: newID(), agentID: "worker", ParentRunID: root.ID, Status: RunCompleted}
-	db.runs[root.ID] = root
-	db.runs[child.ID] = child
+	catalog := db.AgentRegistry()
+	if _, err := catalog.Install(ctx, owner, "computer-operator", registry.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, room, err := db.EnsureDot(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := db.CreateRun(ctx, Run{Owner: owner, SessionID: room.ID, Input: json.RawMessage("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := requireCrashTestClaim(t, ctx, db, admitted.ID, 0)
+	event, err := db.AppendEvent(ctx, harness.SessionEvent{ID: newID(), Owner: owner, DotID: room.DotID, SessionID: room.ID, Role: api.User, Modality: api.Text, Text: "delegate"}, room.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room.LastSeq = event.Seq
+	task, err := harness.Spawn(room, event, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.AgentID = "computer-operator"
+	snapshot, err := catalog.Resolve(ctx, owner, task.AgentID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.AgentVersion = snapshot.Version.Version
+	admitted, err = db.CreateChildRun(WithRunFence(ctx, root), task, Run{Owner: owner, SessionID: task.ID, Input: json.RawMessage("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := requireCrashTestClaim(t, ctx, db, admitted.ID, 0)
+	if err := db.RecordRunUsage(ctx, root, "model", api.RunUsage{CostMicros: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordRunUsage(ctx, child, "model", api.RunUsage{CostMicros: 15}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitRunStep(ctx, root, RunStep{Status: RunCompleted}); err != nil {
+		t.Fatal(err)
+	}
 	ctx, span := telemetry.Start(t.Context(), "invoke_agent", telemetry.Agent(child.AgentID()), telemetry.Run(child.ID))
 	defer span.End()
 	RecordTraceUsage(ctx, db, root)
 	if buf.Len() != 0 {
 		t.Fatal("equality tripped the threshold")
 	}
-	root.SubtreeUsage.CostMicros++
-	db.runs[root.ID] = root
+	if err := db.RecordRunUsage(ctx, child, "late", api.RunUsage{CostMicros: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitRunStep(ctx, child, RunStep{Status: RunCompleted}); err != nil {
+		t.Fatal(err)
+	}
 	var group sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		group.Add(1)
@@ -49,13 +92,13 @@ func TestCostAnomalyAfterLateChildSettlement(t *testing.T) {
 	}
 	group.Wait()
 	var row map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &row); err != nil || row["level"] != "WARN" || row["run_id"] != root.ID || row["agent_id"] != "planner" || row["trace_id"] != span.SpanContext().TraceID().String() || row["subtree_cost_micros"] != float64(26) {
+	if err := json.Unmarshal(buf.Bytes(), &row); err != nil || row["level"] != "WARN" || row["run_id"] != root.ID || row["agent_id"] != root.AgentID() || row["trace_id"] != span.SpanContext().TraceID().String() || row["subtree_cost_micros"] != float64(26) {
 		t.Fatalf("expected one correlated warning, got %s", buf.String())
 	}
 	rec := httptest.NewRecorder()
 	telemetry.MetricsHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	for _, line := range strings.Split(rec.Body.String(), "\n") {
-		if strings.HasPrefix(line, "lamp_multiagent_cost_anomaly_total{") && strings.Contains(line, `agent_id="planner"`) && strings.HasSuffix(line, " 1") {
+		if strings.HasPrefix(line, "lamp_multiagent_cost_anomaly_total{") && strings.Contains(line, `agent_id="`+root.AgentID()+`"`) && strings.HasSuffix(line, " 1") {
 			return
 		}
 	}
