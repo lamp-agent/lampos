@@ -2,34 +2,25 @@ package gateway
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	timeline "github.com/lamp-agent/lampos/api/rewind"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/admission"
-	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/identity"
 	delivery "github.com/lamp-agent/lampos/pkg/stream"
-	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
 
-// Internal wire version is independent of the consumer REST API. The edge creates
-// scope from the authenticated principal. No client-provided headers are relayed.
-const brainPrefix = "/internal/lamp/runtime/v1/"
+const brainPrefix = internalrpc.Prefix
 
 type controlRequest struct {
 	MutationID                  string `json:"mutation_id,omitempty"`
@@ -47,67 +38,38 @@ type controlReply struct {
 	Events  []harness.SessionEvent
 	Window  harness.Window
 }
-type brainClient struct {
-	origin, token string
-	authority     *identity.Authority
-	client        *http.Client
-}
+
+type brainClient struct{ *internalrpc.Client }
 
 func newBrainClient(origin, token string, authorities ...*identity.Authority) (*brainClient, error) {
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(origin, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") {
-		return nil, errors.New("invalid runtime RPC origin")
-	}
 	var authority *identity.Authority
 	if len(authorities) > 0 {
 		authority = authorities[0]
 	}
-	if authority == nil && len(token) < 32 {
-		return nil, errors.New("set LAMP_RUNTIME_TOKEN to at least 32 bytes")
+	client, err := internalrpc.NewClient(origin, token, authority)
+	if err != nil {
+		return nil, err
 	}
-	transport := &http.Transport{
-		Proxy:             http.ProxyFromEnvironment,
-		DialContext:       (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 32,
-		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-	}
-	client := &http.Client{Transport: telemetry.Transport(transport), CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	return &brainClient{origin: strings.TrimRight(origin, "/"), token: token, client: client, authority: authority}, nil
+	client.MapFailure = func(f internalrpc.Failure) error { return brainFailure(f) }
+	return &brainClient{client}, nil
 }
 
-// The runtime may attach bounded, typed recovery metadata. Internal messages,
-// stack traces and unverified text are never reflected to an end user.
-type brainFailure struct {
-	Code              string         `json:"code"`
-	Category          fault.Category `json:"category,omitempty"`
-	Status            int            `json:"status,omitempty"`
-	Field             string         `json:"field,omitempty"`
-	RetryAfterSeconds int64          `json:"retry_after_seconds,omitempty"`
-	TraceID           string         `json:"trace_id,omitempty"`
-}
+// Restore the sentinels owned by the gateway's domain dependencies here so
+// the transport itself need not depend on the harness or timeline.
+type brainFailure internalrpc.Failure
 
 func runtimeFailure(err error) *brainFailure {
 	f := publicFault(err)
-	e := f.Envelope("")
-	return &brainFailure{Code: e.Code, Category: e.Category, Status: f.HTTPStatus(), Field: e.Field, RetryAfterSeconds: e.RetryAfterSeconds, TraceID: e.TraceID}
+	v := brainFailure(internalrpc.FromEnvelope(f.Envelope(""), f.HTTPStatus()))
+	return &v
 }
 
-func (e brainFailure) Error() string { return "runtime RPC failed" }
+func (e brainFailure) Error() string { return internalrpc.Failure(e).Error() }
 
 func (e brainFailure) Unwrap() error {
-	var cause error
 	switch e.Code {
 	case "timeline_runs_active":
 		return timeline.ErrActiveRuns
-	case "invalid_request":
-		cause = api.ErrInvalid
-	case "forbidden":
-		return api.ErrForbidden
-	case "conflict":
-		return api.ErrConflict
 	case "not_found":
 		return store.ErrNotFound
 	case "run_limit":
@@ -120,74 +82,19 @@ func (e brainFailure) Unwrap() error {
 		return store.ErrFallbackLimited
 	case "session_write_limited":
 		return store.ErrSessionWriteCapacity
-	case "quota_exceeded":
-		cause = api.ErrQuotaExceeded
-	case "internal_error":
-		return fault.New(fault.InternalInvariant, nil).LinkedIncident(e.TraceID)
 	default:
-		return fault.ByCode(e.Code)
+		return internalrpc.Failure(e).Unwrap()
 	}
-	if e.Category == fault.ClientInvalid && cause == api.ErrInvalid {
-		// Only our public turn schema can name a field across this trust boundary.
-		field := ""
-		switch e.Field {
-		case "attachment_ids", "body", "text":
-			field = e.Field
-		}
-		return fault.InvalidField(field, e.Status, cause)
-	}
-	if e.Category == fault.CapacityExhausted && cause == api.ErrQuotaExceeded && e.RetryAfterSeconds > 0 && e.RetryAfterSeconds <= int64((1<<63-1)/time.Second) {
-		return fault.Limit(time.Duration(e.RetryAfterSeconds)*time.Second, cause)
-	}
-	return cause
 }
-func (b *brainClient) workloadToken() (string, error) {
-	if b.authority != nil {
-		return b.authority.MintWorkload(identity.Runtime)
-	}
-	return b.token, nil
-}
+
 func (b *brainClient) post(ctx context.Context, method string, in any) (io.ReadCloser, error) {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.origin+brainPrefix+method, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	token, err := b.workloadToken()
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("runtime RPC transport: %w", err)
-	}
-	if resp.StatusCode != 200 {
-		defer resp.Body.Close()
-		var problem brainFailure
-		if err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem); err != nil || problem.Code == "" {
-			return nil, errors.New("runtime returned invalid status")
-		}
-		problem.Status = resp.StatusCode
-		return nil, problem
-	}
-	return resp.Body, nil
+	return b.Post(ctx, method, in)
 }
+
 func (b *brainClient) control(ctx context.Context, method string, in controlRequest) (controlReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var out controlReply
-	body, err := b.post(ctx, method, in)
-	if err != nil {
-		return out, err
-	}
-	defer body.Close()
-	err = json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out)
-	return out, err
+	return internalrpc.DoJSON[controlReply](ctx, b.Client, method, in, internalrpc.MaxJSONBytes)
 }
 
 type controlStore interface {
@@ -351,15 +258,7 @@ func (s *service) applyControl(ctx context.Context, method string, q controlRequ
 	return
 }
 func (s *service) verifyBrainCaller(r *http.Request, callers ...string) bool {
-	if s.runtimeAuthority == nil {
-		return len(s.internalToken) >= 32 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.internalToken)) == 1
-	}
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		return false
-	}
-	_, err := s.runtimeAuthority.VerifyWorkload(raw, callers...)
-	return err == nil
+	return internalrpc.VerifyCaller(r, s.internalToken, s.runtimeAuthority, callers...)
 }
 
 func (s *service) mountBrain(mux *http.ServeMux) {
@@ -494,7 +393,7 @@ func (s *service) mountBrain(mux *http.ServeMux) {
 			return
 		}
 		var q controlRequest
-		if err := decodeCallJSON(http.MaxBytesReader(w, r.Body, 256<<10), &q); err != nil {
+		if err := internalrpc.DecodeStrict(http.MaxBytesReader(w, r.Body, 256<<10), &q); err != nil {
 			fail(w, api.ErrInvalid)
 			return
 		}
@@ -517,9 +416,11 @@ type turnFrame struct {
 	Failure *brainFailure        `json:"failure,omitempty"`
 }
 
+const maxTurnFrameBytes = 16 << 20
+
 func (s *service) rpcTurn(w http.ResponseWriter, r *http.Request) {
 	var q turnRPC
-	if err := decodeCallJSON(http.MaxBytesReader(w, r.Body, 512<<10), &q); err != nil || q.Owner.Validate() != nil || q.SessionID == "" {
+	if err := internalrpc.DecodeStrict(http.MaxBytesReader(w, r.Body, 512<<10), &q); err != nil || q.Owner.Validate() != nil || q.SessionID == "" {
 		fail(w, api.ErrInvalid)
 		return
 	}
@@ -539,7 +440,7 @@ func (s *service) rpcTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send := func(frame turnFrame, delta bool) error {
-		data, err := json.Marshal(frame)
+		data, err := internalrpc.EncodeBounded(frame, maxTurnFrameBytes-1) // Leave room for the newline.
 		if err != nil {
 			return err
 		}
@@ -559,7 +460,7 @@ func (b *brainClient) turn(ctx context.Context, q turnRPC, emit func(engine.Runt
 	}
 	defer body.Close()
 	lines := bufio.NewScanner(body)
-	lines.Buffer(make([]byte, 65536), 16<<20)
+	lines.Buffer(make([]byte, 65536), maxTurnFrameBytes)
 	for lines.Scan() {
 		var f turnFrame
 		if err = json.Unmarshal(lines.Bytes(), &f); err != nil {

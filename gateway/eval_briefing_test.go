@@ -11,6 +11,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/providers"
@@ -108,9 +109,9 @@ func TestBriefingRejectsUnpinnedOrMixedInput(t *testing.T) {
 	if _, err := d.RunEpisode(t.Context(), req); !errors.Is(err, api.ErrForbidden) {
 		t.Fatal("unrestricted driver accepted an event", err)
 	}
-	d.Options.creatorTrial = true
-	d.Options.agent = &registry.Snapshot{}
-	d.Options.checkAgent = func(context.Context) error { t.Fatal("invalid case reached execution"); return api.ErrForbidden }
+	checkAgent := func(context.Context) error { t.Fatal("invalid case reached execution"); return api.ErrForbidden }
+	d.Options = agenteval.WithAgent(d.Options, &registry.Snapshot{}, nil, checkAgent, nil)
+	d.Options = agenteval.CreatorOptions(d.Options, nil, quota.Limits{}, nil)
 	for _, additional := range []string{`"history":[]`, `"expect_suppressed":true`, `"answer":"secret"`, `"tool_fixtures":[]`, `"overrides":{}`} {
 		req.Input = json.RawMessage(`{"scenario":"harvested","prompt":"read","event_payload":"{}",` + additional + `}`)
 		if _, err := d.RunEpisode(t.Context(), req); !errors.Is(err, api.ErrInvalid) {

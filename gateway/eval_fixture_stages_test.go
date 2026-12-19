@@ -16,6 +16,8 @@ import (
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
+	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 )
 
@@ -94,8 +96,8 @@ func TestCreatorStagedToolEpisodes(t *testing.T) {
 			}
 			var calls atomic.Int32
 			model := creatorToolModel(t, []creatorToolCase{{test: test, steps: tc.steps}}, &calls, remote.URL)
-			driver, err := NewTrialDriver(TrialOptions{agent: &snap, creatorTrial: true,
-				DefaultModel: "trial-model", Chat: model.chatFor, checkAgent: func(ctx context.Context) error { return ctx.Err() }})
+			opts := agenteval.WithAgent(TrialOptions{DefaultModel: "trial-model", Chat: model.chatFor}, &snap, nil, func(ctx context.Context) error { return ctx.Err() }, nil)
+			driver, err := NewTrialDriver(agenteval.CreatorOptions(opts, nil, quota.Limits{}, nil))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +131,7 @@ func TestCreatorStagedToolEpisodes(t *testing.T) {
 				r.Status = "PASSED"
 			}
 			if !graded || (order == 1) != (premature == 0) || !recordFixtureCounts(&r, test, out.Trace) ||
-				!recordCreatorGrade(&r, test, &grade, done.text) || !validCreatorChecks(test, r) ||
+				!recordCreatorGrade(&r, test, &grade, done.text) || !agenteval.ValidCreatorChecks(test, r) ||
 				r.ToolCallsPremature == nil || *r.ToolCallsPremature != premature {
 				t.Fatalf("incorrect staged report %+v, want %d premature calls", r, premature)
 			}
@@ -210,7 +212,7 @@ func TestStagedReportsRequireMeasuredOrder(t *testing.T) {
 		ToolCallsExpected: &two, ToolCallsObserved: 2, ToolCallsMatched: 1}
 	for _, n := range []*int{nil, &minus, &zero, &one, &two} {
 		r.ToolCallsPremature = n
-		if validCreatorChecks(test, r) != (n == &zero || n == &one) {
+		if agenteval.ValidCreatorChecks(test, r) != (n == &zero || n == &one) {
 			t.Fatal("missing, negative or inflated count was confused with a valid measurement")
 		}
 	}
@@ -225,17 +227,17 @@ func TestStagedReportsRequireMeasuredOrder(t *testing.T) {
 		}
 	}
 	r.Status, r.ErrorCode = "ERROR", "trial_failed"
-	if validCreatorChecks(test, r) {
+	if agenteval.ValidCreatorChecks(test, r) {
 		t.Fatal("interrupted stage trial retained counters")
 	}
 	r.Status, r.ErrorCode = "FAILED", "tool_calls_mismatch"
 	test.ToolCalls[1].Stage = 1
-	if validCreatorChecks(test, r) {
+	if agenteval.ValidCreatorChecks(test, r) {
 		t.Fatal("first stage cannot be premature")
 	}
 	test.ToolCalls[0].Stage, test.ToolCalls[1].Stage = 0, 0
 	r.ToolCallsPremature = &zero
-	if validCreatorChecks(test, r) {
+	if agenteval.ValidCreatorChecks(test, r) {
 		t.Fatal("unordered legacy case reported a staged measurement")
 	}
 }

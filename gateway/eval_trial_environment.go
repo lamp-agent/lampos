@@ -15,6 +15,7 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
 	"github.com/lamp-agent/lampos/eval/replay"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
@@ -46,7 +47,7 @@ type EvalEnvironment struct {
 // fixtures. Empty means the standalone process has no Runtime declaration,
 // which must not silently be treated as evidence for disabled replay.
 func (e *EvalEnvironment) ToolContinuationMode() string {
-	return e.Trial.Options.toolContinuationMode
+	return e.Trial.Options.ToolContinuationMode()
 }
 
 func (e *EvalEnvironment) Close() error {
@@ -89,7 +90,9 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 			e.Close()
 		}
 	}()
-	opts := TrialOptions{Storage: backend, cassette: replay.FromContext(ctx)}
+	opts := TrialOptions{Storage: backend}
+	cassette := replay.FromContext(ctx)
+	var mode string
 	if config != "" {
 		f, err := os.Open(config)
 		if err != nil {
@@ -101,15 +104,15 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 			return nil, err
 		}
 		e.skillsDir, e.objects = cfg.SkillsDir, cfg.Objects
-		opts.toolContinuationMode = cfg.Durable.ToolContinuationMode
+		mode = cfg.Durable.ToolContinuationMode
 		if embedded {
-			opts.toolContinuationMode, err = cfg.runtimeCheckpoints(&engine.Config{}, os.Getenv)
+			mode, err = cfg.runtimeCheckpoints(&engine.Config{}, os.Getenv)
 			if err != nil {
 				return nil, err
 			}
 		}
 		opts.Profiles = cfg.Profiles
-		c, err := newEvalModelClients(cfg.Providers, opts.cassette)
+		c, err := newEvalModelClients(cfg.Providers, cassette)
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +135,7 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 			if err != nil {
 				return nil, err
 			}
-			return replay.Wrap(opts.cassette, role, e.ModelForRole(role), p), nil
+			return replay.Wrap(cassette, role, e.ModelForRole(role), p), nil
 		}
 		opts.Chat = c.chatFor
 		e.Judge, err = graders.NewLLMJudgeGrader(c.registry, func(t providers.Target) (providers.ChatProvider, error) {
@@ -140,7 +143,7 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 			if v == nil {
 				return nil, providers.ErrUnavailable
 			}
-			return replay.Wrap(opts.cassette, providers.Judge, t.Endpoint.Model, v), nil
+			return replay.Wrap(cassette, providers.Judge, t.Endpoint.Model, v), nil
 		})
 		if err != nil {
 			return nil, err
@@ -171,7 +174,7 @@ func openEvalEnvironment(ctx context.Context, config, backend string, embedded b
 		opts.TrialDB = db
 		opts.CrashPostgresDSN = dsn
 	}
-	driver, err := NewTrialDriver(opts)
+	driver, err := NewTrialDriver(agenteval.ExecutionOptions(opts, cassette, mode))
 	if err != nil {
 		return nil, err
 	}
@@ -224,8 +227,7 @@ func (e *EvalEnvironment) SelectCatalogAgent(ctx context.Context, catalog regist
 		return eval.AgentTarget{}, err
 	}
 	target := eval.AgentTarget{AgentID: id, AgentVersion: snapshot.Version.Version}
-	e.Trial.Options.agent = &snapshot
-	e.Trial.Options.checkAgent = func(check context.Context) error {
+	checkAgent := func(check context.Context) error {
 		current, err := catalog.Get(check, owner, target.AgentID, target.AgentVersion)
 		if err != nil {
 			return err
@@ -235,11 +237,12 @@ func (e *EvalEnvironment) SelectCatalogAgent(ctx context.Context, catalog regist
 		}
 		return nil
 	}
-	e.Trial.Options.agentSkills = mounted
+	var scratch func(context.Context, api.Scope, registry.Snapshot) (*sql.DB, error)
 
 	if e.db != nil {
-		e.Trial.Options.scratchAgent = e.scratchAgent
+		scratch = e.scratchAgent
 	}
+	e.Trial.Options = agenteval.WithAgent(e.Trial.Options, &snapshot, mounted, checkAgent, scratch)
 	return target, nil
 }
 

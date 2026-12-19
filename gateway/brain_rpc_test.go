@@ -13,11 +13,45 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/rewind"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
+
+func TestTimelineRPCPreservesDomainFailures(t *testing.T) {
+	ctx := t.Context()
+	owner := api.Scope{TenantID: "tenant", UserID: "alice"}
+	db := store.NewMemory()
+	dot, session, err := db.EnsureDot(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.CreateRun(ctx, store.Run{ID: newUUID(), Owner: owner, SessionID: session.ID, DotID: dot.ID, Input: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("r", 32)
+	runtime := &service{roles: Roles{Harness: true}, repo: db, internalToken: token}
+	mux := http.NewServeMux()
+	runtime.mountBrain(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	brain, err := newBrainClient(server.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer brain.HTTP().CloseIdleConnections()
+	client := timelineClient{&service{brain: brain}}
+	other := api.Scope{TenantID: "other", UserID: owner.UserID}
+	if _, err := client.Head(ctx, other, session.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-tenant timeline lookup returned %v", err)
+	}
+	q := rewind.Request{SessionID: session.ID, OperationID: newUUID(), Kind: rewind.Rewind, Mode: rewind.ConversationOnly}
+	if _, err := client.BeginTimeline(ctx, owner, q); !errors.Is(err, rewind.ErrActiveRuns) {
+		t.Fatalf("rewind with active run returned %v", err)
+	}
+}
 
 func TestDistributedEdgeAndRuntime(t *testing.T) {
 	const token = "test-runtime-identity-with-32-bytes"
@@ -149,7 +183,7 @@ func TestRuntimeStreamOpensWhileSessionWriterIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.client.CloseIdleConnections()
+	defer client.HTTP().CloseIdleConnections()
 
 	// Keep one writer active until the next request receives its headers.
 	// No wall-clock delay is needed to force that ordering.

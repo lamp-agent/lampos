@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/authn"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -113,25 +114,25 @@ func TestDeveloperAppPublicAPI(t *testing.T) {
 		}
 		return w
 	}
-	create := developerAppCreate{Name: "Help", AgentID: agent, KeyHash: hash(key), CanaryEnabled: true}
+	create := authn.DeveloperAppCreate{Name: "Help", AgentID: agent, KeyHash: hash(key), CanaryEnabled: true}
 	for _, other := range []string{"other-tenant", "other-user"} {
 		request("POST", developerAppsPath, other, "", "", create, 404)
 	}
-	request("POST", developerAppsPath, "owner", "", "", developerAppCreate{Name: "Help", AgentID: agent, KeyHash: hash(operator)}, 409)
-	request("POST", developerAppsPath, "owner", "", "", developerAppCreate{Name: "Help", AgentID: agent, KeyHash: "invalid"}, 400)
+	request("POST", developerAppsPath, "owner", "", "", authn.DeveloperAppCreate{Name: "Help", AgentID: agent, KeyHash: hash(operator)}, 409)
+	request("POST", developerAppsPath, "owner", "", "", authn.DeveloperAppCreate{Name: "Help", AgentID: agent, KeyHash: "invalid"}, 400)
 	request("POST", developerAppsPath, "owner", "", "", map[string]string{"name": "Help", "agent_id": agent, "api_key_sha256": hash(key), "api_key": key}, 400)
 	made := request("POST", developerAppsPath, "owner", "", "", create, 201)
-	app := studioJSON[developerApp](t, made)
+	app := studioJSON[authn.DeveloperApp](t, made)
 	if app.AgentID != agent || app.Revision != 1 || !app.CanaryEnabled || app.Status != "ACTIVE" || made.Header().Get("ETag") != `"1"` || !validAppID(app.ID) {
 		t.Fatal("invalid creation receipt")
 	}
-	apps := func(token string) []developerApp {
-		return studioJSON[developerAppReply](t, request("GET", developerAppsPath, token, "", "", nil, 200)).Apps
+	apps := func(token string) []authn.DeveloperApp {
+		return studioJSON[authn.DeveloperAppReply](t, request("GET", developerAppsPath, token, "", "", nil, 200)).Apps
 	}
 	if len(apps("owner")) != 1 || len(apps("other-user")) != 0 || len(apps("other-tenant")) != 0 {
 		t.Fatal("application listing escaped creator scope")
 	}
-	request("POST", developerAppsPath, "owner", "", "", developerAppCreate{Name: "Duplicate canary", AgentID: agent, KeyHash: hash(newKey), CanaryEnabled: true}, 409)
+	request("POST", developerAppsPath, "owner", "", "", authn.DeveloperAppCreate{Name: "Duplicate canary", AgentID: agent, KeyHash: hash(newKey), CanaryEnabled: true}, 409)
 	path := developerAppsPath + "/" + app.ID
 	rotate := map[string]string{"api_key_sha256": hash(newKey)}
 	request("POST", path+"/rotate", "other-user", "", `"1"`, rotate, 404)
@@ -217,7 +218,7 @@ func TestDeveloperAppPublicAPI(t *testing.T) {
 	// A fresh delegation to the same Agent has a different business tenant,
 	// even when the external user, room and message identifiers are reused.
 	separateKey := newUUID()
-	second := studioJSON[developerApp](t, request("POST", developerAppsPath, "owner", "", "", developerAppCreate{Name: "Second", AgentID: agent, KeyHash: hash(separateKey)}, 201))
+	second := studioJSON[authn.DeveloperApp](t, request("POST", developerAppsPath, "owner", "", "", authn.DeveloperAppCreate{Name: "Second", AgentID: agent, KeyHash: hash(separateKey)}, 201))
 	if second.ID == app.ID || second.CanaryEnabled {
 		t.Fatal("new app inherited prior delegation")
 	}

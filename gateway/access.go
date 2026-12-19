@@ -8,13 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/gateway/authn"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/identity"
 )
 
@@ -33,8 +34,8 @@ type access struct {
 	keys          []credentials
 	signingKey    []byte
 	userAuthority *identity.Authority
-	bootstrapKeys []bootstrapCredential
-	memoryAuth    *authMemory
+	bootstrapKeys []authn.BootstrapCredential
+	memoryAuth    *authn.Memory
 }
 
 func newAccess(cfg Config, roles Roles, getenv func(string) string) (*access, error) {
@@ -43,7 +44,7 @@ func newAccess(cfg Config, roles Roles, getenv func(string) string) (*access, er
 		return nil, err
 	}
 	if cfg.Storage.Driver == "memory" {
-		a.memoryAuth = newAuthMemory()
+		a.memoryAuth = authn.NewMemory()
 		if roles.Gateway && roles.Realtime && len(a.signingKey) == 0 {
 			a.signingKey = make([]byte, 32)
 			if _, err := rand.Read(a.signingKey); err != nil {
@@ -72,7 +73,7 @@ func (cfg Config) configuredAccess(roles Roles, getenv func(string) string) (*ac
 		if p.TokenEnv == "" {
 			return nil, errors.New("principal requires a token environment reference")
 		}
-		if cfg.PasswordlessLocalFixture && p.TenantID == fixtureTenant {
+		if cfg.PasswordlessLocalFixture && p.TenantID == authn.FixtureTenant {
 			return nil, errors.New("principal tenant reserved for local fixture")
 		}
 		token := getenv(p.TokenEnv)
@@ -87,36 +88,11 @@ func (cfg Config) configuredAccess(roles Roles, getenv func(string) string) (*ac
 		a.keys = append(a.keys, credentials{owner, hash})
 	}
 	if roles.Gateway {
-		for _, grant := range cfg.PasswordlessBootstrap {
-			if traffic.Reserved(grant.TenantID) || traffic.Reserved(grant.UserID) {
-				return nil, errors.New("drill identities cannot use passwordless bootstrap")
-			}
-			if strings.HasPrefix(grant.TenantID, "app.") {
-				return nil, errors.New("tenant prefix app. is reserved for business applications")
-			}
-			owner := api.Scope{TenantID: grant.TenantID, UserID: grant.UserID}
-			if grant.DataRegion != "" && !api.ValidDataRegion(grant.DataRegion) || owner.Validate() != nil || !validLoginID(owner.TenantID, 512) || !validLoginID(owner.UserID, 255) ||
-				grant.TokenEnv == "" || (cfg.PasswordlessLocalFixture && owner.TenantID == fixtureTenant) {
-				return nil, errors.New("invalid passwordless bootstrap grant")
-			}
-			handle := grant.Handle
-			if handle == "" {
-				handle = grant.UserID
-			}
-			if !validLoginID(handle, 200) || (grant.DeviceFingerprint != "" && !validLoginID(grant.DeviceFingerprint, 255)) {
-				return nil, errors.New("invalid passwordless login selector")
-			}
-			raw := getenv(grant.TokenEnv)
-			if raw == "" {
-				continue
-			}
-			sum := sha256.Sum256([]byte(raw))
-			if len(raw) < 32 || len(raw) > 1024 || seen[sum] {
-				return nil, errors.New("bootstrap credential invalid or reused")
-			}
-			seen[sum] = true
-			a.bootstrapKeys = append(a.bootstrapKeys, bootstrapCredential{owner, sum, handle, grant.DeviceFingerprint, grant.DataRegion})
+		keys, err := authn.BootstrapKeys(cfg.PasswordlessBootstrap, cfg.PasswordlessLocalFixture, seen, getenv)
+		if err != nil {
+			return nil, err
 		}
+		a.bootstrapKeys = keys
 	}
 	secret := getenv("LAMP_CALL_SIGNING_KEY")
 	if secret != "" {
@@ -165,24 +141,10 @@ func (a *access) staticOwner(value string) (api.Scope, bool) {
 	return api.Scope{}, false
 }
 
-type callTicket struct {
-	Owner       api.Scope `json:"owner"`
-	SessionID   string    `json:"session_id"`
-	CallID      string    `json:"call_id"`
-	Vision      bool      `json:"vision"`
-	Managed     bool      `json:"managed,omitempty"`
-	Sync        *bool     `json:"sync,omitempty"`
-	BinaryAudio bool      `json:"binary_audio,omitempty"`
-	LiveKit     bool      `json:"livekit,omitempty"`
-	ActiveUntil int64     `json:"active_until_ms,omitempty"`
-	Expires     int64     `json:"exp"`
-}
-
 // These HMAC tickets grant direct access to serving media and workspace
 // endpoints. Check the owner at both ends, including tickets minted earlier.
 func liveTicketOwner(owner api.Scope) bool {
-	c, err := traffic.ForOwner(owner.TenantID, owner.UserID)
-	return err == nil && c.Class == traffic.Live
+	return authn.LiveTicketOwner(owner)
 }
 
 func (a *access) issue(ticket callTicket) (string, error) {
@@ -227,10 +189,4 @@ func (a *access) verify(token, id string, now time.Time) (callTicket, error) {
 	return out, nil
 }
 
-func newUUID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = b[6]&15 | 64
-	b[8] = b[8]&63 | 128
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
+func newUUID() string { return contracts.NewID() }

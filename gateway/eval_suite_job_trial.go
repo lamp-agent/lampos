@@ -15,6 +15,7 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
 	"github.com/lamp-agent/lampos/eval/runner"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
@@ -134,7 +135,7 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 		if mode == "" {
 			mode = continuationDisabled
 		}
-		if _, err := fixtureTools(snap, profiles, test.ToolCalls, len(test.Followups)+1, test.ExpectNoToolCalls); err != nil {
+		if err := agenteval.ValidateFixtureTools(snap, profiles, test.ToolCalls, len(test.Followups)+1, test.ExpectNoToolCalls); err != nil {
 			return bad("tool_configuration_invalid")
 		}
 	}
@@ -150,10 +151,8 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 	ledger := s.trialLedger(c)
 	// A suppressed briefing charges its local decision exactly once.
 	ledger.fixtureTools = hasTools || briefing
-	driver, err := NewTrialDriver(TrialOptions{
-		creatorTrial: true, toolContinuationMode: mode,
-		trialQuota: ledger, trialLimits: s.config.Quota, trialCost: &cost,
-		Storage: "hermetic", agent: &snap, Profiles: profiles, checkAgent: check,
+	opts := TrialOptions{
+		Storage: "hermetic", Profiles: profiles,
 		Chat: func(ctx context.Context, role providers.Role) (providers.ChatProvider, error) {
 			if err := check(ctx); err != nil {
 				return nil, err
@@ -174,7 +173,10 @@ func (s *service) runCreatorTrial(ctx context.Context, clients *clients, c evalC
 			}
 			return t.Endpoint.Model
 		},
-	})
+	}
+	opts = agenteval.WithAgent(opts, &snap, nil, check, nil)
+	opts = agenteval.ExecutionOptions(opts, nil, mode)
+	driver, err := NewTrialDriver(agenteval.CreatorOptions(opts, ledger, s.config.Quota, cost.add))
 	if err != nil {
 		return bad("driver_unavailable")
 	}
@@ -267,7 +269,7 @@ func recordFixtureCounts(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, 
 	if json.Unmarshal(raw, &s) != nil || s.Expected != len(test.ToolCalls) || s.Observed < 0 ||
 		s.Matched < 0 || s.Matched > min(s.Observed, s.Expected) ||
 		(test.ExpectNoToolCalls || staged) && s.Offered <= 0 ||
-		!validPrematureCount(test, s.Premature, s.Observed-s.Matched) {
+		!agenteval.ValidPrematureCount(test, s.Premature, s.Observed-s.Matched) {
 		return false
 	}
 	r.ToolCallsExpected, r.ToolCallsObserved, r.ToolCallsMatched = &s.Expected, s.Observed, s.Matched
@@ -329,7 +331,7 @@ func recordCreatorGrade(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, g
 			return false
 		}
 	}
-	if !validCreatorChecks(test, next) {
+	if !agenteval.ValidCreatorChecks(test, next) {
 		return false
 	}
 	*r = next

@@ -2,14 +2,13 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
@@ -74,7 +73,7 @@ type workbenchReply struct {
 // internal requests here. Runtime authorizes every read against the full scope.
 func (s *service) rpcWorkbench(w http.ResponseWriter, r *http.Request) {
 	var q workbenchRequest
-	if err := decodeCallJSON(http.MaxBytesReader(w, r.Body, 2<<20), &q); err != nil {
+	if err := internalrpc.DecodeStrict(http.MaxBytesReader(w, r.Body, 2<<20), &q); err != nil {
 		fail(w, api.ErrInvalid)
 		return
 	}
@@ -105,13 +104,7 @@ func (s *service) workbench(ctx context.Context, q workbenchRequest) (workbenchR
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var out workbenchReply
-	body, err := s.brain.post(ctx, "Workbench", q)
-	if err != nil {
-		return out, err
-	}
-	defer body.Close()
-	err = json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out)
+	out, err := internalrpc.DoJSON[workbenchReply](ctx, s.brain.Client, "Workbench", q, internalrpc.MaxJSONBytes)
 	// A rolling deployment may still be reading from an older Runtime.
 	hideFeedback(out.Events)
 	return out, err

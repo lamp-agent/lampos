@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"os"
 	"testing"
+
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 )
 
 func TestPostgresGenerationSchemaRequiresActiveTriggers(t *testing.T) {
@@ -17,7 +19,7 @@ func TestPostgresGenerationSchemaRequiresActiveTriggers(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	if err := checkGenerationSchema(ctx, db); err != nil {
+	if err := agenteval.CheckGenerationSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range []struct{ table, trigger string }{
@@ -32,7 +34,7 @@ func TestPostgresGenerationSchemaRequiresActiveTriggers(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "ALTER TABLE "+item.table+" DISABLE TRIGGER "+item.trigger); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkGenerationSchema(ctx, db); err == nil {
+		if err := agenteval.CheckGenerationSchema(ctx, db); err == nil {
 			t.Fatalf("accepted disabled trigger %s", item.trigger)
 		}
 		if _, err := db.ExecContext(ctx, "ALTER TABLE "+item.table+" ENABLE TRIGGER "+item.trigger); err != nil {

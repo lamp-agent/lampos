@@ -2,15 +2,14 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/hands"
 	wire "github.com/lamp-agent/lampos/api/rewind"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	runner "github.com/lamp-agent/lampos/harness/rewind"
 	"github.com/lamp-agent/lampos/harness/store"
 )
@@ -37,14 +36,7 @@ func (c timelineClient) call(ctx context.Context, q timelineQuery) (timelineResu
 	if c.s.roles.Harness || c.s.brain == nil {
 		return c.s.applyTimeline(ctx, q)
 	}
-	body, err := c.s.brain.post(ctx, "Timeline", q)
-	if err != nil {
-		return timelineResult{}, err
-	}
-	defer body.Close()
-	var res timelineResult
-	err = json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&res)
-	return res, err
+	return internalrpc.DoJSON[timelineResult](ctx, c.s.brain.Client, "Timeline", q, internalrpc.MaxJSONBytes)
 }
 func (c timelineClient) Head(ctx context.Context, o api.Scope, sid string) (runner.Head, error) {
 	r, e := c.call(ctx, timelineQuery{Action: "head", Owner: o, SessionID: sid})
@@ -92,7 +84,7 @@ func (c timelineClient) authorizeWorkspace(ctx context.Context, o api.Scope, sid
 }
 func (s *service) rpcTimeline(w http.ResponseWriter, r *http.Request) {
 	var q timelineQuery
-	if err := decodeCallJSON(http.MaxBytesReader(w, r.Body, 20<<20), &q); err != nil {
+	if err := internalrpc.DecodeStrict(http.MaxBytesReader(w, r.Body, 20<<20), &q); err != nil {
 		fail(w, api.ErrInvalid)
 		return
 	}

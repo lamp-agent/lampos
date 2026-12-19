@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/lamp-agent/lampos/realtime"
 )
@@ -34,8 +35,9 @@ func TestLiveKitBrowserSFU(t *testing.T) {
 		t.Run(codec, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 32*time.Second)
 			defer cancel()
-			s, _, model, _ := newLiveKitFixture(t, &liveKitSigner{address, "devkey", []byte("secret")})
-			s.liveKitCalls.dial = realtime.DialLiveKit
+			s, _, model, _ := newLiveKitFixture(t, address, testRoomSigner(t, address, "devkey", "secret"))
+			s.liveKitCalls.Close()
+			s.liveKitCalls = calls.NewBridge(t.Context(), realtime.DialLiveKit)
 			handler := s.handler(func() bool { return true })
 			const path = "/v1/realtime/calls"
 			res := requestAPI(t, handler, "POST", path, "person", `{"mode":"VIDEO_CALL","transport":"livekit","sync_call_context":false}`, "", 201)
@@ -79,7 +81,7 @@ func TestLiveKitBrowserSFU(t *testing.T) {
 					if audio && frame && !responded {
 						responded = true
 						model.in <- providers.RealtimeEvent{Kind: providers.TranscriptFinal, Role: api.User, TurnID: "utterance", Text: "A synthetic test utterance."}
-						model.in <- providers.RealtimeEvent{Kind: providers.AudioChunk, Role: api.Assistant, TurnID: "reply", Data: bytes.Repeat([]byte{64, 12}, liveKitPCMFrame*10)}
+						model.in <- providers.RealtimeEvent{Kind: providers.AudioChunk, Role: api.Assistant, TurnID: "reply", Data: bytes.Repeat([]byte{64, 12}, calls.LiveKitPCMFrame*10)}
 					}
 				}
 			}

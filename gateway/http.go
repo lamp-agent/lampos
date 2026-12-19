@@ -263,7 +263,7 @@ func (s *service) authenticated(next ownedHandler) http.HandlerFunc {
 					callProblem(w, http.StatusUnauthorized, "authentication_required")
 					return
 				}
-				appAuthProblem(w, err)
+				s.applications().ProblemResponse(w, err)
 				return
 			}
 			if !s.admit(w, r, p.Owner) {

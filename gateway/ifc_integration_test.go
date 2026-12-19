@@ -183,7 +183,7 @@ func TestPostgresIFCBFFApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	token := newUUID()
 	gw := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{userAuthority: keys[identity.Gateway], keys: []credentials{{owner: owner, digest: sha256.Sum256([]byte(token))}}}}
 	issuer := preparePerimeterDrill(t, gw, owner)

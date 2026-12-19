@@ -76,7 +76,12 @@ func TestAuthenticatedEdgeRouteIntersectsSignedOperationWithCurrentMount(t *test
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer runtime.Close()
-	s := &service{edgeRegistry: reg, edgeVerifier: verifier, brain: &brainClient{client: runtime.Client(), origin: runtime.URL, authority: keys[identity.Gateway]}}
+	brain, err := newBrainClient(runtime.URL, "", keys[identity.Gateway])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer brain.HTTP().CloseIdleConnections()
+	s := &service{edgeRegistry: reg, edgeVerifier: verifier, brain: brain}
 	for _, op := range []string{edge.Write, edge.Delete, edge.Exec, edge.Preview} {
 		r := q
 		r.Operation = op

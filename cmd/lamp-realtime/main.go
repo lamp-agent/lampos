@@ -4,9 +4,9 @@ package main
 import (
 	"os"
 
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/host/realtime"
 )
 
 func main() {
-	os.Exit(gateway.RealtimeMain(os.Args[1:]))
+	os.Exit(realtime.Run(os.Args[1:]))
 }

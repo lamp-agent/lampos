@@ -105,7 +105,7 @@ func TestPluginSplitRuntimeInstallHydratesNextTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	token, foreign := newUUID(), newUUID()
 	gw := &service{brain: brain, roles: Roles{Gateway: true}, access: &access{userAuthority: keys[identity.Gateway], keys: []credentials{{owner: owner, digest: sha256.Sum256([]byte(token))}, {owner: api.Scope{TenantID: "elsewhere", UserID: owner.UserID}, digest: sha256.Sum256([]byte(foreign))}}}}
 	gw.config.RuntimeURL = internal.URL

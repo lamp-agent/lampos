@@ -14,6 +14,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/browserflow"
 	"github.com/lamp-agent/lampos/api/hands"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/pkg/boundary"
@@ -23,9 +24,9 @@ import (
 
 // Each computer operation is a separate grant and runs on the owner's desktop.
 type operationalTools struct {
-	web        *webTools
+	web        *connectors.WebTools
 	hands      *handsAdapter
-	connectors *connectorTools
+	connectors *connectors.Tools
 }
 
 func (clockTools) SideEffect(ctx context.Context, owner api.Scope, name string) (api.SideEffectClass, error) {
@@ -41,11 +42,11 @@ func (o operationalTools) SideEffect(ctx context.Context, owner api.Scope, name 
 	if err := owner.Validate(); err != nil {
 		return api.ExternalMutation, err
 	}
-	if name == "current_time" || o.web.enabled(name) {
+	if name == "current_time" || o.web.Enabled(name) {
 		return api.ReadOnly, nil
 	}
-	if tool, ok := o.connectors.lookup(name); ok {
-		return tool.effect, nil
+	if effect, err := o.connectors.Effect(name); err == nil {
+		return effect, nil
 	}
 	if _, ok := computerTools[name]; !ok || o.hands == nil {
 		return api.ExternalMutation, api.ErrForbidden
@@ -109,10 +110,8 @@ func (o operationalTools) List(ctx context.Context, owner api.Scope) ([]provider
 	if err != nil {
 		return nil, err
 	}
-	defs = append(defs, o.web.definitions()...)
-	for _, tool := range o.connectors.enabled() {
-		defs = append(defs, tool.definition)
-	}
+	defs = append(defs, o.web.Definitions()...)
+	defs = append(defs, o.connectors.Definitions()...)
 	if o.hands == nil {
 		return defs, nil
 	}
@@ -293,11 +292,11 @@ func (o operationalTools) Invoke(ctx context.Context, owner api.Scope, call prov
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
-	if o.web.enabled(call.Name) {
-		return o.web.invoke(ctx, owner, call)
+	if o.web.Enabled(call.Name) {
+		return o.web.Invoke(ctx, owner, call)
 	}
-	if tool, ok := o.connectors.lookup(call.Name); ok {
-		return o.connectors.invoke(ctx, owner, tool, call.Arguments)
+	if _, err := o.connectors.Effect(call.Name); err == nil {
+		return o.connectors.Invoke(ctx, owner, call)
 	}
 	if call.Name == "current_time" {
 		return (clockTools{}).Invoke(ctx, owner, call)
@@ -414,11 +413,9 @@ func (o operationalTools) Catalog(ctx context.Context, owner api.Scope) ([]tools
 		return nil, err
 	}
 	var out []tools.Descriptor
-	for _, def := range o.web.definitions() {
+	for _, def := range o.web.Definitions() {
 		out = append(out, tools.Descriptor{Name: def.Name, Summary: def.Description, AlwaysLoaded: true})
 	}
-	for _, tool := range o.connectors.enabled() {
-		out = append(out, tools.Descriptor{Name: tool.definition.Name, Summary: tool.definition.Description, SideEffectClass: tool.effect})
-	}
+	out = append(out, o.connectors.Descriptors()...)
 	return out, ctx.Err()
 }

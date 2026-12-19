@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"image"
-	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -132,7 +130,7 @@ func TestDuplexCallWebSocket(t *testing.T) {
 		t.Fatal("negotiated a secret or unsupported subprotocol")
 	}
 	audio := []byte{1, 0, 2, 0}
-	raw, err := json.Marshal(inboundCallFrame{Type: providers.AudioChunk, Data: audio, MIME: "audio/pcm"})
+	raw, err := json.Marshal(calls.InboundFrame{Type: providers.AudioChunk, Data: audio, MIME: "audio/pcm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +141,7 @@ func TestDuplexCallWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var echo outboundCallFrame
+	var echo calls.OutboundFrame
 	if err = json.Unmarshal(packet, &echo); err != nil || echo.Type != providers.AudioChunk || !bytes.Equal(echo.Data, audio) || echo.SampleRateHz != 24000 {
 		t.Fatal("audio did not roundtrip", echo, err)
 	}
@@ -201,32 +199,5 @@ func TestRealtimeQuotaReportedOnSignalingSocket(t *testing.T) {
 	var closed websocket.CloseError
 	if !errors.As(err, &closed) || closed.Code != websocket.StatusPolicyViolation || closed.Reason != "quota_exceeded" {
 		t.Fatalf("expected typed quota rejection, got %v", err)
-	}
-}
-
-func TestWireCallFrameValidation(t *testing.T) {
-	var frame bytes.Buffer
-	if err := png.Encode(&frame, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
-	video, _ := json.Marshal(inboundCallFrame{Type: providers.VideoFrame, MIME: "image/png", Data: frame.Bytes()})
-	if _, err := parseCallFrame(video, providers.Video); err != nil {
-		t.Fatal("valid PNG rejected", err)
-	}
-	if _, err := parseCallFrame(video, providers.Voice); err == nil {
-		t.Fatal("video in voice-only call")
-	}
-	for _, raw := range []string{
-		`{"type":"audio.chunk","data":"AQ=="}`,
-		`{"type":"audio.chunk","data":"AAAA","sample_rate_hz":16000}`,
-		`{"type":"audio.chunk","data":"AAA=","role":"assistant"}`,
-		`{"type":"tool.call.ready"}`,
-		`{"type":"video.frame","data":"AQID","mime":"image/jpeg"}`,
-		`{"type":"response.interrupt","data":"AA=="}`,
-		`{"type":"audio.commit"} {}`,
-	} {
-		if _, err := parseCallFrame([]byte(raw), providers.Video); err == nil {
-			t.Errorf("accepted %s", raw)
-		}
 	}
 }

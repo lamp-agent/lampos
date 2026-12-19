@@ -79,7 +79,7 @@ func (s *service) erasure(ctx context.Context, q erasureQuery) (compliance.Statu
 		return s.localErasure(ctx, q)
 	}
 	var out compliance.Status
-	if s.brain == nil || s.brain.authority == nil {
+	if s.brain == nil || !s.brain.HasAuthority() {
 		return out, errWorkbenchUnavailable
 	}
 	body, err := s.brain.post(ctx, "Erasure", q)

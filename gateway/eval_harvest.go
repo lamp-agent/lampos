@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api/evaltrace"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/harvester"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/store"
 )
@@ -27,11 +28,11 @@ func (s *service) harvestEvalSession(ctx context.Context, owner api.Scope, id st
 	if err != nil {
 		return c, err
 	}
-	var input replayInput
+	var input agenteval.ReplayInput
 	if err := json.Unmarshal(c.Input, &input); err != nil {
 		return eval.Case{}, err
 	}
-	if err := input.validate(); err != nil {
+	if err := input.Validate(); err != nil {
 		return eval.Case{}, err
 	}
 	return c, nil

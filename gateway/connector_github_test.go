@@ -36,7 +36,7 @@ func TestConnectorGitHubConfig(t *testing.T) {
 	t.Setenv(hook.WebhookSecretEnv, strings.Repeat("a", 32))
 	t.Setenv(hook.StreamKeyEnv, strings.Repeat("b", 32))
 	config := Config{Storage: StorageConfig{Driver: "postgres"}, GitHubIssueHooks: []GitHubIssueHookConfig{hook}}
-	if _, err := config.issueHooks(os.Getenv); err != nil {
+	if err := config.validateConnectors(Roles{Gateway: true, Harness: true}, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.validateConnectors(Roles{Gateway: true}, os.Getenv); err == nil {
@@ -51,14 +51,14 @@ func TestConnectorGitHubConfig(t *testing.T) {
 		bad := hook
 		change(&bad)
 		config.GitHubIssueHooks = []GitHubIssueHookConfig{bad}
-		if _, err := config.issueHooks(os.Getenv); err == nil {
+		if err := config.validateConnectors(Roles{Gateway: true, Harness: true}, os.Getenv); err == nil {
 			t.Fatal("unsafe issue hook accepted")
 		}
 	}
 	other := hook
 	other.ID = "other"
 	config.GitHubIssueHooks = []GitHubIssueHookConfig{hook, other}
-	if _, err := config.issueHooks(os.Getenv); err == nil {
+	if err := config.validateConnectors(Roles{Gateway: true, Harness: true}, os.Getenv); err == nil {
 		t.Fatal("shared provider key accepted")
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/pulse"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -48,25 +49,9 @@ func (m snapshotModel) Stream(ctx context.Context, req providers.ChatRequest, em
 	return emit(providers.ChatDelta{Text: "Review the private briefing.", FinishReason: "stop"})
 }
 
-func TestConnectorPulseProjection(t *testing.T) {
-	grant := snapshotGrant{Snapshot: pulse.Snapshot{Kind: pulse.SnapshotCalendar}}
-	raw := fmt.Sprintf(`{"items":[{"summary":%q,"start":{"date":"2026-10-01"},"end":{"date":"2026-10-02"},"description":"drop-me"}],"nextPageToken":"drop-me"}`, strings.Repeat("日", 126))
-	out, err := grant.project(json.RawMessage(raw))
-	if err != nil || strings.Contains(string(out), "drop-me") || strings.Count(string(out), "日") != 120 || !strings.Contains(string(out), `"more_available":true`) {
-		t.Fatalf("invalid calendar projection %v", err)
-	}
-	for _, malformed := range []string{`{}`, `{"items":[{"start":{"date":"tomorrow"}}]}`, `{"items":[{"start":{"date":"2026-10-02"},"end":{"date":"2026-10-01"}}]}`} {
-		if _, err := grant.project(json.RawMessage(malformed)); err == nil {
-			t.Fatal("malformed calendar accepted")
-		}
-	}
-	grant.Kind = pulse.SnapshotGmail
-	for _, malformed := range []string{`{}`, `{"messagesUnread":-1,"threadsUnread":1}`, `{"messagesUnread":3,"threadsUnread":"2"}`} {
-		if _, err := grant.project(json.RawMessage(malformed)); err == nil {
-			t.Fatal("malformed label counts accepted")
-		}
-	}
-	if _, err := normalizeMemoryTrigger(&pulse.Spec{Kind: pulse.Cron, Cron: "0 8 * * *", SessionID: newUUID(), AgentID: api.DefaultAgentID, Instruction: "Brief", Snapshot: &grant.Snapshot}, time.Now()); err == nil {
+func TestMemoryTriggerRejectsOAuthSnapshot(t *testing.T) {
+	snap := pulse.Snapshot{Kind: pulse.SnapshotGmail}
+	if _, err := normalizeMemoryTrigger(&pulse.Spec{Kind: pulse.Cron, Cron: "0 8 * * *", SessionID: newUUID(), AgentID: api.DefaultAgentID, Instruction: "Brief", Snapshot: &snap}, time.Now()); err == nil {
 		t.Fatal("in-memory control accepted OAuth snapshot")
 	}
 }
@@ -122,18 +107,18 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := s.connectorVault
-	account, err := v.storage.put(ctx, studioOwner, "google", "Brief", connectorGrant{}, scopes, connectorTokens{Access: "briefing-bearer"})
+	account, err := seedConnector(t, v, "google", "Brief", "", scopes, "briefing-bearer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mixed, err := v.storage.put(ctx, studioOwner, "google", "", connectorGrant{}, s.config.Connectors[0].Scopes, connectorTokens{Access: "wrong-bearer"})
+	mixed, err := seedConnector(t, v, "google", "", "", s.config.Connectors[0].Scopes, "wrong-bearer")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
 	var revoke, edit atomic.Bool
 	var activeTrigger atomic.Pointer[pulse.Trigger]
-	v.http.Transport = snapshotTransport(func(r *http.Request) (*http.Response, error) {
+	v.Client.Transport = snapshotTransport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		if r.Method != "GET" || r.Body != nil || r.URL.Scheme != "https" || r.Header.Get("Authorization") != "Bearer briefing-bearer" {
 			return nil, fmt.Errorf("unexpected request method or account")
@@ -166,7 +151,7 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 			}
 		}
 		if revoke.Swap(false) {
-			if err := v.storage.revoke(r.Context(), studioOwner, account.ID); err != nil {
+			if _, err := v.Apply(r.Context(), connectors.Request{Action: "revoke", Owner: studioOwner, ID: account.ID}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -174,7 +159,7 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 	})
 	model := snapshotModel{requests: make(chan providers.ChatRequest, 8), propose: new(atomic.Bool)}
 	cfg := engine.Config{Store: repo, Durable: repo, Agents: s.agents, Primary: engine.DefaultPrimaryProfile(), Worker: engine.DefaultWorkerProfile(),
-		Tools: operationalTools{connectors: newConnectorTools(v)}, RunPollInterval: 15 * time.Millisecond,
+		Tools: operationalTools{connectors: connectors.NewTools(v)}, RunPollInterval: 15 * time.Millisecond,
 		Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) { return model, nil },
 	}
 	tools := []string{"gmail_list_messages", "gcal_list_events"}

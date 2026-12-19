@@ -32,28 +32,22 @@ func (s *service) mcpBinding(ctx context.Context, owner api.Scope, name, generat
 	if s.connectorVault == nil {
 		return generation, nil
 	}
-	p := s.connectorVault.providers[mcpProviderID(name)]
-	if p.mcp == nil {
+	if _, ok := s.connectorVault.MCPProvider(name); !ok {
 		return generation, nil
 	}
 	if *rows == nil {
 		var err error
-		*rows, err = s.connectorVault.storage.list(ctx, owner)
+		*rows, err = s.connectorVault.List(ctx, owner)
 		if err != nil {
 			return "", err
 		}
 	}
 	for _, row := range *rows {
-		if p.matchesMCP(row) {
+		if s.connectorVault.MatchesMCP(name, row) {
 			return generation + "/" + row.ID, nil
 		}
 	}
 	return "", nil
-}
-
-func (p connectorProvider) matchesMCP(row connectorMetadata) bool {
-	return p.mcp != nil && p.binding != "" && row.Provider == p.Provider && row.Status == "ACTIVE" &&
-		row.mcpBinding == p.binding && slices.Equal(row.Scopes, p.Scopes)
 }
 
 func (s *service) captureMCPBindings(cfg *engine.Config) {

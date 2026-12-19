@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/pulse"
+	"github.com/lamp-agent/lampos/gateway/authn"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/identity"
@@ -55,12 +56,14 @@ func TestPersonalPulseRechecksMembershipOnTakeover(t *testing.T) {
 		Instruction: "Summarize the update", MaxBatchSize: 1}
 	trigger := studioJSON[pulse.Trigger](t, studioRequest(t, gateway, "POST", path, "owner", spec, 201))
 	admin := api.Scope{TenantID: studioOwner.TenantID, UserID: "admin"}
-	if _, err := s.createOrganization(ctx, admin, "Pulse fixture"); err != nil {
+	orgs := s.organizations()
+	orgs.Config.Bootstrap = []OrganizationBootstrap{{TenantID: admin.TenantID, UserID: admin.UserID}}
+	if _, err := orgs.Local(ctx, authn.OrganizationRequest{Owner: admin, Action: "create", ID: admin.TenantID, Name: "Pulse fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	setRole := func(role string) {
 		t.Helper()
-		if _, err := s.changeOrganizationMember(ctx, organizationRequest{Owner: admin, Action: "put", ID: admin.TenantID, UserID: studioOwner.UserID, Role: role}); err != nil {
+		if _, err := orgs.Local(ctx, authn.OrganizationRequest{Owner: admin, Action: "put", ID: admin.TenantID, UserID: studioOwner.UserID, Role: role}); err != nil {
 			t.Fatal(err)
 		}
 	}

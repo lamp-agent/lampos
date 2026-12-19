@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -146,7 +147,7 @@ func TestNativeCallSoftQuotaReconcilesUsageAndClosesAfterPlayback(t *testing.T) 
 			t.Fatal(err)
 		}
 		for {
-			var e outboundCallFrame
+			var e calls.OutboundFrame
 			if err := wsjson.Read(ctx, conn, &e); err != nil {
 				t.Fatal(err)
 			}
@@ -171,7 +172,7 @@ func TestNativeCallSoftQuotaReconcilesUsageAndClosesAfterPlayback(t *testing.T) 
 			}
 		}
 	}
-	var notice outboundCallFrame
+	var notice calls.OutboundFrame
 	if err := wsjson.Read(ctx, conn, &notice); err != nil || notice.Type != providers.QuotaExhausted || notice.Text != "quota_exceeded" {
 		t.Fatalf("missing quota notice: %+v (%v)", notice, err)
 	}

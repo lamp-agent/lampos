@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api/canvas"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/harvester"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
@@ -57,7 +58,7 @@ func TestHarvestPreservesExecutedBlueprintAfterPublication(t *testing.T) {
 	body, _ := json.Marshal(map[string]string{"session_id": room.ID})
 	raw := evalHTTP(t, f.edge, "POST", "/v1/eval/harvest", f.alice, body, 200)
 	var c eval.Case
-	var in replayInput
+	var in agenteval.ReplayInput
 	if err := json.Unmarshal(raw, &c); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func TestHarvestUsesCommittedTriggerInBusyRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var in replayInput
+	var in agenteval.ReplayInput
 	if err = json.Unmarshal(c.Input, &in); err != nil {
 		t.Fatal(err)
 	}

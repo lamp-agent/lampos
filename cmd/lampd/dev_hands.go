@@ -7,12 +7,12 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/computer/hands"
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/host/allinone"
 )
 
 // Development uses the same service-authenticated HTTP interface as a remote
 // computer host. Only this launcher links its in-process mock driver.
-func startDevHands(ctx context.Context, authority *gateway.ServiceAuthority, check gateway.LeaseChecker, bundles gateway.BundleSource) (string, func(), error) {
+func startDevHands(ctx context.Context, authority *allinone.ServiceAuthority, check allinone.LeaseChecker, bundles allinone.BundleSource) (string, func(), error) {
 	workers, err := hands.New(ctx, hands.Config{HostID: "local", BundleSource: bundles}, hands.NewMock())
 	if err != nil {
 		return "", nil, err

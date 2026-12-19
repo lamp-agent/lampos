@@ -34,7 +34,7 @@ func TestSplitBusinessArtifactRoomParticipant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	edge := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{signingKey: []byte(strings.Repeat("s", 32))}}
 	public := http.NewServeMux()
 	edge.mountAgentResources(public)

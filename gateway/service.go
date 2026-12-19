@@ -19,6 +19,9 @@ import (
 	"github.com/lamp-agent/lampos/api/skillbundle"
 	"github.com/lamp-agent/lampos/computer/edge/routing"
 	evalstorage "github.com/lamp-agent/lampos/eval/storage"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
+	"github.com/lamp-agent/lampos/gateway/calls"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/gateway/preview"
 	"github.com/lamp-agent/lampos/gateway/speculative"
 	"github.com/lamp-agent/lampos/harness"
@@ -48,8 +51,7 @@ import (
 
 type service struct {
 	oidc                  *oidcService
-	connectorVault        *connectorVault
-	githubIssueHooks      map[string]githubIssueHook
+	connectorVault        *connectors.Vault
 	channels              *channelService
 	drills                *drillRouter
 	shadowOnly            bool
@@ -58,7 +60,7 @@ type service struct {
 	plugins               *plugin.Registry
 	extensions            extstore.Store
 	standaloneMCP         extstore.MemoryMCPHub
-	outboundMCP           *mcpComposite
+	outboundMCP           *connectors.MCPComposite
 	pulseHost             *scheduler.Host
 	interopLedger         quota.Ledger
 	interopPolicy         interopPolicyStore
@@ -93,8 +95,8 @@ type service struct {
 	toolContinuationMode  string
 	evalRedactions        []*regexp.Regexp
 	callRooms             realtime.Rooms
-	roomSigner            *liveKitSigner
-	liveKitCalls          *liveKitCalls
+	roomSigner            *calls.Signer
+	liveKitCalls          *calls.Bridge
 	runtimeAuthority      *identity.Authority
 	runs                  store.RunStore
 	workbenchHistory      store.WorkbenchHistoryStore
@@ -176,7 +178,7 @@ func (c *clients) realtimeFor(ctx context.Context, role providers.Role) (provide
 
 func (s *service) close() {
 	if s.liveKitCalls != nil {
-		s.liveKitCalls.close()
+		s.liveKitCalls.Close()
 	}
 	if s.drills != nil {
 		s.drills.close()
@@ -213,7 +215,7 @@ func (s *service) close() {
 		s.stopSkillWatch()
 	}
 	if s.brain != nil {
-		s.brain.client.CloseIdleConnections()
+		s.brain.HTTP().CloseIdleConnections()
 	}
 	if s.evalJobs != nil && s.evalJobs.stop != nil {
 		s.evalJobs.stop()
@@ -222,7 +224,7 @@ func (s *service) close() {
 		s.kernel.Close()
 	}
 	if s.outboundMCP != nil {
-		s.outboundMCP.remote.Close()
+		s.outboundMCP.Close()
 	}
 	if s.plugins != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -296,7 +298,7 @@ func (s *service) storage(ctx context.Context, getenv func(string) string) error
 		return fmt.Errorf("check Agent platform schema (apply the complete PostgreSQL schema): %w", err)
 	}
 	if s.roles.Harness {
-		if err := checkGenerationSchema(probe, db); err != nil {
+		if err := agenteval.CheckGenerationSchema(probe, db); err != nil {
 			return fmt.Errorf("check speculative generations (apply PostgreSQL 0016): %w", err)
 		}
 		if err := checkBrowserWorkflowSchema(probe, db); err != nil {
@@ -412,11 +414,11 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 	}
 	s := &service{streams: streams, config: cfg, roles: roles, access: keys, media: mediaVolume{cfg.MediaDir}, internalToken: os.Getenv("LAMP_RUNTIME_TOKEN")}
 	if roles.Realtime && cfg.LiveKit.URL != "" {
-		s.roomSigner, err = cfg.LiveKit.signer(os.Getenv)
+		s.roomSigner, err = cfg.LiveKit.Signer(os.Getenv)
 		if err != nil {
 			return nil, err
 		}
-		s.liveKitCalls = newLiveKitCalls(ctx, realtime.DialLiveKit)
+		s.liveKitCalls = calls.NewBridge(ctx, realtime.DialLiveKit)
 	}
 	s.runtimeAuthority = cfg.authorities[identity.Runtime]
 	keys.userAuthority = cfg.authorities[identity.Gateway]
@@ -606,33 +608,31 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 	if err != nil {
 		return nil, err
 	}
-	web, err := newWebToolsWithPlugins(cfg.WebTools, s.cache, logger, s.plugins)
+	web, err := connectors.NewWebToolsWithPlugins(cfg.WebTools, s.cache, logger, s.plugins)
 	if err != nil {
 		return nil, err
 	}
-	connectors := newConnectorTools(s.connectorVault)
+	saas := connectors.NewTools(s.connectorVault)
 	if cfg.Profiles.Primary.Tools == nil {
-		primary.ToolNames = append(primary.ToolNames, web.names()...)
-		primary.ToolNames = append(primary.ToolNames, connectors.names()...)
+		primary.ToolNames = append(primary.ToolNames, web.Names()...)
+		primary.ToolNames = append(primary.ToolNames, saas.Names()...)
 	}
 	if cfg.Profiles.Worker.Tools == nil {
-		worker.ToolNames = append(worker.ToolNames, web.names()...)
-		worker.ToolNames = append(worker.ToolNames, connectors.names()...)
+		worker.ToolNames = append(worker.ToolNames, web.Names()...)
+		worker.ToolNames = append(worker.ToolNames, saas.Names()...)
 	}
-	operational, err := configureMCP(cfg, operationalTools{hands: s.hands, web: web, connectors: connectors}, s)
+	operational, err := configureMCP(cfg, operationalTools{hands: s.hands, web: web, connectors: saas}, s)
 	if err != nil {
 		return nil, err
 	}
-	s.outboundMCP, _ = operational.(*mcpComposite)
+	s.outboundMCP, _ = operational.(*connectors.MCPComposite)
 	var projected store.Repository = s.repo
 	var spawn func(context.Context, harness.Session, harness.SessionEvent, engine.SpawnRequest) (harness.Session, error)
 	var callBrain *brainClient
 	if roles.Realtime && !roles.Harness && s.brain != nil {
 		// A co-located edge and realtime service share a transport, while each
 		// signs runtime requests for its own workload role.
-		caller := *s.brain
-		caller.authority = cfg.authorities[identity.Realtime]
-		callBrain = &caller
+		callBrain = &brainClient{s.brain.WithAuthority(cfg.authorities[identity.Realtime])}
 		projected = remoteWindowStore{s.repo, callBrain}
 		spawn = callBrain.spawn
 	}
@@ -645,7 +645,7 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		ledger = quota.NewValkey(s.cache)
 	}
 	s.interopLedger = ledger
-	s.budget = web.budget
+	s.budget = web.Budget()
 	options := engine.Config{
 		SpeculationAllowed: s.budget.Allow,
 		ModelRouter: providers.NewRouter(cfg.Providers.SmartRouting, func(role providers.Role) bool {
@@ -701,9 +701,9 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		// SQL deployments already share session admission and immutable artifacts.
 		// Independent memory processes have to use the runtime's in-process writer.
 		if cfg.Storage.Driver == "memory" {
-			remote := memoryCallStore{remoteWindowStore{s.repo, callBrain}}
-			s.artifacts = memoryCallArtifacts{Store: artifacts.NewMemoryWithSessions(remote), brain: callBrain}
-			options.Store, options.Admission, options.Compact, options.Artifacts = remote, remote, remote.compact, s.artifacts
+			remote, archive := newCallFixture(remoteWindowStore{s.repo, callBrain})
+			s.artifacts = archive
+			options.Store, options.Admission, options.Compact, options.Artifacts = remote, remote, remote.Compact, s.artifacts
 		}
 	} else if roles.Harness && cfg.Storage.Driver == "memory" {
 		s.compactCall = options.Compact

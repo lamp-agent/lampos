@@ -96,7 +96,7 @@ func TestSplitPreviewRechecksBusinessRunParticipant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	keys, err := identity.NewDevelopmentAuthorities()
 	if err != nil {
 		t.Fatal(err)

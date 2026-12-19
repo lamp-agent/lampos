@@ -314,7 +314,7 @@ func TestPhase27LangfuseSwarmWaterfall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	token, other := newUUID(), newUUID()
 	gw := &service{roles: Roles{Gateway: true}, brain: brain, config: Config{Storage: StorageConfig{Driver: "postgres"}, RuntimeURL: runtimeServer.URL},
 		access: &access{keys: []credentials{

@@ -47,7 +47,7 @@ func TestSplitRealtimeMemoryUsesCurrentCanonicalSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	dotFact := harness.Memory{Owner: f.root.Owner, DotID: f.dot.ID, ID: newUUID(), Fact: "shared notebook", Scope: harness.UserGlobal}
 	dotNotes := brain.callMemoryForSession(f.root)
 	if err := dotNotes.Put(ctx, dotFact); err != nil {
@@ -116,7 +116,7 @@ func TestSplitRealtimeMemoryUsesCurrentCanonicalSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unauthorized.client.CloseIdleConnections()
+	defer unauthorized.HTTP().CloseIdleConnections()
 	if _, err := unauthorized.callMemoryForSession(local).SearchAgent(ctx, local.Owner, local.DotID, agent, false, "notebook"); err == nil {
 		t.Fatal("computer workload accepted")
 	}

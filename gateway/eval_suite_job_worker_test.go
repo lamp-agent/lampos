@@ -183,7 +183,7 @@ func TestCreatorEvalWorkerSignedGatewayToRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	ingress := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{userAuthority: keys[identity.Gateway]}}
 	server := httptest.NewServer(ingress.handler(func() bool { return true }))
 	t.Cleanup(server.Close)

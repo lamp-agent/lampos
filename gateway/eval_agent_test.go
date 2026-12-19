@@ -81,7 +81,7 @@ func TestEvalRunsAuthorizedCurrentAgent(t *testing.T) {
 				}
 				var request providers.ChatRequest
 				ep.OnRequest = func(req providers.ChatRequest) { request = req }
-				if err := ep.openReplay(trial, ep.Overrides, nil); err != nil {
+				if err := ep.OpenReplay(trial, ep.Overrides, nil); err != nil {
 					cancel()
 					t.Fatal(err)
 				}

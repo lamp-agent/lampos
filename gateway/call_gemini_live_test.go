@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -105,9 +106,9 @@ func TestManagedCallGeminiLive(t *testing.T) {
 	if len(chunks) != 1 || chunks[0].MIMEType != "audio/pcm;rate=24000" || !bytes.Equal(chunks[0].Data, pcm) {
 		t.Fatal("unexpected upstream microphone input", input)
 	}
-	next := func(want providers.MediaKind) outboundCallFrame {
+	next := func(want providers.MediaKind) calls.OutboundFrame {
 		t.Helper()
-		var event outboundCallFrame
+		var event calls.OutboundFrame
 		if err := wsjson.Read(ctx, client, &event); err != nil || event.Type != want {
 			t.Fatalf("want %s, got %s: %v", want, event.Type, err)
 		}

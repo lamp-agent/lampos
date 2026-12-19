@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
@@ -22,7 +23,7 @@ import (
 
 type testLiveKitWire struct {
 	in   chan realtime.LiveKitPacket
-	out  chan outboundCallFrame
+	out  chan calls.OutboundFrame
 	pcm  chan []byte
 	done chan struct{}
 	once sync.Once
@@ -40,7 +41,7 @@ func (p *testLiveKitWire) Receive(ctx context.Context) (realtime.LiveKitPacket, 
 }
 
 func (p *testLiveKitWire) PublishData(ctx context.Context, raw []byte) error {
-	var f outboundCallFrame
+	var f calls.OutboundFrame
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return err
 	}
@@ -66,7 +67,7 @@ func (p *testLiveKitWire) Close() error {
 	return nil
 }
 
-func (p *testLiveKitWire) next(t *testing.T, ctx context.Context, kind providers.MediaKind) outboundCallFrame {
+func (p *testLiveKitWire) next(t *testing.T, ctx context.Context, kind providers.MediaKind) calls.OutboundFrame {
 	t.Helper()
 	for {
 		select {
@@ -80,10 +81,25 @@ func (p *testLiveKitWire) next(t *testing.T, ctx context.Context, kind providers
 	}
 }
 
-func newLiveKitFixture(t *testing.T, signer *liveKitSigner) (*service, *testLiveKitWire, *callTaskWire, api.Scope) {
+func testRoomSigner(t *testing.T, url, key, secret string) *calls.Signer {
+	t.Helper()
+	cfg := LiveKitConfig{URL: url, KeyEnv: "KEY", SecretEnv: "SECRET"}
+	signer, err := cfg.Signer(func(name string) string {
+		if name == cfg.KeyEnv {
+			return key
+		}
+		return secret
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+func newLiveKitFixture(t *testing.T, address string, signer *calls.Signer) (*service, *testLiveKitWire, *callTaskWire, api.Scope) {
 	t.Helper()
 	owner := api.Scope{TenantID: "private-tenant", UserID: "private-user"}
-	transport := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 32), out: make(chan outboundCallFrame, 32), pcm: make(chan []byte, 32), done: make(chan struct{})}
+	transport := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 32), out: make(chan calls.OutboundFrame, 32), pcm: make(chan []byte, 32), done: make(chan struct{})}
 	model := newCallTaskWire()
 	repo := store.NewMemory()
 	kernel, err := engine.NewProfileFixture(engine.Config{Store: repo, Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) {
@@ -94,8 +110,8 @@ func newLiveKitFixture(t *testing.T, signer *liveKitSigner) (*service, *testLive
 	}
 	key := &access{keys: []credentials{{owner, sha256.Sum256([]byte("person"))}, {api.Scope{TenantID: "other", UserID: owner.UserID}, sha256.Sum256([]byte("other"))}}, signingKey: []byte(strings.Repeat("k", 32))}
 	s := &service{roles: Roles{Gateway: true, Harness: true, Realtime: true}, repo: repo, kernel: kernel, access: key, roomSigner: signer}
-	s.liveKitCalls = newLiveKitCalls(t.Context(), func(_ context.Context, url, token, user string) (realtime.LiveKitMediaTransport, error) {
-		if url != signer.url || token == "" || len(user) != 43 {
+	s.liveKitCalls = calls.NewBridge(t.Context(), func(_ context.Context, url, token, user string) (realtime.LiveKitMediaTransport, error) {
+		if url != address || token == "" || len(user) != 43 {
 			return nil, api.ErrInvalid
 		}
 		return transport, nil
@@ -113,7 +129,8 @@ func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			s, wire, model, owner := newLiveKitFixture(t, &liveKitSigner{"wss://sfu.example.test", "unit-api-key", []byte(strings.Repeat("k", 32))})
+			const address = "wss://sfu.example.test"
+			s, wire, model, owner := newLiveKitFixture(t, address, testRoomSigner(t, address, "unit-api-key", strings.Repeat("k", 32)))
 			handler := s.handler(func() bool { return true })
 			const endpoint = "/v1/realtime/calls"
 			res := requestAPI(t, handler, "POST", endpoint, "person", request, "", 201)
@@ -132,7 +149,7 @@ func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
 			requestAPI(t, handler, "DELETE", endpoint+"/"+access.CallID, "other", "", "", 404)
 			wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.ready"}`)}
 			wire.next(t, ctx, "call.ready")
-			pcm := bytes.Repeat([]byte{30, 0}, liveKitPCMFrame/2)
+			pcm := bytes.Repeat([]byte{30, 0}, calls.LiveKitPCMFrame/2)
 			wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.AudioChunk, Data: pcm}}
 			if e := waitCallEvent(t, ctx, model, providers.AudioChunk); !bytes.Equal(e.Data, pcm) {
 				t.Fatal("input audio changed")
@@ -177,7 +194,7 @@ func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("room remained active after owner hangup")
 			}
-			s.liveKitCalls.close()
+			s.liveKitCalls.Close()
 			window, err := s.repo.Recall(ctx, owner, primary.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -198,8 +215,8 @@ func TestLiveKitManagedCallUsesSharedStreamDriver(t *testing.T) {
 func TestLiveKitResumeAndVisionFallbackRespectMode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	wire := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 8), out: make(chan outboundCallFrame, 4)}
-	peer := &liveKitPeer{wire: wire, controls: callSocketPeer{mode: providers.Voice}}
+	wire := &testLiveKitWire{in: make(chan realtime.LiveKitPacket, 8), out: make(chan calls.OutboundFrame, 4)}
+	peer := calls.NewLiveKitPeer(wire, providers.Voice)
 	wire.in <- realtime.LiveKitPacket{Data: []byte(`{"type":"client.ready"}`)}
 	wire.in <- realtime.LiveKitPacket{VisionUnavailable: true}
 	wire.in <- realtime.LiveKitPacket{Media: providers.RealtimeEvent{Kind: providers.ScreenFrame, Data: []byte("discard")}}

@@ -74,7 +74,7 @@ func (c Config) ValidateStart(roles Roles, getenv func(string) string) error {
 		}
 	}
 	if roles.Realtime && c.LiveKit.URL != "" {
-		if _, err := c.LiveKit.signer(getenv); err != nil {
+		if _, err := c.LiveKit.Signer(getenv); err != nil {
 			return err
 		}
 	}

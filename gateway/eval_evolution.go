@@ -17,6 +17,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	evo "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
 )
@@ -35,7 +36,7 @@ func (e *EvalEnvironment) VerifyArenaIsolation(ctx context.Context, primary *sql
 		return err
 	}
 	// Release the probe transactions before the sweep needs a connection.
-	if err := reapArenaSchemas(ctx, e.db); err != nil {
+	if err := agenteval.ReapArenaSchemas(ctx, e.db); err != nil {
 		return err
 	}
 	e.arenaDBVerified = true
@@ -151,23 +152,21 @@ func (e *EvalEnvironment) ArenaDrivers(catalog registry.Store, cas skills.Bundle
 		if err != nil {
 			return nil, fmt.Errorf("resolve immutable arena skills: %w", err)
 		}
-		opts := e.Trial.Options
-		opts.agent = &source
-		opts.agentSkills = mounted
-		opts.arena = true
-		opts.checkAgent = func(ctx context.Context) error {
+		checkAgent := func(ctx context.Context) error {
 			_, err := authorize(ctx, original.Version)
 			return err
 		}
+		var scratch func(context.Context, api.Scope, registry.Snapshot) (*sql.DB, error)
 		if e.db != nil {
 			if !e.arenaDBVerified {
 				return nil, errors.New("arena PostgreSQL isolation has not been verified")
 			}
-			opts.scratchAgent = func(ctx context.Context, o api.Scope, s registry.Snapshot) (*sql.DB, error) {
+			scratch = func(ctx context.Context, o api.Scope, s registry.Snapshot) (*sql.DB, error) {
 				return e.scratchAgentSchema(ctx, o, s, true)
 			}
 		}
-		return &TrialDriver{Options: opts}, nil
+		opts := agenteval.WithAgent(e.Trial.Options, &source, mounted, checkAgent, scratch)
+		return &TrialDriver{Options: agenteval.ArenaOptions(opts)}, nil
 	}
 }
 
@@ -244,21 +243,4 @@ func sameTrialVersion(a, b registry.Version) bool {
 	}
 	b, ok = normalize(b)
 	return ok && reflect.DeepEqual(a, b)
-}
-
-func (e *EvalTrial) replayCapabilities() (tools, mounts []string) {
-	if e.fixtures != nil {
-		return slices.Clone(e.fixtures.catalog.names), []string{}
-	}
-	tools = slices.Clone(replayTools)
-	mounts = []string{}
-	if e.Options.arena && e.Options.agent != nil {
-		// Only documentation and references are readable; no computer or
-		// skill-script execution handle is attached to a harvested trial.
-		tools = append(tools, "load_skills")
-		for _, skill := range e.Options.agent.Version.MountedSkills {
-			mounts = append(mounts, skill.SkillName)
-		}
-	}
-	return tools, mounts
 }

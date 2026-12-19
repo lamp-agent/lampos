@@ -5,13 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
@@ -54,8 +57,14 @@ func TestPostgresMinIOCallMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := artifacts.CallScope{Owner: owner, SessionID: session.ID, CallID: newUUID(), TurnID: "user-turn", Role: api.User}
-	media := newCallMedia(owner, session.ID, scope.CallID, providers.Video, true, writer)
-	frame, ok, err := media.Input(ctx, cameraFixture(t, color.RGBA{R: 40, G: 90, B: 180, A: 255}))
+	media := calls.NewMedia(owner, session.ID, scope.CallID, providers.Video, true, writer)
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 90, B: 180, A: 255}), image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	frame, ok, err := media.Input(ctx, providers.RealtimeEvent{Kind: providers.VideoFrame, Format: providers.MediaFormat{MIME: "image/jpeg"}, Data: buf.Bytes()})
 	if !ok || err != nil {
 		t.Fatal("camera input", ok, err)
 	}

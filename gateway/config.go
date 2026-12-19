@@ -13,6 +13,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/gateway/channels"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
@@ -24,6 +25,8 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/lamp-agent/lampos/scheduler"
 )
+
+type WebToolsConfig = connectors.WebToolsConfig
 
 type ContextPolicy struct {
 	ActiveToolThreshold int `yaml:"active_tool_threshold"`
@@ -196,7 +199,7 @@ func Load(r io.Reader, getenv func(string) string) (Config, error) {
 			return c, err
 		}
 	}
-	if err := c.LiveKit.validate(); err != nil {
+	if err := c.LiveKit.Validate(); err != nil {
 		return c, err
 	}
 	if v := getenv("LAMP_INTEROP_PUBLIC_ORIGIN"); v != "" {

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,10 +14,12 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
-	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/gateway/authn"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/identity"
 )
+
+type tokenPair = authn.TokenPair
 
 func passwordlessFixture(t *testing.T, local bool) http.Handler {
 	t.Helper()
@@ -80,7 +81,7 @@ func TestLocalPasswordlessBootstrapReturnsOnePrimary(t *testing.T) {
 				Dot     struct{ ID string }
 				Primary sessionInfo `json:"primary_session"`
 			}
-			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &me) != nil || me.User.Tenant != fixtureTenant ||
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &me) != nil || me.User.Tenant != authn.FixtureTenant ||
 				me.User.ID != "handle.alice" || me.Primary.Kind != "PRIMARY_DOT" || me.Primary.ID == "" || me.Primary.DotID != me.Dot.ID {
 				t.Errorf("invalid identity or primary metadata: %d", w.Code)
 				return
@@ -195,10 +196,14 @@ func TestPostgresAuthAcrossReplicas(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer brain.client.CloseIdleConnections()
+		defer brain.HTTP().CloseIdleConnections()
+		keys, err := authn.BootstrapKeys([]BootstrapGrant{{TenantID: owner.TenantID, UserID: owner.UserID, Handle: "rack-user", DataRegion: "sg", TokenEnv: "TICKET"}}, false, map[[32]byte]bool{}, func(string) string { return ticket })
+		if err != nil {
+			t.Fatal(err)
+		}
 		edge := &service{config: cfg, roles: Roles{Gateway: true}, brain: brain, access: &access{
 			userAuthority: authorities[identity.Gateway],
-			bootstrapKeys: []bootstrapCredential{{owner: owner, digest: hash, handle: "rack-user", dataRegion: "sg"}},
+			bootstrapKeys: keys,
 		}}
 		mux := http.NewServeMux()
 		edge.mountPhase4Auth(mux)
@@ -253,37 +258,11 @@ func TestPostgresAuthAcrossReplicas(t *testing.T) {
 		}
 		primary = me.Primary.ID
 	}
-	if _, err := dbs[0].ExecContext(ctx, "UPDATE auth_refresh_grants SET expires_at=now() WHERE digest=decode($1,'hex')", credentialDigest(winner.Refresh)); err != nil {
+	if _, err := dbs[0].ExecContext(ctx, "UPDATE auth_refresh_grants SET expires_at=now() WHERE digest=decode($1,'hex')", authn.CredentialDigest(winner.Refresh)); err != nil {
 		t.Fatal(err)
 	}
 	if w := authRequest(edges[1], "POST", path, input, ""); w.Code != 401 {
 		t.Fatalf("expired refresh status: %d", w.Code)
-	}
-}
-
-type failingBootstrap struct {
-	store.Repository
-	err error
-}
-
-func (r failingBootstrap) EnsureDot(ctx context.Context, owner api.Scope) (harness.Dot, harness.Session, error) {
-	return harness.Dot{}, harness.Session{}, r.err
-}
-
-func TestMemoryBootstrapFailureLeavesTicketUsable(t *testing.T) {
-	ctx := context.Background()
-	auth := newAuthMemory()
-	owner := api.Scope{TenantID: "org", UserID: "alice"}
-	q := authChange{Action: "login", Owner: owner, TicketDigest: credentialDigest("a"), NextDigest: credentialDigest("b")}
-	unavailable := errors.New("storage unavailable")
-	if _, err := auth.change(ctx, q, time.Now(), failingBootstrap{err: unavailable}); !errors.Is(err, unavailable) {
-		t.Fatal(err)
-	}
-	if len(auth.spent) != 0 || len(auth.grants) != 0 {
-		t.Fatal("failed provisioning changed credentials")
-	}
-	if got, err := auth.change(ctx, q, time.Now(), store.NewMemory()); err != nil || got != owner {
-		t.Fatal(got, err)
 	}
 }
 
@@ -301,7 +280,7 @@ func TestPostgresBootstrapRollsBackOnCredentialFailure(t *testing.T) {
 	defer db.Close()
 	owner := api.Scope{TenantID: "test-auth-" + newUUID(), UserID: newUUID()}
 	holder := api.Scope{TenantID: "test-auth-" + newUUID(), UserID: newUUID()}
-	q := authChange{Action: "login", Owner: owner, TicketDigest: credentialDigest(newUUID()), NextDigest: credentialDigest(newUUID())}
+	q := authn.Change{Action: "login", Owner: owner, TicketDigest: authn.CredentialDigest(newUUID()), NextDigest: authn.CredentialDigest(newUUID())}
 	// The final insert will conflict, after the ticket and identity have both been written in the transaction.
 	if _, err := db.ExecContext(ctx, `INSERT INTO auth_refresh_grants(digest,tenant_subject,user_subject,expires_at)
 		VALUES(decode($1,'hex'),$2,$3,now()+interval '1 hour')`, q.NextDigest, holder.TenantID, holder.UserID); err != nil {
@@ -328,7 +307,7 @@ func TestPostgresBootstrapRollsBackOnCredentialFailure(t *testing.T) {
 	if user || spent {
 		t.Fatalf("partial login committed: user=%v spent_ticket=%v", user, spent)
 	}
-	q.NextDigest = credentialDigest(newUUID())
+	q.NextDigest = authn.CredentialDigest(newUUID())
 	if got, err := s.applyAuth(ctx, q); err != nil || got != owner {
 		t.Fatalf("retry: owner=%v err=%v", got, err)
 	}

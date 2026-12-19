@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/api/evolution/controlrpc"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
@@ -93,7 +94,7 @@ func scanEvalJob(row interface{ Scan(...any) error }, details bool) (wire.AgentE
 		if json.Unmarshal(results, &job.Cases) != nil {
 			return wire.AgentEvalJob{}, errEvalUnavailable
 		}
-		if err := projectEvalEventMetrics(&job, suite); err != nil {
+		if err := agenteval.ProjectEvalEventMetrics(&job, suite); err != nil {
 			return wire.AgentEvalJob{}, err
 		}
 	}

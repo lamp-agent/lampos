@@ -22,9 +22,9 @@ const storeFixture = "harness/store/internal/storetest"
 var commands = map[string][]string{
 	"lamp-evolved":     {"api/evolution/controlrpc", "internal/evolved", "pkg/identity", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-app":         {"app", "pkg/telemetry", "pkg/identity", "pkg/lifecycle", "pkg/resilience/host", "pkg/resilience/defcon"},
-	"lamp-gateway":     {"gateway"},
-	"lamp-runtime":     {"gateway"},
-	"lamp-realtime":    {"gateway"},
+	"lamp-gateway":     {"internal/host/gateway"},
+	"lamp-runtime":     {"internal/host/runtime"},
+	"lamp-realtime":    {"internal/host/realtime"},
 	"lamp-scheduler":   {"scheduler"},
 	"lamp-computerd":   {"computer/hands", "computer/cluster", "pkg/telemetry", "pkg/lifecycle", "pkg/resilience/host", "pkg/resilience/defcon"},
 	"lamp-guestd":      {"computer/guestd", "pkg/telemetry", "pkg/lifecycle"},
@@ -32,7 +32,7 @@ var commands = map[string][]string{
 	"lamp-edge":        {"api", "api/edge", "pkg/identity", "computer/edge/exec", "computer/edge/transport", "computer/edge/workspace", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-mcp-worker":  {"pkg/lifecycle", "pkg/telemetry", "pkg/fault"},
 	"lamp-eval":        {"api", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "internal/evalhost", "providers", "pkg/lifecycle", "pkg/telemetry"},
-	"lampd":            {"gateway", "app", "computer/hands", "internal/evolved"},
+	"lampd":            {"internal/host/allinone", "app", "computer/hands", "internal/evolved"},
 }
 
 var layers = map[string][]string{
@@ -56,15 +56,15 @@ var layers = map[string][]string{
 // Each engineering plane has a narrow group of production callers. Listing
 // these edges separately preserves the existing service and protocol boundaries.
 var planeConsumers = map[string][]string{
-	"pkg/crypto/envelope":           {"gateway", "pkg/outbox"},
+	"pkg/crypto/envelope":           {"gateway", "gateway/connectors", "pkg/outbox"},
 	"pkg/resilience":                {"app", "gateway", "harness/engine"},
 	"pkg/resilience/chaos":          {"pkg/resilience", "gateway", "providers", "harness/engine", "harness/store", "harness/artifacts", "app/enrichers", "internal/evalhost"},
-	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "harness/engine", "harness/store/memstore", "harness/store/pgstore", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler", "internal/evalhost"},
+	"pkg/resilience/defcon":         {"pkg/resilience", "pkg/outbox", "harness/durable", "harness/memory", "harness/tools/remote", "app", "app/enrichers", "computer/hands", "computer/lifecycle", "computer/node", "computer/scheduler", "gateway", "gateway/authn", "gateway/connectors", "harness/engine", "harness/store/memstore", "harness/store/pgstore", "providers", "pkg/resilience/defcon/cluster", "pkg/resilience/host", "pkg/telemetry", "scheduler", "internal/evalhost"},
 	"pkg/resilience/defcon/cluster": {"pkg/resilience/host"},
 	"pkg/resilience/host":           {"gateway", "scheduler"},
 	"pkg/boundary":                  {"gateway", "harness/engine", "harness/tools", "providers/internal/model", "providers/mediagen", "providers/openai", "realtime", "internal/evalhost"},
-	"pkg/admission":                 {"app", "computer/hands", "computer/security", "gateway", "gateway/preview"},
-	"pkg/fault":                     {"harness/durable", "app", "computer/hands", "computer/node", "computer/scheduler", "computer/skillcache", "gateway", "gateway/preview", "harness/engine", "harness/store", "harness/store/contracts", "harness/tools/remote", "pkg/admission", "pkg/resilience/chaos", "pkg/resilience/defcon", "pkg/telemetry", "providers", "providers/anthropic", "providers/gemini", "providers/mediagen", "providers/openai", "providers/search", "scheduler/adapters", "scheduler/rpc"},
+	"pkg/admission":                 {"app", "computer/hands", "computer/security", "gateway", "gateway/calls", "gateway/preview"},
+	"pkg/fault":                     {"harness/durable", "app", "computer/hands", "computer/node", "computer/scheduler", "computer/skillcache", "gateway", "gateway/calls", "gateway/internalrpc", "gateway/preview", "harness/engine", "harness/store", "harness/store/contracts", "harness/tools/remote", "pkg/admission", "pkg/resilience/chaos", "pkg/resilience/defcon", "pkg/telemetry", "providers", "providers/anthropic", "providers/gemini", "providers/mediagen", "providers/openai", "providers/search", "scheduler/adapters", "scheduler/rpc"},
 }
 
 func within(path, prefix string) bool {
@@ -193,7 +193,7 @@ func checkImport(t *testing.T, file, pkg, name string) {
 			if !slices.Contains(toolImports[pkg], other) {
 				t.Errorf("%s: undeclared tooling dependency %s", file, other)
 			}
-		} else if strings.HasPrefix(pkg, "gateway/") && !within(other, "gateway") && !within(other, "api") && !slices.Contains(gatewayAdapterImports[pkg], other) {
+		} else if strings.HasPrefix(pkg, "gateway/") && !within(other, "api") && !slices.Contains(gatewayAdapterImports[pkg], other) {
 			t.Errorf("%s: adapter dependency belongs in gateway composition: %s", file, other)
 		} else if pkg == "providers/internal/model" && other == "pkg/lifecycle" {
 			// Validate model deadlines before constructing the network transport.
@@ -241,25 +241,56 @@ var foundationImports = map[string][]string{
 	"pkg/resilience/host":        {"pkg/telemetry"},
 }
 
+// Gateway adapters may use API contracts and these exact dependencies. Explicit
+// sibling edges keep composition in the root even across platform build tags.
 var gatewayAdapterImports = map[string][]string{
-	"gateway/edgeregistry": {"harness"}, // Scoped session reader contract.
+	// Arena fixtures exercise the same tool, egress, and grant checks as live runs.
+	"gateway/agenteval": {
+		"computer/security", "eval", "eval/harvester", "eval/replay", "gateway/connectors", "gateway/internalrpc",
+		"harness", "harness/artifacts", "harness/engine", "harness/plan", "harness/quota", "harness/registry",
+		"harness/security/ifc", "harness/skills", "harness/store", "harness/store/contracts", "harness/tools",
+		"pkg/identity", "pkg/lifecycle", "pkg/pgpool", "pkg/plugin", "providers",
+	},
+	"gateway/authn": {"harness", "harness/store", "pkg/identity"}, // Scoped principals and persistent grants.
+	// The split call driver bridges the media transport to the session and artifact stores.
+	"gateway/calls": {
+		"gateway/internalrpc", "harness", "harness/artifacts", "harness/engine", "harness/memory",
+		"harness/registry", "harness/store/contracts", "pkg/telemetry", "providers", "realtime",
+	},
+	// Outbound tools share authenticated credentials, public web policy and speculative limits.
+	"gateway/connectors": {
+		"computer/security", "computer/security/egress", "gateway/authn", "gateway/channels", "gateway/internalrpc",
+		"gateway/speculative", "harness", "harness/mcp", "harness/registry", "harness/security/ifc",
+		"harness/speculative", "harness/store/contracts", "harness/tools", "harness/tools/vault",
+		"pkg/identity", "pkg/plugin", "pkg/telemetry", "providers", "providers/search", "scheduler/adapters",
+	},
+	"gateway/edgeregistry": {"harness"},                       // Scoped session reader contract.
+	"gateway/internalrpc":  {"pkg/identity", "pkg/telemetry"}, // Signed service requests and trusted trace propagation.
+	"gateway/interop/a2a":  {"gateway/interop"},
+	"gateway/interop/mcp":  {"gateway/interop"},
 	"gateway/preview":      {"pkg/identity"},
 	"gateway/speculative":  {"pkg/telemetry"},
 }
 
 var providerAdapters = map[string][]string{
+	"gateway/connectors":  {"providers/search"}, // Public search tool backend.
 	"gateway":             {"providers/mediagen", "providers/search"},
 	"harness/tools/media": {"providers/mediagen"}, // Operation, request and streaming asset contracts.
 }
 
-// The eval host and its fixtures are libraries reachable only from lamp-eval.
+// Role hosts, the eval host and its fixtures are libraries linked by their commands.
 // Other registered tools are standalone executables outside deployment closures.
 func standaloneTool(pkg string) bool {
 	_, registered := toolImports[pkg]
-	return registered && !within(pkg, "internal/evalhost")
+	return registered && !within(pkg, "internal/evalhost") && !within(pkg, "internal/host")
 }
 
 var toolImports = map[string][]string{
+	"internal/host/gateway":  {"gateway"},
+	"internal/host/runtime":  {"gateway"},
+	"internal/host/realtime": {"gateway"},
+	"internal/host/allinone": {"gateway"},
+
 	"internal/evalhost":              {"api", "api/canvas", "api/hands", "api/outbox", "api/pulse", "api/rewind", "api/traffic", "benchmarks/specialists", "eval", "eval/drills", "eval/replay", "gateway", "harness", "harness/artifacts", "harness/codemode", "harness/engine", "harness/memory", "harness/plan", "harness/quota", "harness/registry", "harness/rewind", "harness/security/ifc", "harness/skills", "harness/store", "harness/swarm", "harness/tools/media", "internal/evalhost/drillfixture", "pkg/identity", "pkg/lifecycle", "pkg/outbox", "pkg/stream", "pkg/telemetry", "providers", "providers/mediagen", "scheduler"},
 	"internal/evalhost/drillfixture": {"api", "harness", "harness/tools/remote"},
 	"internal/buildtool":             {},
@@ -270,14 +301,10 @@ var toolImports = map[string][]string{
 
 type testImport struct{ file, pkg, other string }
 
-func TestPackageBoundaries(t *testing.T) {
-	root := filepath.Join("..", "..")
-	graph := map[string]map[string]bool{}
-	testPackages := map[string]bool{}
-	mains := map[string]bool{}
-	var testImports []testImport
-	var productionFiles, testFiles int
-	err := fs.WalkDir(os.DirFS(root), ".", func(path string, entry fs.DirEntry, err error) error {
+// Walk every build target, including files excluded by the current GOOS.
+func walkGoFiles(t *testing.T, root string, visit func(path, pkg string, test bool) error) error {
+	t.Helper()
+	return fs.WalkDir(os.DirFS(root), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -303,11 +330,22 @@ func TestPackageBoundaries(t *testing.T) {
 			return nil
 		}
 		pkg := filepath.ToSlash(filepath.Dir(path))
+		return visit(path, pkg, strings.HasSuffix(path, "_test.go"))
+	})
+}
+
+func TestPackageBoundaries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	graph := map[string]map[string]bool{}
+	testPackages := map[string]bool{}
+	mains := map[string]bool{}
+	var testImports []testImport
+	var productionFiles, testFiles int
+	err := walkGoFiles(t, root, func(path, pkg string, test bool) error {
 		layer, _, _ := strings.Cut(pkg, "/")
 		if _, ok := layers[layer]; !ok {
 			t.Errorf("%s: unregistered package layer %s", path, layer)
 		}
-		test := strings.HasSuffix(path, "_test.go")
 		standalone := standaloneTool(pkg)
 		mode := parser.ImportsOnly
 		boundary := evolutionBoundary(pkg)
@@ -364,6 +402,9 @@ func TestPackageBoundaries(t *testing.T) {
 				t.Errorf("%s: forbidden store dependency %s", path, name)
 			}
 			other, local := strings.CutPrefix(name, module)
+			if strings.HasPrefix(pkg, "gateway/") && other == "gateway" {
+				t.Errorf("%s: gateway adapters must not import the composition root", path)
+			}
 			if test {
 				if local {
 					testImports = append(testImports, testImport{path, pkg, other})

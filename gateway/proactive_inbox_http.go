@@ -5,10 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 )
@@ -175,11 +175,5 @@ func (s *service) approveInboxItem(ctx context.Context, inbox store.ProactiveInb
 
 func inboxConnectorOverrides(profile engine.HarnessProfile, target string) engine.RunOverrides {
 	off := false
-	o := engine.RunOverrides{ToolNames: []string{}, SkillNames: []string{}, CodeModeEnabled: &off, ComputerAccess: &off}
-	for _, tool := range connectorCatalog {
-		if tool.matchesTarget(target) && slices.Contains(profile.ToolNames, tool.definition.Name) {
-			o.ToolNames = append(o.ToolNames, tool.definition.Name)
-		}
-	}
-	return o
+	return engine.RunOverrides{ToolNames: connectors.InboxTools(profile.ToolNames, target), SkillNames: []string{}, CodeModeEnabled: &off, ComputerAccess: &off}
 }

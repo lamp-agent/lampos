@@ -16,12 +16,13 @@ import (
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/runner"
 	evalstorage "github.com/lamp-agent/lampos/eval/storage"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
 const maxEvalImportBytes = 8 << 20
 
-var errEvalUnavailable = errors.New("evaluation service unavailable")
+var errEvalUnavailable = agenteval.ErrUnavailable
 
 type evalRequest struct {
 	Action    string

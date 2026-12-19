@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	wire "github.com/lamp-agent/lampos/api/evolution"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/pkg/identity"
 )
@@ -66,7 +67,7 @@ func TestCreatorEvalEventMetricsPartialMixedAndHistorical(t *testing.T) {
 		wire.AgentEvalCaseResult{ID: "contradiction", Status: "PASSED", EventDecision: "suppress"},
 	)
 	job.Status = "CANCELED"
-	if err := projectEvalEventMetrics(&job, raw); err != nil {
+	if err := agenteval.ProjectEvalEventMetrics(&job, raw); err != nil {
 		t.Fatal(err)
 	}
 	m := job.EventMetrics
@@ -100,7 +101,7 @@ func TestCreatorEvalEventMetricsUnmeasuredRatesAreNull(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			job, raw := metricJob(t, []wire.AgentSuiteCase{tc.item}, tc.result...)
-			if err := projectEvalEventMetrics(&job, raw); err != nil {
+			if err := agenteval.ProjectEvalEventMetrics(&job, raw); err != nil {
 				t.Fatal(err)
 			}
 			body, err := json.Marshal(job.EventMetrics)
@@ -112,7 +113,7 @@ func TestCreatorEvalEventMetricsUnmeasuredRatesAreNull(t *testing.T) {
 		})
 	}
 	plain, raw := metricJob(t, []wire.AgentSuiteCase{{ID: "text", Prompt: "Hello", Answer: "Hi"}})
-	if err := projectEvalEventMetrics(&plain, raw); err != nil {
+	if err := agenteval.ProjectEvalEventMetrics(&plain, raw); err != nil {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(plain)
@@ -135,12 +136,12 @@ func TestCreatorEvalEventMetricsRejectWrongEvidence(t *testing.T) {
 		job := base
 		job.Cases = append([]wire.AgentEvalCaseResult(nil), base.Cases...)
 		mutate(&job)
-		if err := projectEvalEventMetrics(&job, raw); !errors.Is(err, errEvalUnavailable) || job.EventMetrics != nil {
+		if err := agenteval.ProjectEvalEventMetrics(&job, raw); !errors.Is(err, errEvalUnavailable) || job.EventMetrics != nil {
 			t.Fatal("accepted unbound receipt", err)
 		}
 	}
 	tampered := bytes.Replace(raw, []byte("private-oracle"), []byte("forged"), 1)
-	if err := projectEvalEventMetrics(&base, tampered); !errors.Is(err, errEvalUnavailable) {
+	if err := agenteval.ProjectEvalEventMetrics(&base, tampered); !errors.Is(err, errEvalUnavailable) {
 		t.Fatal("trusted digest without checking suite", err)
 	}
 }
@@ -165,7 +166,7 @@ func TestCreatorEvalWorkerEventMetricsSignedAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	ingress := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{userAuthority: keys[identity.Gateway]}}
 	server := httptest.NewServer(ingress.handler(func() bool { return true }))
 	t.Cleanup(server.Close)

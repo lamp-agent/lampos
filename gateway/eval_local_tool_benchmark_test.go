@@ -12,6 +12,8 @@ import (
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
+	"github.com/lamp-agent/lampos/harness/quota"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/providers"
 )
@@ -53,11 +55,12 @@ func TestLocalModelBusinessTools(t *testing.T) {
 	snap := registry.Snapshot{Definition: registry.Definition{ID: agent, OwnerUserID: "creator", Visibility: registry.Private, Status: registry.Active, Archetype: registry.Companion, LatestVersion: 1},
 		Version: registry.Version{AgentID: agent, Version: 1, SystemPrompt: "Use the matching business tool once per requested ID to look up current codes. Never infer a code. Wait if the user asks you to wait. Reply only with the requested code or codes, in the requested order, without commentary.",
 			RemoteTools: []api.RemoteToolSpec{tool, second}, HarnessDefaults: registry.HarnessDefaults{MaxSteps: 5}}}
-	driver, err := NewTrialDriver(TrialOptions{agent: &snap, creatorTrial: true, DefaultModel: model,
-		checkAgent: func(ctx context.Context) error { return ctx.Err() },
+	opts := TrialOptions{DefaultModel: model,
 		Chat: func(_ context.Context, role providers.Role) (providers.ChatProvider, error) {
 			return clients.registry.ChatFor(role, clients.chat)
-		}})
+		}}
+	opts = agenteval.WithAgent(opts, &snap, nil, func(ctx context.Context) error { return ctx.Err() }, nil)
+	driver, err := NewTrialDriver(agenteval.CreatorOptions(opts, nil, quota.Limits{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

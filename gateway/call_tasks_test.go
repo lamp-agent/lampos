@@ -31,7 +31,9 @@ func newCallTaskWire() *callTaskWire {
 func (p *callTaskWire) Open(context.Context, providers.RealtimeOptions) (providers.RealtimeSession, error) {
 	return p, nil
 }
+
 func (p *callTaskWire) Close() error { return nil }
+
 func (p *callTaskWire) Receive(ctx context.Context) (providers.RealtimeEvent, error) {
 	select {
 	case event := <-p.in:
@@ -40,6 +42,7 @@ func (p *callTaskWire) Receive(ctx context.Context) (providers.RealtimeEvent, er
 		return providers.RealtimeEvent{}, ctx.Err()
 	}
 }
+
 func (p *callTaskWire) Send(ctx context.Context, event providers.RealtimeEvent) error {
 	select {
 	case p.out <- event:
@@ -112,7 +115,7 @@ func TestPrivateCallDispatchesOverSignedRPCAndAnnouncesOnlyWhenIdle(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 
 	model, client := newCallTaskWire(), newCallTaskWire()
 	p := f.hooks.Primary

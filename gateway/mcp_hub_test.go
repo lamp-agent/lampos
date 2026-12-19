@@ -139,7 +139,7 @@ func TestMCPHubSplitExtensionInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	h := mcpHubTestHandler(&service{brain: brain})
 	if got := mcpHubInstalled(t, h, "alice-token"); !slices.Equal(got, []string{"github", "notion"}) {
 		t.Fatal(got)

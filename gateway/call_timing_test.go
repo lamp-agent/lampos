@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
@@ -27,7 +28,7 @@ func TestCallTimeToFirstAudioOnSocketAndHistory(t *testing.T) {
 			return
 		}
 		defer c.CloseNow()
-		peer := &callSocketPeer{conn: c, mode: providers.Voice}
+		peer := calls.NewSocket(c, providers.Voice, false, false)
 		for _, event := range events {
 			if err = peer.Send(r.Context(), event); err != nil {
 				t.Errorf("send: %v", err)

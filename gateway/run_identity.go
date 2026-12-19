@@ -11,6 +11,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/edge"
 	"github.com/lamp-agent/lampos/api/hands"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	agentregistry "github.com/lamp-agent/lampos/harness/registry"
@@ -160,9 +161,9 @@ func (s *service) specialistGrant(ctx context.Context, cfg *engine.Config, paren
 }
 
 func (s *service) configureRunIdentity(cfg *engine.Config) {
-	if s.connectorVault != nil && s.connectorVault.storage != nil {
-		cfg.CaptureConnectorBindings = s.connectorVault.storage.captureBindings
-		cfg.PulseSnapshot = s.readPulseSnapshot
+	if s.connectorVault.RuntimeEnabled() {
+		cfg.CaptureConnectorBindings = s.connectorVault.CaptureBindings
+		cfg.PulseSnapshot = s.connectorVault.ReadPulseSnapshot
 	}
 	s.captureMCPBindings(cfg)
 	if s.config.Edge.Enabled && s.edgeRegistry != nil {
@@ -347,7 +348,7 @@ func (s *service) configureRunIdentity(cfg *engine.Config) {
 			if r.Origin != store.OriginUserTurn || session.AppID != "" {
 				return nil, nil, api.ErrForbidden
 			}
-			ctx = context.WithValue(ctx, inboxConnectorKey{}, inboxConnector{a.TargetConnector, a.TargetAccountLabel})
+			ctx = connectors.WithInboxApproval(ctx, a.TargetConnector, a.TargetAccountLabel)
 		}
 		if r.IsProactive() && session.AppID == "" {
 			// A trigger may have been admitted before a membership change.

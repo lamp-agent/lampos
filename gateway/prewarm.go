@@ -107,11 +107,11 @@ func (s *service) forwardPrewarm(ctx context.Context, q prewarmRequest) error {
 	if s.brain == nil || s.roles.Harness {
 		return s.localPrewarm(ctx, q)
 	}
-	caller := *s.brain
+	caller := s.brain.Client
 	if q.Speech && s.config.authorities[identity.Realtime] != nil {
-		caller.authority = s.config.authorities[identity.Realtime]
+		caller = caller.WithAuthority(s.config.authorities[identity.Realtime])
 	}
-	body, err := caller.post(ctx, "Prewarm", q)
+	body, err := caller.Post(ctx, "Prewarm", q)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func (s *service) admitRuntimeHint(ctx context.Context, o api.Scope) bool {
 	key := ownerkeys.Prewarm(o)
 	fast, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer stop()
-	return cacheOwnerValue(fast, s.cache, key, "1", speculative.Debounce, true)
+	return speculative.CacheOwnerValue(fast, s.cache, key, "1", speculative.Debounce, true)
 }
 
 func (s *service) localPrewarm(ctx context.Context, q prewarmRequest) error {

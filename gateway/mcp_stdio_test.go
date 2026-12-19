@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/mcp"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
@@ -102,7 +103,7 @@ func TestMCPStdioSampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reg.(*mcpComposite).remote.Close()
+	defer reg.(*connectors.MCPComposite).Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = telemetry.Extract(ctx, http.Header{"Traceparent": {interopTraceParent}, "Tracestate": {interopTraceState}, "Baggage": {"private=local"}})

@@ -278,7 +278,7 @@ func TestPostgresTelemetryWaterfall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(brain.client.CloseIdleConnections)
+		t.Cleanup(brain.HTTP().CloseIdleConnections)
 		gw := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{userAuthority: keys[identity.Gateway]}}
 		gatewayServer := httptest.NewServer(gw.handler(ready))
 		t.Cleanup(gatewayServer.Close)

@@ -7,8 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"image"
-	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
@@ -110,7 +109,7 @@ func exerciseManagedCall(t *testing.T, split bool) {
 	audio := []byte{0xff, 0xd8, 1, 0} // Still PCM even when its first two bytes look like JPEG.
 	write(websocket.MessageBinary, audio)
 	kind, header, err := c.Read(ctx)
-	var metadata outboundCallFrame
+	var metadata calls.OutboundFrame
 	if err != nil || kind != websocket.MessageText || json.Unmarshal(header, &metadata) != nil || metadata.Type != providers.AudioChunk || !metadata.Binary || len(metadata.Data) != 0 {
 		t.Fatal("binary audio header", string(header), err)
 	}
@@ -139,89 +138,10 @@ func exerciseManagedCall(t *testing.T, split bool) {
 	}
 }
 
-func TestCallClientPlaybackAndMode(t *testing.T) {
-	p := &callSocketPeer{managed: true, mode: providers.Voice}
-	receive := func(input string) (providers.RealtimeEvent, error) {
-		return p.receiveManaged(t.Context(), websocket.MessageText, []byte(input))
-	}
-	for _, tc := range []struct {
-		body string
-		kind providers.MediaKind
-	}{
-		{`{"type":"client.set_mode","mode":"VIDEO_CALL"}`, providers.SetMode},
-		{`{"type":"client.playback","turn_id":"item","played_audio_ms":40}`, providers.PlaybackAck},
-		{`{"type":"client.barge_in","turn_id":"item","played_audio_ms":80}`, providers.Interrupt},
-	} {
-		e, err := receive(tc.body)
-		if err != nil || e.Kind != tc.kind {
-			t.Fatal(e, err)
-		}
-		if e.Kind == providers.Interrupt && (e.Offset != 80*time.Millisecond || e.TurnID != "item") {
-			t.Fatal(e)
-		}
-	}
-	if p.mode != providers.Video {
-		t.Fatal("video toggle lost")
-	}
-	for _, input := range []string{`{"type":"client.playback","played_audio_ms":1}`, `{"type":"client.barge_in","played_audio_ms":-1}`, `{"type":"client.set_mode","mode":"unknown"}`, `{"type":"client.playback","turn_id":"item","played_audio_ms":10,"role":"user"}`} {
-		if _, err := receive(input); err == nil {
-			t.Fatal("accepted", input)
-		}
-	}
-}
-
-func TestCallBinaryJPEGDoesNotConsumeNextAudio(t *testing.T) {
-	var frame bytes.Buffer
-	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 4, 4)), nil); err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.CloseNow()
-		p := &callSocketPeer{conn: conn, mode: providers.Voice, managed: true}
-		events := []providers.MediaKind{providers.SetMode, providers.ScreenFrame, providers.AudioChunk}
-		for _, want := range events {
-			event, err := p.Receive(r.Context())
-			if err != nil || event.Kind != want || (want == providers.ScreenFrame && !bytes.Equal(event.Data, frame.Bytes())) {
-				t.Errorf("decoded %s, wanted %s: %v", event.Kind, want, err)
-				return
-			}
-		}
-		_ = conn.Close(websocket.StatusNormalClosure, "finished")
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.CloseNow()
-	for _, part := range []struct {
-		kind websocket.MessageType
-		data []byte
-	}{
-		{websocket.MessageText, []byte(`{"type":"client.set_mode","mode":"VIDEO_CALL"}`)},
-		{websocket.MessageText, []byte(`{"type":"client.binary","kind":"screen.frame","mime":"image/jpeg"}`)},
-		{websocket.MessageBinary, frame.Bytes()},
-		{websocket.MessageBinary, []byte{0xff, 0xd8}},
-	} {
-		if err := conn.Write(ctx, part.kind, part.data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, _, err = conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
-		t.Fatal("incomplete binary image sequence", err)
-	}
-}
-
 func TestScopedLiveKitCallJWT(t *testing.T) {
 	secret := strings.Repeat("k", 32)
 	cfg := LiveKitConfig{URL: "wss://rtc.example.test", KeyEnv: "KEY", SecretEnv: "SECRET"}
-	signer, err := cfg.signer(func(key string) string {
+	signer, err := cfg.Signer(func(key string) string {
 		if key == "SECRET" {
 			return secret
 		}
@@ -231,7 +151,7 @@ func TestScopedLiveKitCallJWT(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := api.Scope{TenantID: "private-tenant", UserID: "private-user"}
-	s, _, _, _ := newLiveKitFixture(t, signer)
+	s, _, _, _ := newLiveKitFixture(t, cfg.URL, signer)
 	rec := httptest.NewRecorder()
 	s.createCall(rec, httptest.NewRequest("POST", "/", strings.NewReader(`{"mode":"VIDEO_CALL","transport":"livekit"}`)), o)
 	var grant callAccess

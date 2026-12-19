@@ -18,6 +18,7 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v3"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	agentreg "github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/identity"
@@ -54,7 +55,7 @@ func TestPostgresOIDCThroughSplitGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	idp, registerCode := mockGatewayOIDC(t)
 	cfg.OIDC.Providers = []OIDCProviderConfig{{
 		ID: "corp", Issuer: idp, ClientID: "lamp", ClientSecretEnv: "TEST_OIDC_SECRET",
@@ -82,13 +83,13 @@ func TestPostgresOIDCThroughSplitGateway(t *testing.T) {
 			t.Fatalf("invalid OIDC browser redirect: HTTP %d", resp.Code)
 		}
 		q := target.Query()
-		if q.Get("code_challenge_method") != "S256" || !validOAuthNonce(q.Get("state")) || !validOAuthNonce(q.Get("nonce")) || !validOAuthNonce(q.Get("code_challenge")) {
+		if q.Get("code_challenge_method") != "S256" || !connectors.ValidOAuthNonce(q.Get("state")) || !connectors.ValidOAuthNonce(q.Get("nonce")) || !connectors.ValidOAuthNonce(q.Get("code_challenge")) {
 			t.Fatal("missing PKCE challenge or flow binding")
 		}
 		proof := cookies[0].Value
 		state := q.Get("state")
-		key := "lamp:oauth-state:v1:oidc:" + oauthStateKey(state, proof)
-		if ttl, err := cache.PTTL(t.Context(), key).Result(); err != nil || ttl <= 0 || ttl > oauthStateTTL {
+		key := "lamp:oauth-state:v1:oidc:" + connectors.OAuthStateKey(state, proof)
+		if ttl, err := cache.PTTL(t.Context(), key).Result(); err != nil || ttl <= 0 || ttl > connectors.OAuthStateTTL {
 			t.Fatalf("OIDC state has unexpected TTL %s: %v", ttl, err)
 		}
 		t.Cleanup(func() {

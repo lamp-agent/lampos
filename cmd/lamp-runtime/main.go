@@ -4,9 +4,9 @@ package main
 import (
 	"os"
 
-	"github.com/lamp-agent/lampos/gateway"
+	"github.com/lamp-agent/lampos/internal/host/runtime"
 )
 
 func main() {
-	os.Exit(gateway.RuntimeMain(os.Args[1:]))
+	os.Exit(runtime.Run(os.Args[1:]))
 }

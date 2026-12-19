@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/tools/vault"
 	"github.com/lamp-agent/lampos/pkg/lifecycle"
 	"github.com/lamp-agent/lampos/pkg/pgpool"
@@ -175,7 +176,7 @@ AND (SELECT count(*)=1 FROM user_oauth_connections WHERE provider='google' AND a
 AND (SELECT count(*)=1 FROM triggers WHERE snapshot IS NULL AND status='ACTIVE')`)
 	var checkpoint []byte
 	check(db.QueryRowContext(ctx, `SELECT checkpoint FROM agent_runs WHERE status='WAITING_APPROVAL'`).Scan(&checkpoint))
-	if err := (&connectorStore{db: db}).checkRunGrant(ctx, vault.Request{Provider: "google"}, checkpoint); !errors.Is(err, api.ErrForbidden) {
+	if err := connectors.CheckRunGrant(ctx, db, vault.Request{Provider: "google"}, checkpoint); !errors.Is(err, api.ErrForbidden) {
 		t.Fatalf("legacy approval should be refused, got %v", err)
 	}
 	run(`UPDATE owner_mcp_servers SET generation=gen_random_uuid();

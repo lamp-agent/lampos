@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	wirecanvas "github.com/lamp-agent/lampos/api/canvas"
 	"github.com/lamp-agent/lampos/api/sse"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -162,7 +163,7 @@ func journalFailure(lastError string, e *fault.Envelope) error {
 	if e == nil || e.Code != f.Error() || e.Category != f.Category() {
 		return cause
 	}
-	return brainFailure{Code: e.Code, Category: e.Category, Status: f.HTTPStatus(), Field: e.Field, RetryAfterSeconds: e.RetryAfterSeconds, TraceID: e.TraceID}
+	return brainFailure(internalrpc.FromEnvelope(*e, f.HTTPStatus()))
 }
 
 func completedRunError(code string) error {

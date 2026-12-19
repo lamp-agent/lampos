@@ -25,7 +25,7 @@ func signedTurnGateway(t *testing.T, origin string, authority *identity.Authorit
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	keys := &access{}
 	for _, principal := range []struct{ tenant, token string }{{"tenant-a", "alice-secret"}, {"tenant-b", "bob-secret"}} {
 		keys.keys = append(keys.keys, credentials{

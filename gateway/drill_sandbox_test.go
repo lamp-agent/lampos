@@ -17,6 +17,7 @@ import (
 	"github.com/lamp-agent/lampos/api/ownerkeys"
 	"github.com/lamp-agent/lampos/api/s3"
 	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -132,7 +133,7 @@ func TestDrillPrewarmAndWebCannotReachLiveAdapters(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s service
-	var web *webTools
+	var web *connectors.WebTools
 	for _, target := range []api.Scope{owner, {TenantID: "live", UserID: "user"}} {
 		q := prewarmRequest{Owner: target, SessionID: "session"}
 		if err := s.forwardPrewarm(ctx, q); !errors.Is(err, api.ErrForbidden) {
@@ -141,7 +142,7 @@ func TestDrillPrewarmAndWebCannotReachLiveAdapters(t *testing.T) {
 		if err := s.localPrewarm(ctx, q); !errors.Is(err, api.ErrForbidden) {
 			t.Fatal(err)
 		}
-		if _, err := web.invoke(ctx, target, providers.ToolCall{Name: "web_search"}); !errors.Is(err, api.ErrForbidden) {
+		if _, err := web.Invoke(ctx, target, providers.ToolCall{Name: "web_search"}); !errors.Is(err, api.ErrForbidden) {
 			t.Fatal(err)
 		}
 	}

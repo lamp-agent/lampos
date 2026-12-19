@@ -79,7 +79,7 @@ func TestFaultContractAcrossSignedTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(brain.client.CloseIdleConnections)
+			t.Cleanup(brain.HTTP().CloseIdleConnections)
 			const token = "plane-fixture-token"
 			edge := service{roles: Roles{Gateway: true}, brain: brain, access: &access{keys: []credentials{{owner: owner, digest: sha256.Sum256([]byte(token))}}}}
 			front := edge.handler(func() bool { return true })

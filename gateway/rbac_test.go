@@ -11,31 +11,11 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/authn"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/identity"
 )
-
-func TestOrganizationRoleRankAndConfiguration(t *testing.T) {
-	for rank, role := range []string{"OWNER", "viewer", "member", "admin", "owner"} {
-		if actual := orgRoleRank(role); actual != rank {
-			t.Errorf("%q rank = %d, want %d", role, actual, rank)
-		}
-	}
-	cfg := Config{Storage: StorageConfig{Driver: "memory"}, OrganizationRBAC: OrganizationRBACConfig{Enabled: true}}
-	if cfg.validateOrganizationRBAC() == nil {
-		t.Fatal("organization RBAC enabled without PostgreSQL")
-	}
-	cfg.Storage.Driver = "postgres"
-	cfg.OrganizationRBAC.Bootstrap = []OrganizationBootstrap{{TenantID: "tenant", UserID: "first"}, {TenantID: "tenant", UserID: "second"}}
-	if cfg.validateOrganizationRBAC() == nil {
-		t.Fatal("multiple first owners accepted for one tenant")
-	}
-	cfg.OrganizationRBAC.Bootstrap = cfg.OrganizationRBAC.Bootstrap[:1]
-	if err := cfg.validateOrganizationRBAC(); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestOrganizationRBACThroughPublicGateway(t *testing.T) {
 	dsn := os.Getenv("LAMP_TEST_POSTGRES_DSN")
@@ -135,8 +115,8 @@ func TestOrganizationRBACThroughPublicGateway(t *testing.T) {
 	call("owner", "PUT", members+"/owner", `{"role":"admin"}`, 409)
 	page := call("viewer", "GET", members+"?limit=1", "", 200)
 	var got struct {
-		Items []organizationMember `json:"items"`
-		Next  string               `json:"next_cursor"`
+		Items []authn.OrganizationMember `json:"items"`
+		Next  string                     `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(page.Body.Bytes(), &got); err != nil || len(got.Items) != 1 || got.Items[0].UserID != "admin" || got.Next != "admin" {
 		t.Fatalf("first page = %+v, err = %v", got, err)
@@ -149,7 +129,7 @@ func TestOrganizationRBACThroughPublicGateway(t *testing.T) {
 	results := make(chan error, 2)
 	for _, name := range []string{"owner", "admin"} {
 		go func() {
-			_, err := runtime.organizationControl(t.Context(), organizationRequest{
+			_, err := runtime.organizations().Control(t.Context(), authn.OrganizationRequest{
 				Owner: actors[name], ID: "acme", Action: "put", UserID: name, Role: "member",
 			})
 			results <- err

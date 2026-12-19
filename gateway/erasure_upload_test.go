@@ -63,7 +63,7 @@ func TestErasureRechecksUploadsAfterBodyRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uploads.Add(1)
 	}))
@@ -163,7 +163,7 @@ func TestErasureUploadStorageBindingAcrossGatewayAndRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	owner := api.Scope{TenantID: newUUID(), UserID: newUUID()}
 	auth := &access{keys: []credentials{{owner: owner, digest: sha256.Sum256([]byte("user-token"))}}}
 	gw := &service{access: auth, roles: Roles{Gateway: true}, brain: brain}

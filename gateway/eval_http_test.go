@@ -53,7 +53,7 @@ func newEvalHTTPFixture(t *testing.T) *evalHTTPFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(brain.client.CloseIdleConnections)
+	t.Cleanup(brain.HTTP().CloseIdleConnections)
 	edge := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{userAuthority: keys[identity.Gateway]}}
 	server := httptest.NewServer(edge.handler(func() bool { return true }))
 	t.Cleanup(server.Close)

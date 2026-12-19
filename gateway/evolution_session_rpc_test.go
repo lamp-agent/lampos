@@ -26,7 +26,7 @@ func TestRealtimeSessionRegistryRPCChecksAssignmentAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(client.client.CloseIdleConnections)
+	t.Cleanup(client.HTTP().CloseIdleConnections)
 	lookup := remoteAgentRegistry{brain: client}
 	ctx := t.Context()
 	owner := api.Scope{TenantID: "blue", UserID: "same-subject"}

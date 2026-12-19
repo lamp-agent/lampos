@@ -200,7 +200,7 @@ func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply
 				return out, err
 			}
 			if s.outboundMCP != nil {
-				s.outboundMCP.remote.Revoke(q.Owner, q.PackageID)
+				s.outboundMCP.Revoke(q.Owner, q.PackageID)
 			}
 			return out, nil
 		}
@@ -299,20 +299,20 @@ func (s *service) localMCPHub(ctx context.Context, q pluginRequest) (pluginReply
 		case installed[e.ID]:
 			state.Status = "extension_only"
 		}
-		if cfg.OAuth != nil && state.CanActivate && s.connectorVault != nil && s.connectorVault.storage != nil {
+		if cfg.OAuth != nil && state.CanActivate && s.connectorVault.RuntimeEnabled() {
 			if accounts == nil {
-				accounts, err = s.connectorVault.storage.list(ctx, q.Owner)
+				accounts, err = s.connectorVault.List(ctx, q.Owner)
 				if err != nil {
 					return out, err
 				}
 			}
-			p := s.connectorVault.providers[mcpProviderID(cfg.Name)]
+			p, _ := s.connectorVault.MCPProvider(cfg.Name)
 			state.OAuthProvider, state.OAuthScopes = p.Provider, p.Scopes
 			current := false
 			for _, row := range accounts {
 				if row.Provider == p.Provider && row.Status == "ACTIVE" {
 					state.OAuthConnection = row.ID
-					current = p.matchesMCP(row)
+					current = s.connectorVault.MatchesMCP(cfg.Name, row)
 				}
 			}
 			if !current {

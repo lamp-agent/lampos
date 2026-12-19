@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -92,8 +93,8 @@ func TestMCPHubActivatesAndRevokesAgentTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.outboundMCP = tools.(*mcpComposite)
-			defer s.outboundMCP.remote.Close()
+			s.outboundMCP = tools.(*connectors.MCPComposite)
+			defer s.outboundMCP.Close()
 			cfg := engine.Config{Store: s.repo, Durable: s.runs, Agents: s.agents, Tools: tools, RunPollInterval: 15 * time.Millisecond,
 				Primary: engine.DefaultPrimaryProfile(), Worker: engine.DefaultWorkerProfile(),
 				ApprovalTools: []string{"mcp_" + name + "__lookup"},
@@ -148,7 +149,7 @@ func TestMCPHubActivatesAndRevokesAgentTools(t *testing.T) {
 			var saved mcpHubEntry
 			client.request("POST", path, "", map[string]any{"agent_ids": []string{"reader"}}, &saved, 200)
 			if authorize != nil {
-				if saved.Status != "needs_oauth" || saved.OAuthProvider != mcpProviderID(name) || saved.OAuthConnection != "" {
+				if saved.Status != "needs_oauth" || saved.OAuthProvider != connectors.MCPProviderID(name) || saved.OAuthConnection != "" {
 					t.Fatal(saved)
 				}
 				other := splitAgentClient{t, h.URL + agentAPIPrefix, "other-tenant"}

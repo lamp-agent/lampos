@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
@@ -22,7 +23,7 @@ func TestCallTaskRPCRequiresCurrentAgent(t *testing.T) {
 		agent           string
 		version, status int
 	}{{"", 0, 400}, {parent.AgentID, 0, 400}, {"other-agent", parent.AgentVersion, 403}, {parent.AgentID, parent.AgentVersion + 1, 403}} {
-		req := callTaskRequest{Owner: owner, ParentID: parent.ID, ChildID: "child", AgentID: tc.agent, AgentVersion: tc.version}
+		req := calls.TaskRequest{Owner: owner, ParentID: parent.ID, ChildID: "child", AgentID: tc.agent, AgentVersion: tc.version}
 		payload, err := json.Marshal(req)
 		if err != nil {
 			t.Fatal(err)

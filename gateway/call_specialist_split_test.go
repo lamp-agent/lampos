@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/gateway/speculative"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
@@ -160,14 +161,13 @@ func TestSplitSpecialistCall(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(c.client.CloseIdleConnections)
+				t.Cleanup(c.HTTP().CloseIdleConnections)
 				return c
 			}
 			remote := client(identity.Realtime)
 			local := store.NewMemory()
-			projected := memoryCallStore{remoteWindowStore{local, remote}}
+			projected, mediaArchive := newCallFixture(remoteWindowStore{local, remote})
 			model := newCallTaskWire()
-			mediaArchive := memoryCallArtifacts{Store: artifacts.NewMemoryWithSessions(projected), brain: remote}
 			phone, err := engine.New(engine.Config{Store: projected, Admission: projected, Agents: remoteAgentRegistry{remote}, MemoryForSession: remote.callMemoryForSession, Skills: skillset, Artifacts: mediaArchive, Chat: cfg.Chat,
 				Primary: cfg.Primary, Worker: cfg.Worker, SpawnRemote: remote.spawn, CallTaskLookup: remote.callTaskStatus,
 				Realtime: func(context.Context, providers.Role) (providers.RealtimeProvider, error) { return model, nil }})
@@ -192,7 +192,7 @@ func TestSplitSpecialistCall(t *testing.T) {
 			}
 			defer conn.CloseNow()
 			audio := []byte{1, 0, 3, 0}
-			if err := wsjson.Write(ctx, conn, inboundCallFrame{Type: providers.AudioChunk, Data: audio, MIME: "audio/pcm"}); err != nil {
+			if err := wsjson.Write(ctx, conn, calls.InboundFrame{Type: providers.AudioChunk, Data: audio, MIME: "audio/pcm"}); err != nil {
 				t.Fatal(err)
 			}
 			waitCallEvent(t, ctx, model, providers.AudioChunk)
@@ -271,7 +271,7 @@ func TestSplitSpecialistCall(t *testing.T) {
 				t.Fatalf("bad child provenance: %+v %v", child, err)
 			}
 			scope := artifacts.CallScope{Owner: f.root.Owner, SessionID: f.root.ID, CallID: grant.CallID, TurnID: "spoken", Role: api.User}
-			_, wav, err := edge.brain.readCallMedia(ctx, callMediaQuery{Scope: scope, URI: final.Media[0].URI})
+			_, wav, err := calls.ReadMedia(ctx, edge.brain.Client, calls.MediaQuery{Scope: scope, URI: final.Media[0].URI})
 			if err != nil || !bytes.Equal(wav, callWAV(audio)) {
 				t.Fatal("edge could not read authoritative audio", err)
 			}
@@ -301,14 +301,14 @@ func TestMemoryCallAdmissionScopesReplayAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.client.CloseIdleConnections()
-	writer := memoryCallStore{remoteWindowStore{brain: client}}
+	defer client.HTTP().CloseIdleConnections()
+	writer, _ := newCallFixture(remoteWindowStore{brain: client})
 	wrong, err := newBrainClient(server.URL, "", f.keys[identity.Computerd])
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer wrong.client.CloseIdleConnections()
-	refused := memoryCallStore{remoteWindowStore{brain: wrong}}
+	defer wrong.HTTP().CloseIdleConnections()
+	refused, _ := newCallFixture(remoteWindowStore{brain: wrong})
 	if err := refused.WithSessionWrite(ctx, f.root.Owner, f.root.ID, func(context.Context) error { t.Fatal("computerd acquired a call writer"); return nil }); err == nil {
 		t.Fatal("unsigned role check")
 	}

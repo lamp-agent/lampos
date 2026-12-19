@@ -10,18 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lamp-agent/lampos/gateway/calls"
 	"github.com/lamp-agent/lampos/pkg/admission"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
 
-func callProxyTarget(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("realtime_url requires an HTTP service address")
-	}
-	return u, nil
-}
+func callProxyTarget(raw string) (*url.URL, error) { return calls.ProxyTarget(raw) }
 
 func (s *service) proxyCall(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("call_id")

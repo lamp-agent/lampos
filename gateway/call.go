@@ -1,23 +1,21 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/coder/websocket"
-
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/calls"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/engine"
+	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/admission"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/providers"
@@ -25,22 +23,23 @@ import (
 )
 
 const (
-	callProtocol   = "lamp.v1"
-	ticketPrefix   = "lamp.ticket."
-	ticketLifetime = realtime.JoinWindow
-	maxAudioBytes  = 48000 // One second of 24 kHz mono, signed little-endian PCM16.
-	maxImageBytes  = 1 << 20
-	maxSignalBytes = ((maxImageBytes+2)/3)*4 + 2048
+	callProtocol     = "lamp.v1"
+	ticketPrefix     = "lamp.ticket."
+	ticketLifetime   = realtime.JoinWindow
+	liveKitStartPath = calls.LiveKitStartPath
 )
 
+type LiveKitConfig = calls.LiveKitConfig
+type callTicket = calls.Ticket
+
 type callAccess struct {
-	CallID          string       `json:"call_id"`
-	Token           string       `json:"token"`
-	SignalingURL    string       `json:"signaling_url"`
-	ExpiresAt       time.Time    `json:"expires_at"`
-	Transport       string       `json:"transport,omitempty"`
-	SyncCallContext *bool        `json:"sync_call_context,omitempty"`
-	LiveKit         *liveKitRoom `json:"livekit,omitempty"`
+	CallID          string             `json:"call_id"`
+	Token           string             `json:"token"`
+	SignalingURL    string             `json:"signaling_url"`
+	ExpiresAt       time.Time          `json:"expires_at"`
+	Transport       string             `json:"transport,omitempty"`
+	SyncCallContext *bool              `json:"sync_call_context,omitempty"`
+	LiveKit         *calls.LiveKitRoom `json:"livekit,omitempty"`
 }
 
 func callProblem(w http.ResponseWriter, status int, code string) {
@@ -48,15 +47,7 @@ func callProblem(w http.ResponseWriter, status int, code string) {
 }
 
 func decodeCallJSON(r io.Reader, dst any) error {
-	d := json.NewDecoder(r)
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return err
-	}
-	if err := d.Decode(new(json.RawMessage)); err != io.EOF {
-		return api.ErrInvalid
-	}
-	return nil
+	return internalrpc.DecodeStrict(r, dst)
 }
 
 func callAddress(base, id string) (string, error) {
@@ -185,7 +176,7 @@ func (s *service) prepareCall(ctx context.Context, primary harness.Session, mode
 		if ticket.LiveKit {
 			room, err := s.startLiveKit(ctx, ticket, token)
 			if err != nil {
-				s.leaveCallRoom(ticket)
+				calls.LeaveRoom(&s.callRooms, ticket)
 				return callAccess{}, 503, "livekit_unavailable"
 			}
 			grant.LiveKit = &room
@@ -269,11 +260,10 @@ func (s *service) callSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(maxSignalBytes)
-	mode := ticket.callMode()
-	peer := &callSocketPeer{conn: conn, mode: mode, managed: ticket.Managed, binaryAudio: ticket.BinaryAudio}
+	mode := ticket.Mode()
+	peer := calls.NewSocket(conn, mode, ticket.Managed, ticket.BinaryAudio)
 	defer peer.Close()
-	ctx, cancel := context.WithDeadline(r.Context(), ticket.activeDeadline())
+	ctx, cancel := context.WithDeadline(r.Context(), ticket.ActiveDeadline())
 	defer cancel()
 	defer s.watchCallOrg(ctx, cancel, ticket.Owner)()
 	if ticket.Managed {
@@ -282,55 +272,24 @@ func (s *service) callSocket(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusPolicyViolation, "call unavailable")
 			return
 		}
-		defer s.leaveCallRoom(ticket)
-		defer s.watchCallRoom(ctx, cancel, ticket)()
+		defer calls.LeaveRoom(&s.callRooms, ticket)
+		defer calls.WatchRoom(ctx, cancel, &s.callRooms, ticket)()
 	}
 	if err := s.runCall(ctx, ticket, peer); err != nil {
 		_ = peer.CloseWithError(err)
 	}
 }
 
-func (s *service) leaveCallRoom(ticket callTicket) {
-	done, stop := context.WithTimeout(context.Background(), 2*time.Second)
-	defer stop()
-	_ = s.callRooms.Leave(done, ticket.Owner, ticket.CallID)
-}
-
-func (s *service) watchCallRoom(ctx context.Context, cancel context.CancelFunc, ticket callTicket) func() {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.callRooms.Watch(ctx, cancel, ticket.Owner, ticket.CallID)
-	}()
-	return func() { cancel(); <-done }
-}
-
-func (t callTicket) callMode() providers.CallMode {
-	if t.Vision {
-		return providers.Video
-	}
-	return providers.Voice
-}
-
-func (t callTicket) activeDeadline() time.Time {
-	now := time.Now()
-	limit := now.Add(realtime.MaxCallDuration)
-	if t.ActiveUntil > 0 {
-		return now.Add(min(time.Until(time.UnixMilli(t.ActiveUntil)), realtime.MaxCallDuration))
-	}
-	return limit
-}
-
 func (s *service) runCall(ctx context.Context, ticket callTicket, peer providers.RealtimeSession) error {
-	mode := ticket.callMode()
+	mode := ticket.Mode()
 	syncCall := s.config.SyncCallContext
 	if ticket.Sync != nil {
 		syncCall = *ticket.Sync
 	}
 	pcm := providers.MediaFormat{MIME: "audio/pcm", SampleRateHz: 24000, Channels: 1}
-	media := newCallMedia(ticket.Owner, ticket.SessionID, ticket.CallID, mode, syncCall, s.artifacts)
+	media := calls.NewMedia(ticket.Owner, ticket.SessionID, ticket.CallID, mode, syncCall, s.artifacts)
 	session := harness.Session{Owner: ticket.Owner, ID: ticket.SessionID}
-	media.warmSpeech = realtime.NewSpeechWarmup(ctx, func(hint context.Context) {
+	media.WarmSpeech = realtime.NewSpeechWarmup(ctx, func(hint context.Context) {
 		s.prewarmSpeech(hint, session)
 	})
 	request := engine.CallRequest{
@@ -343,223 +302,83 @@ func (s *service) runCall(ctx context.Context, ticket callTicket, peer providers
 	return driver.Run(ctx, request, peer)
 }
 
-type inboundCallFrame struct {
-	Type         providers.MediaKind `json:"type"`
-	Data         []byte              `json:"data,omitempty"`
-	MIME         string              `json:"mime,omitempty"`
-	SampleRateHz int                 `json:"sample_rate_hz,omitempty"`
-	Channels     int                 `json:"channels,omitempty"`
-}
-
-func parseCallFrame(raw []byte, mode providers.CallMode) (providers.RealtimeEvent, error) {
-	var f inboundCallFrame
-	if len(raw) > maxSignalBytes || !utf8.Valid(raw) || decodeCallJSON(bytes.NewReader(raw), &f) != nil {
-		return providers.RealtimeEvent{}, api.ErrInvalid
+func (s *service) endCall(w http.ResponseWriter, r *http.Request, owner api.Scope) {
+	id := r.PathValue("call_id")
+	if !validCallID(id) {
+		fail(w, store.ErrNotFound)
+		return
 	}
-	return callMediaEvent(f, mode)
-}
-
-func callMediaEvent(f inboundCallFrame, mode providers.CallMode) (providers.RealtimeEvent, error) {
-	var format providers.MediaFormat
-	switch f.Type {
-	case providers.AudioChunk:
-		if len(f.Data) == 0 || len(f.Data) > maxAudioBytes || len(f.Data)%2 != 0 ||
-			(f.MIME != "" && f.MIME != "audio/pcm" && f.MIME != "audio/pcm16") ||
-			(f.SampleRateHz != 0 && f.SampleRateHz != 24000) || (f.Channels != 0 && f.Channels != 1) {
-			return providers.RealtimeEvent{}, api.ErrInvalid
+	if err := s.callRooms.Leave(r.Context(), owner, id); err != nil {
+		if errors.Is(err, realtime.ErrRoomNotFound) {
+			fail(w, store.ErrNotFound)
+		} else {
+			callProblem(w, 503, "call_registry_unavailable")
 		}
-		format = providers.MediaFormat{MIME: "audio/pcm", SampleRateHz: 24000, Channels: 1}
-	case providers.VideoFrame, providers.ScreenFrame:
-		if mode != providers.Video || len(f.Data) == 0 || len(f.Data) > maxImageBytes || f.SampleRateHz != 0 || f.Channels != 0 {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-		image, err := realtime.InspectVisionFrame(f.Data, f.MIME)
-		if err != nil {
-			return providers.RealtimeEvent{}, err
-		}
-		format = providers.MediaFormat{MIME: image.MIME()}
-	case providers.Interrupt, providers.CommitAudio:
-		if len(f.Data) != 0 || f.MIME != "" || f.SampleRateHz != 0 || f.Channels != 0 {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-	default:
-		return providers.RealtimeEvent{}, api.ErrForbidden
+		return
 	}
-	return providers.RealtimeEvent{Kind: f.Type, Data: f.Data, Format: format}, nil
+	w.WriteHeader(http.StatusNoContent)
 }
 
-type outboundCallFrame struct {
-	Type          providers.MediaKind `json:"type"`
-	Data          []byte              `json:"data,omitempty"`
-	MIME          string              `json:"mime,omitempty"`
-	SampleRateHz  int                 `json:"sample_rate_hz,omitempty"`
-	Channels      int                 `json:"channels,omitempty"`
-	TurnID        string              `json:"turn_id,omitempty"`
-	Role          api.Role            `json:"role,omitempty"`
-	Text          string              `json:"text,omitempty"`
-	Sequence      uint64              `json:"sequence,omitempty"`
-	OffsetMS      int64               `json:"offset_ms,omitempty"`
-	TaskSessionID string              `json:"task_session_id,omitempty"`
-	Status        string              `json:"status,omitempty"`
-	TTFAMs        *int64              `json:"ttfa_ms,omitempty"`
-	Binary        bool                `json:"binary,omitempty"`
+func validCallID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, b := range []byte(id) {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if b != '-' {
+				return false
+			}
+			continue
+		}
+		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
-type callSocketPeer struct {
-	conn                 *websocket.Conn
-	mode                 providers.CallMode
-	managed, binaryAudio bool
-	writeMu              sync.Mutex
-	closeOnce            sync.Once
-	closeErr             error
+func (s *service) hasLiveKit() bool {
+	return s.liveKitCalls != nil || (s.config.LiveKit.URL != "" && s.config.RealtimeURL != "")
 }
 
-func (p *callSocketPeer) Receive(ctx context.Context) (providers.RealtimeEvent, error) {
-	kind, data, err := p.conn.Read(ctx)
+func (s *service) startLiveKit(ctx context.Context, ticket callTicket, token string) (calls.LiveKitRoom, error) {
+	if s.liveKitCalls != nil {
+		return s.attachLiveKit(ctx, ticket)
+	}
+	return calls.StartRemote(ctx, s.config.RealtimeURL, s.config.LiveKit.URL, ticket.CallID, token)
+}
+
+func (s *service) startLiveKitHTTP(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("call_id")
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !validCallID(id) {
+		callProblem(w, 401, "invalid_call_ticket")
+		return
+	}
+	ticket, err := s.access.verify(token, id, time.Now())
+	if err != nil || !ticket.LiveKit || !ticket.Managed || ticket.ActiveUntil <= time.Now().UnixMilli() {
+		callProblem(w, 401, "invalid_call_ticket")
+		return
+	}
+	if err := s.guardOrgRole(r.Context(), ticket.Owner, "member"); err != nil {
+		fail(w, err)
+		return
+	}
+	room, err := s.attachLiveKit(r.Context(), ticket)
 	if err != nil {
-		switch websocket.CloseStatus(err) {
-		case websocket.StatusNormalClosure, websocket.StatusGoingAway:
-			return providers.RealtimeEvent{}, io.EOF
-		default:
-			return providers.RealtimeEvent{}, err
-		}
+		callProblem(w, 503, "livekit_unavailable")
+		return
 	}
-	var event providers.RealtimeEvent
-	if kind == websocket.MessageText && !p.managed {
-		event, err = parseCallFrame(data, p.mode)
-	} else if p.managed {
-		event, err = p.receiveManaged(ctx, kind, data)
-	} else {
-		err = api.ErrInvalid
-	}
-	if err != nil {
-		_ = p.CloseWithError(err)
-	}
-	return event, err
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, room)
 }
 
-func (p *callSocketPeer) receiveManaged(ctx context.Context, kind websocket.MessageType, data []byte) (providers.RealtimeEvent, error) {
-	if kind == websocket.MessageBinary {
-		return callMediaEvent(inboundCallFrame{Type: providers.AudioChunk, Data: data}, p.mode)
+func (s *service) attachLiveKit(ctx context.Context, ticket callTicket) (calls.LiveKitRoom, error) {
+	if s.liveKitCalls == nil || s.roomSigner == nil || s.kernel == nil {
+		return calls.LiveKitRoom{}, api.ErrUnavailable
 	}
-	var header struct {
-		Type string `json:"type"`
-	}
-	if !utf8.Valid(data) || json.Unmarshal(data, &header) != nil {
-		return providers.RealtimeEvent{}, api.ErrInvalid
-	}
-	switch header.Type {
-	case "client.set_mode":
-		var control struct {
-			Type string
-			Mode providers.CallMode
-		}
-		if decodeCallJSON(bytes.NewReader(data), &control) != nil || (control.Mode != providers.Video && control.Mode != providers.Voice) {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-		p.mode = control.Mode
-		return providers.RealtimeEvent{Kind: providers.SetMode, Mode: control.Mode}, nil
-	case "client.barge_in", "client.playback":
-		var control struct {
-			Type   string
-			Turn   string `json:"turn_id"`
-			Played *int64 `json:"played_audio_ms"`
-		}
-		if decodeCallJSON(bytes.NewReader(data), &control) != nil || control.Played == nil || *control.Played < 0 || *control.Played > realtime.MaxCallDuration.Milliseconds() || (control.Turn == "" && header.Type == "client.playback") || len(control.Turn) > 256 || strings.ContainsRune(control.Turn, 0) {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-		event := providers.RealtimeEvent{Kind: providers.Interrupt, TurnID: control.Turn, Offset: time.Duration(*control.Played) * time.Millisecond}
-		if header.Type == "client.playback" {
-			event.Kind = providers.PlaybackAck
-		}
-		return event, nil
-	case "client.binary":
-		// An explicit header distinguishes JPEG bytes from perfectly valid
-		// PCM samples with the same leading bytes. It applies to one frame.
-		var control struct {
-			Type string
-			Kind providers.MediaKind
-			MIME string
-		}
-		if decodeCallJSON(bytes.NewReader(data), &control) != nil || p.mode != providers.Video || (control.Kind != providers.VideoFrame && control.Kind != providers.ScreenFrame) || control.MIME != "image/jpeg" {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-		read, stop := context.WithTimeout(ctx, 5*time.Second)
-		defer stop()
-		kind, payload, err := p.conn.Read(read)
-		if err != nil {
-			return providers.RealtimeEvent{}, err
-		}
-		if kind != websocket.MessageBinary {
-			return providers.RealtimeEvent{}, api.ErrInvalid
-		}
-		return callMediaEvent(inboundCallFrame{Type: control.Kind, Data: payload, MIME: control.MIME}, p.mode)
-	default:
-		return parseCallFrame(data, p.mode)
-	}
-}
-
-func (p *callSocketPeer) Send(ctx context.Context, event providers.RealtimeEvent) error {
-	frame, err := callFrame(event, p.managed)
-	if err != nil || frame.Type == "" {
-		return err
-	}
-	if p.binaryAudio && event.Kind == providers.AudioChunk {
-		frame.Binary = true
-		frame.Data = nil
-	}
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	write, stop := context.WithTimeout(ctx, 5*time.Second)
-	defer stop()
-	if err := p.conn.Write(write, websocket.MessageText, raw); err != nil {
-		return err
-	}
-	if frame.Binary {
-		return p.conn.Write(write, websocket.MessageBinary, event.Data)
-	}
-	return nil
-}
-
-func callFrame(event providers.RealtimeEvent, managed bool) (outboundCallFrame, error) {
-	// Internal tool arguments, tool results and provider credentials have no wire representation.
-	switch event.Kind {
-	case providers.AudioChunk, providers.TranscriptDelta, providers.TranscriptFinal, providers.SpeechStart, providers.SpeechEnd, providers.Interrupt, providers.CommitAudio:
-	case providers.QuotaExhausted:
-	case providers.AudioClear, providers.AudioDone, providers.TaskStatus:
-		if !managed {
-			return outboundCallFrame{}, nil
-		}
-	default:
-		return outboundCallFrame{}, api.ErrInvalid
-	}
-	return outboundCallFrame{
-		Type: event.Kind, Data: event.Data, MIME: event.Format.MIME, SampleRateHz: event.Format.SampleRateHz,
-		Channels: event.Format.Channels, TurnID: event.TurnID, Role: event.Role, Text: event.Text,
-		Sequence: event.Sequence, OffsetMS: event.Offset.Milliseconds(), TaskSessionID: event.TaskSessionID, Status: event.TaskStatus, TTFAMs: event.TTFAMilliseconds(),
-	}, nil
-}
-
-func (p *callSocketPeer) Close() error {
-	return p.CloseWithError(nil)
-}
-
-func (p *callSocketPeer) CloseWithError(err error) error {
-	p.closeOnce.Do(func() {
-		code, reason := websocket.StatusNormalClosure, "call ended"
-		switch {
-		case errors.Is(err, api.ErrQuotaExceeded):
-			code, reason = websocket.StatusPolicyViolation, fault.Classify(err).Error()
-		case errors.Is(err, api.ErrForbidden), errors.Is(err, api.ErrInvalid):
-			code, reason = websocket.StatusPolicyViolation, "invalid call event"
-		case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF):
-			code, reason = websocket.StatusInternalError, "call interrupted"
-		}
-		p.closeErr = p.conn.Close(code, reason)
+	return s.liveKitCalls.Attach(ctx, calls.Session{
+		Ticket: ticket, Rooms: &s.callRooms, Streams: s.streams, Signer: s.roomSigner,
+		WatchOrg: s.watchCallOrg, Run: s.runCall,
 	})
-	return p.closeErr
 }

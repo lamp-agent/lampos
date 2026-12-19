@@ -128,7 +128,7 @@ func checkLegacyTurnStreamsThroughSignedRuntimeAndHands(t *testing.T, tool, acti
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	owner := api.Scope{TenantID: "rack", UserID: "owner"}
 	desktop := openComputerFixtureSession(t, runtime, owner, p.ToolNames)
 	edge := &service{roles: Roles{Gateway: true}, brain: brain, access: &access{keys: []credentials{{owner: owner, digest: sha256.Sum256([]byte("user"))}}}}

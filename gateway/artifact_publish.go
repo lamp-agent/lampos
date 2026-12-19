@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 )
@@ -55,22 +56,16 @@ func (s *service) publishArtifact(w http.ResponseWriter, r *http.Request, o api.
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	// Stream the bounded request through the edge without a second large buffer.
-	q, err := http.NewRequestWithContext(ctx, http.MethodPost, s.brain.origin+brainPrefix+"PublishArtifact", io.LimitReader(r.Body, maxPublishedArtifactBytes+1))
+	q, err := s.brain.NewRequest(ctx, "PublishArtifact", io.LimitReader(r.Body, maxPublishedArtifactBytes+1))
 	if err != nil {
 		workbenchError(w, err)
 		return
 	}
 	q.ContentLength = r.ContentLength
-	grant, err := s.brain.workloadToken()
-	if err != nil {
-		workbenchError(w, err)
-		return
-	}
 	meta, _ := json.Marshal(scope)
 	q.Header.Set("X-Lamp-Artifact-Scope", base64.RawURLEncoding.EncodeToString(meta))
 	q.Header.Set("Content-Type", r.Header.Get("Content-Type"))
-	q.Header.Set("Authorization", "Bearer "+grant)
-	resp, err := s.brain.client.Do(q)
+	resp, err := s.brain.HTTP().Do(q)
 	if err != nil {
 		callProblem(w, 502, "runtime_unavailable")
 		return
@@ -78,7 +73,7 @@ func (s *service) publishArtifact(w http.ResponseWriter, r *http.Request, o api.
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		var p brainFailure
-		if resp.StatusCode < 400 || resp.StatusCode >= 600 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&p) != nil || p.Code == "" {
+		if resp.StatusCode < 400 || resp.StatusCode >= 600 || internalrpc.DecodeBounded(resp.Body, &p, 4096) != nil || p.Code == "" {
 			callProblem(w, 502, "runtime_unavailable")
 			return
 		}
@@ -94,7 +89,7 @@ func (s *service) publishArtifact(w http.ResponseWriter, r *http.Request, o api.
 		return
 	}
 	var ref artifacts.Reference
-	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&ref) != nil || ref.ID == "" {
+	if internalrpc.DecodeBounded(resp.Body, &ref, 8192) != nil || ref.ID == "" {
 		callProblem(w, 502, "runtime_unavailable")
 		return
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/codemode"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
@@ -82,7 +83,7 @@ func TestConnectorMutationThroughAgentAPI(t *testing.T) {
 	if err := s.initConnectorVault(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
-	account, err := s.connectorVault.storage.put(ctx, studioOwner, "github", "work", connectorGrant{}, []string{"repo"}, connectorTokens{Access: "fixture-bearer"})
+	account, err := seedConnector(t, s.connectorVault, "github", "work", "", []string{"repo"}, "fixture-bearer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestConnectorMutationThroughAgentAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := engine.Config{Store: repo, Durable: repo, Agents: s.agents, Primary: engine.DefaultPrimaryProfile(), Worker: engine.DefaultWorkerProfile(),
-		Tools: operationalTools{connectors: newConnectorTools(s.connectorVault)}, CodeMode: js, RunPollInterval: 15 * time.Millisecond,
+		Tools: operationalTools{connectors: connectors.NewTools(s.connectorVault)}, CodeMode: js, RunPollInterval: 15 * time.Millisecond,
 		Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) { return issueAssistant{}, nil },
 	}
 	cfg.Primary.ToolNames = append(cfg.Primary.ToolNames, tool)
@@ -153,7 +154,7 @@ func TestConnectorMutationThroughAgentAPI(t *testing.T) {
 	if i == nil || i.ToolName != tool {
 		t.Fatal("missing account rotation approval")
 	}
-	replacement, err := s.connectorVault.storage.put(ctx, studioOwner, "github", "work", connectorGrant{active: account.ID}, []string{"repo"}, connectorTokens{Access: "fixture-bearer"})
+	replacement, err := seedConnector(t, s.connectorVault, "github", "work", account.ID, []string{"repo"}, "fixture-bearer")
 	if err != nil || replacement.ID == account.ID {
 		t.Fatalf("authorization did not create a new binding: %v", err)
 	}

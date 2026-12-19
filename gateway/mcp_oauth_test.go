@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/lamp-agent/lampos/gateway/connectors"
 	"github.com/lamp-agent/lampos/harness/tools/vault"
 	"github.com/redis/go-redis/v9"
 )
@@ -36,7 +37,7 @@ func TestMCPOAuthPinnedDeployment(t *testing.T) {
 			v := MCPConfig{Name: "github", Transport: "streamable_http", URL: "https://resource.example/mcp",
 				RequireInstall: true, OAuth: testMCPOAuth("https://issuer.example")}
 			edit(&v)
-			if _, err := (Config{MCP: []MCPConfig{v}}).oauthProviders(Roles{Gateway: true}, os.Getenv); err == nil {
+			if err := (Config{MCP: []MCPConfig{v}, Storage: StorageConfig{Driver: "postgres"}}).validateConnectors(Roles{Gateway: true}, os.Getenv); err == nil {
 				t.Fatal("invalid deployment was admitted")
 			}
 		})
@@ -112,22 +113,22 @@ func configureMCPTestOAuth(t *testing.T, s *service, catalog http.Handler) func(
 		}
 	})
 	s.config.MCP[0].URL, s.config.MCP[0].OAuth = srv.URL+"/mcp", testMCPOAuth(srv.URL)
-	provider := mcpProviderID(s.config.MCP[0].Name)
+	provider := connectors.MCPProviderID(s.config.MCP[0].Name)
 	s.config.MCP[0].OAuth.RedirectURL = "https://fixture.example/v1/connectors/" + provider + "/callback"
 	t.Setenv("LAMP_ENVELOPE_KEYS", `{"active":"fixture","keys":{"fixture":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}}`)
 	if err := s.initConnectorVault(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	v := s.connectorVault
-	v.mcpClient.Transport = srv.Client().Transport
-	v.http.Transport = srv.Client().Transport
+	v.MCPClient.Transport = srv.Client().Transport
+	v.Client.Transport = srv.Client().Transport
 	return func(replaceID string) string {
 		t.Helper()
 		path := connectorPath + "/" + provider
 		h := s.handler(func() bool { return true })
-		intent := connectorIntent{ReplaceID: replaceID}
+		intent := connectors.Intent{ReplaceID: replaceID}
 		studioRequest(t, h, "POST", path+"/authorize", "other-tenant", intent, 404)
-		studioRequest(t, h, "POST", path+"/authorize", "owner", connectorIntent{Scopes: []string{"repo:write"}}, 400)
+		studioRequest(t, h, "POST", path+"/authorize", "owner", connectors.Intent{Scopes: []string{"repo:write"}}, 400)
 		badMetadata.Store(true)
 		studioRequest(t, h, "POST", path+"/authorize", "owner", intent, 502)
 		badMetadata.Store(false)
@@ -154,18 +155,17 @@ func configureMCPTestOAuth(t *testing.T, s *service, catalog http.Handler) func(
 		callback("https://unrelated.example", 400)
 		id := callback(srv.URL, 200)
 		callback(srv.URL, 403)
-		if id == replaceID || !connectorID.MatchString(id) {
+		if id == replaceID || !connectors.ValidID(id) {
 			t.Fatal("grant did not rotate")
 		}
 		next := s.config
 		next.MCP = append([]MCPConfig(nil), s.config.MCP...)
 		next.MCP[0].URL = srv.URL + "/another-resource"
-		changed := *v.storage
-		changed.providers, err = next.oauthProviders(s.roles, os.Getenv)
+		changed, err := connectors.NewVault(next.connectorConfig(), s.roles.connectorRoles(), s.db, s.cache, connectors.Policy{}, os.Getenv)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := changed.Current(t.Context(), vault.Request{Owner: studioOwner, Provider: provider, ConnectionID: id}); err == nil {
+		if err := changed.CheckConnection(t.Context(), vault.Request{Owner: studioOwner, Provider: provider, ConnectionID: id}); err == nil {
 			t.Fatal("old grant was reusable at a new resource")
 		}
 		return id

@@ -14,6 +14,7 @@ import (
 	wire "github.com/lamp-agent/lampos/api/evolution"
 	"github.com/lamp-agent/lampos/eval"
 	"github.com/lamp-agent/lampos/eval/graders"
+	"github.com/lamp-agent/lampos/gateway/agenteval"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/providers"
 )
@@ -77,14 +78,15 @@ func TestNativeToolFixtureIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := eval.EpisodeRequest{AgentTarget: eval.AgentTarget{AgentID: id, AgentVersion: 1}, Input: selected.Input, CaseID: c.ID, Category: selected.Category}
-	d, err := NewTrialDriver(TrialOptions{agent: &snap, fixture: fixtureProbeModel{}, checkAgent: func(context.Context) error { return nil }})
+	d, err := NewTrialDriver(agenteval.WithAgent(TrialOptions{}, &snap, nil, func(context.Context) error { return nil }, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
+	d = d.WithChatFixture("", fixtureProbeModel{})
 	if _, err := d.RunEpisode(ctx, request); !errors.Is(err, api.ErrForbidden) {
 		t.Fatalf("unscoped fixture: %v", err)
 	}
-	d.Options.arena = true
+	d.Options = agenteval.ArenaOptions(d.Options)
 	d.Options.Profiles.Primary.Tools = []string{"other_catalog_choice"}
 	if _, err := d.RunEpisode(ctx, request); !errors.Is(err, api.ErrUnauthorizedForAgent) {
 		t.Fatalf("denied catalog: %v", err)

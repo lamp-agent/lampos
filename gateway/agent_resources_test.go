@@ -57,7 +57,7 @@ func TestAgentResourceSplitScopeExpiryAndRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	edge := &service{brain: brain, access: &access{signingKey: []byte(strings.Repeat("s", 32)), keys: []credentials{
 		{owner, sha256.Sum256([]byte("owner"))}, {foreign, sha256.Sum256([]byte("foreign"))},
 	}}}
@@ -201,7 +201,7 @@ func TestAgentResourcePostgresMinIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer brain.client.CloseIdleConnections()
+	defer brain.HTTP().CloseIdleConnections()
 	users := []credentials{{owner, sha256.Sum256([]byte("owner"))}, {api.Scope{TenantID: "foreign", UserID: owner.UserID}, sha256.Sum256([]byte("foreign"))}}
 	edge := &service{access: &access{signingKey: []byte(key), keys: users}, brain: brain}
 	public := http.NewServeMux()

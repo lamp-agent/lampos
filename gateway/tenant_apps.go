@@ -8,14 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
-	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/interop"
 	"github.com/lamp-agent/lampos/api/outbox"
+	"github.com/lamp-agent/lampos/gateway/authn"
+	"github.com/lamp-agent/lampos/gateway/internalrpc"
 	"github.com/lamp-agent/lampos/harness/quota"
+	"github.com/lamp-agent/lampos/harness/store"
 	delivery "github.com/lamp-agent/lampos/pkg/outbox"
 )
 
@@ -33,12 +37,8 @@ type TenantAppConfig struct {
 	Status        string          `yaml:"status"`
 }
 
-type appPolicy struct {
-	ID      string   `json:"app_id"`
-	Allowed []string `json:"allowed_agent_ids"`
-	Daily   int64    `json:"daily_token_quota"`
-	Managed bool     `json:"developer_managed,omitempty"`
-}
+type appPolicy = authn.AppPolicy
+
 type tenantApp struct {
 	appPolicy
 	settings TenantAppConfig
@@ -51,12 +51,8 @@ type tenantAppRegistry struct {
 	apps map[string]tenantApp
 }
 
-func validAppID(id string) bool {
-	if len(id) == 0 || len(id) > 64 || id[0] < 'a' || id[0] > 'z' {
-		return false
-	}
-	return strings.IndexFunc(id, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') }) < 0
-}
+func validAppID(id string) bool { return authn.ValidAppID(id) }
+
 func loadTenantApp(c TenantAppConfig, getenv func(string) string) (tenantApp, error) {
 	if c.InteropConfig != nil {
 		normalized, err := c.InteropConfig.Normalize()
@@ -205,18 +201,9 @@ func (s *service) provisionTenantApps(ctx context.Context, getenv func(string) s
 	return nil
 }
 
-type appLookup struct {
-	ID              string `json:"id,omitempty"`
-	Digest          []byte `json:"digest,omitempty"`
-	SupportsManaged bool   `json:"supports_developer_apps,omitempty"`
-}
+type appLookup = authn.AppLookup
 
-// A pre-upgrade runtime only knows SHA256(raw header). Its lookup must not
-// authenticate a restricted key as an unrestricted operator credential.
-func developerAppVerifier(digest []byte) []byte {
-	hash := sha256.Sum256(append([]byte("\x00lamp/developer-app/v1\x00"), digest...))
-	return hash[:]
-}
+func developerAppVerifier(digest []byte) []byte { return authn.DeveloperAppVerifier(digest) }
 
 func (s *service) localAppPolicy(ctx context.Context, q appLookup) (appPolicy, error) {
 	var p appPolicy
@@ -297,4 +284,168 @@ func (s *service) outboxDestination(ctx context.Context, id string) (string, []b
 	}
 	a, ok := s.tenantApps.apps[id]
 	return a.settings.WebhookURL, slices.Clone(a.signing), ok && a.settings.WebhookURL != "" && a.settings.Status == "ACTIVE", nil
+}
+
+type appContextKey struct{}
+
+func appCaller(ctx context.Context) (appPrincipal, bool) {
+	p, ok := ctx.Value(appContextKey{}).(appPrincipal)
+	return p, ok
+}
+
+func (s *service) lookupApp(ctx context.Context, q appLookup) (appPolicy, error) {
+	if s.brain == nil || s.roles.Harness {
+		return s.localAppPolicy(ctx, q)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return internalrpc.DoJSON[appPolicy](ctx, s.brain.Client, "TenantAppPolicy", q, 64<<10)
+}
+
+func (s *service) rpcTenantApp(w http.ResponseWriter, r *http.Request) {
+	var q appLookup
+	if e := decodeCallJSON(http.MaxBytesReader(w, r.Body, 2048), &q); e != nil {
+		fail(w, api.ErrInvalid)
+		return
+	}
+	p, e := s.localAppPolicy(r.Context(), q)
+	if e != nil {
+		fail(w, e)
+		return
+	}
+	writeJSON(w, 200, p)
+}
+
+func (s *service) authorizeAppAgent(ctx context.Context, owner api.Scope, agent string) error {
+	if s.shadowOnly {
+		return authorizeDrillAppAgent(ctx, owner, agent)
+	}
+	return authn.AuthorizeAgent(ctx, owner, agent, s.localAppPolicy)
+}
+
+type appPrincipal = authn.AppPrincipal
+
+func (s *service) applications() authn.Applications {
+	return authn.Applications{HTTP: s.authHTTP(), Authority: s.userSigner(), Lookup: s.lookupApp, Remote: s.brain != nil && !s.roles.Harness, InteropRoute: interopRoute}
+}
+
+func (s *service) authenticatedApp(r *http.Request) (appPrincipal, error) {
+	return s.applications().Authenticate(r)
+}
+
+func appHeaders(r *http.Request) bool { return authn.AppHeaders(r) }
+
+func (s *service) exchangeApp(w http.ResponseWriter, r *http.Request) {
+	s.applications().Exchange(w, r)
+}
+
+func (s *service) guardAppRoute(r *http.Request, p *appPrincipal) error {
+	// Creator apps may converse and submit events for restricted analysis.
+	// New routes default to denied even with a valid session or run path.
+	if p.Policy.Managed {
+		switch r.Pattern {
+		case "POST " + agentAPIPrefix + "/triggers", "GET " + agentAPIPrefix + "/triggers",
+			"GET " + agentAPIPrefix + "/triggers/{trigger_id}", "DELETE " + agentAPIPrefix + "/triggers/{trigger_id}",
+			"POST " + agentAPIPrefix + "/triggers/{trigger_id}/events", eventStatusRoute,
+			"POST " + agentAPIPrefix + "/runs/{run_id}/briefing-review":
+			if p.ActorType != "" && p.ActorType != "HUMAN" {
+				return api.ErrForbidden
+			}
+		case "POST " + agentAPIPrefix + "/agents/{agent_id}/messages",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/messages",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/stream",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/events",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/runs",
+			"GET " + agentAPIPrefix + "/runs/{run_id}",
+			"POST " + agentAPIPrefix + "/runs/{run_id}/cancel",
+			"POST " + agentAPIPrefix + "/runs/{run_id}/feedback",
+			"POST " + agentAPIPrefix + "/runs/{run_id}/respond":
+		default:
+			return api.ErrForbidden
+		}
+	}
+	id := r.PathValue("agent_id")
+	sid := r.PathValue("session_id")
+	if r.PathValue("canvas_id") != "" {
+		if len(r.URL.Query()["session_id"]) != 1 {
+			return api.ErrInvalid
+		}
+		sid = r.URL.Query().Get("session_id")
+		if !validCallID(sid) {
+			return api.ErrInvalid
+		}
+	}
+	if sid != "" || r.PathValue("run_id") != "" {
+		if r.Pattern == "DELETE "+agentAPIPrefix+"/sessions/{session_id}" && len(r.Header.Values("X-Lamp-App-Key")) != 1 {
+			return api.ErrForbidden
+		}
+		if sid == "" {
+			res, err := s.workbench(r.Context(), workbenchRequest{Action: "run", Owner: p.Owner, ID: r.PathValue("run_id")})
+			if err != nil {
+				return err
+			}
+			if res.Run == nil {
+				return store.ErrNotFound
+			}
+			sid = res.Run.SessionID
+		}
+		res, err := s.workbench(r.Context(), workbenchRequest{Action: "interactive.room", Owner: p.Owner, ID: sid, ActorID: p.Actor, ActorType: p.ActorType})
+		if err != nil {
+			return err
+		}
+		if res.Session == nil || res.Session.AppID != p.Policy.ID {
+			return store.ErrNotFound
+		}
+		id = res.Session.AgentID
+		if api.IsSystemAgentID(id) && r.Pattern == "GET "+agentAPIPrefix+"/runs/{run_id}/trace-tree" {
+			// Runtime authorizes the exact participant and the complete delegation chain.
+			p.AgentID = id
+			return nil
+		}
+	} else {
+		switch r.Pattern {
+		case "GET " + pluginPrefix + "/cards":
+			if p.ActorType == "" {
+				p.ActorType = "HUMAN"
+			}
+			return nil // Runtime verifies the canonical room and participant.
+		case "GET " + pluginPrefix, "POST " + pluginPrefix + "/install", "DELETE " + pluginPrefix + "/{package_id}":
+			if len(r.Header.Values("X-Lamp-App-Key")) != 1 {
+				return api.ErrForbidden
+			}
+			return nil
+		case "GET " + interopManagement, "PUT " + interopManagement, "GET " + interopManagement + "/card", "POST " + agentAPIPrefix + "/agents", "POST " + agentAPIPrefix + "/agents/{agent_id}/versions", "POST " + agentAPIPrefix + "/me/agents/{agent_id}/install",
+			"GET " + evolutionPrefix + "/campaigns", "GET " + evolutionPrefix + "/policy", "PUT " + evolutionPrefix + "/policy",
+			"GET " + evolutionPrefix + "/browser-workflows",
+			"POST " + evolutionPrefix + "/trigger", "POST " + evolutionPrefix + "/{campaign_id}/approve",
+			"POST " + evolutionPrefix + "/{campaign_id}/reject", "POST " + evolutionPrefix + "/{campaign_id}/rollback":
+			if len(r.Header.Values("X-Lamp-App-Key")) != 1 {
+				return api.ErrForbidden
+			}
+			if id == "" {
+				return nil
+			} // The create handler checks the decoded blueprint ID.
+		case "GET " + agentAPIPrefix + "/specialists", "GET " + agentAPIPrefix + "/mission-control", "GET " + agentAPIPrefix + "/mission-control/stream",
+			"GET " + agentAPIPrefix + "/agents", "GET " + agentAPIPrefix + "/me/agents",
+			"GET " + agentAPIPrefix + "/channels",
+			"POST " + agentAPIPrefix + "/triggers", "GET " + agentAPIPrefix + "/triggers",
+			"GET " + agentAPIPrefix + "/triggers/{trigger_id}", "PUT " + agentAPIPrefix + "/triggers/{trigger_id}",
+			"DELETE " + agentAPIPrefix + "/triggers/{trigger_id}", "POST " + agentAPIPrefix + "/triggers/{trigger_id}/events", eventStatusRoute:
+			return nil
+		case "GET " + agentAPIPrefix + "/agents/{agent_id}", "POST " + agentAPIPrefix + "/agents/{agent_id}/messages":
+		default:
+			if !interopRoute(r) {
+				return api.ErrForbidden
+			}
+			if p.ActorType == "" {
+				p.ActorType = "HUMAN"
+			}
+		}
+	}
+	if !slices.Contains(p.Policy.Allowed, id) {
+		return api.ErrForbidden
+	}
+	p.AgentID = id
+	return nil
 }
