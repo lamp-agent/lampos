@@ -9,7 +9,35 @@ import (
 	"unicode/utf8"
 )
 
-const semanticHold = 900 * time.Millisecond
+const (
+	semanticHold             = 900 * time.Millisecond
+	maxBackchannelDurationMS = 550
+)
+
+// IsBackchannelUtterance classifies short listener acknowledgements (e.g., "嗯嗯", "uh-huh")
+// so smart barge-in can keep assistant playback flowing while explicit interruptions cancel immediately.
+func IsBackchannelUtterance(text string, durationMS int) bool {
+	if durationMS > maxBackchannelDurationMS {
+		return false
+	}
+	cleaned := strings.TrimSpace(strings.ToLower(text))
+	cleaned = strings.Trim(cleaned, ".,!?;:~`'\"“”‘’。，！？；：、…—()（）[]【】")
+	if cleaned == "" {
+		return true
+	}
+	for _, hard := range []string{"停", "等等", "等一下", "不对", "别说了", "打断", "wait", "stop", "hold on", "no,", "actually"} {
+		if cleaned == hard || strings.HasPrefix(cleaned, hard) {
+			return false
+		}
+	}
+	switch cleaned {
+	case "嗯", "嗯嗯", "哦", "哦哦", "噢", "好", "好的", "好啊", "明白", "了解了", "收到", "对", "对对", "是的", "没错", "可以", "行", "继续",
+		"uh-huh", "uh huh", "mm-hmm", "mm hmm", "mhm", "hmm", "yeah", "yep", "yes", "ok", "okay", "right", "got it", "sure", "go on":
+		return true
+	default:
+		return false
+	}
+}
 
 type utteranceProbe struct {
 	cancel context.CancelFunc
@@ -47,6 +75,17 @@ func (d *detector) beginProbe(s *composedSession) error {
 		probe.text, probe.err = s.provider.asr.Transcribe(ctx, pcm, d.rate)
 		close(probe.done)
 		hold := probe.err == nil && needsSemanticHold(probe.text)
+		if hold && d.onSpeculative != nil && strings.TrimSpace(probe.text) != "" {
+			partial := strings.TrimSpace(probe.text)
+			hook := d.onSpeculative
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				pctx, pcancel := context.WithTimeout(s.ctx, 700*time.Millisecond)
+				defer pcancel()
+				hook(pctx, partial)
+			}()
+		}
 		s.mu.Lock()
 		if !hold && d.probe == probe && d.voicedFrames != 0 {
 			// Give speech already crossing the onset threshold one frame

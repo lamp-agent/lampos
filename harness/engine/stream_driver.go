@@ -180,6 +180,16 @@ func (d StreamDriver) Run(ctx context.Context, req CallRequest, client providers
 		if err != nil {
 			return err
 		}
+		if opts.OnSpeculativeTranscript == nil && canReadMemory(p) && h.sessionMemory(s) != nil {
+			specSession := s
+			specProfile := p
+			opts.OnSpeculativeTranscript = func(pctx context.Context, partial string) {
+				if allowed, aerr := h.personalMemoryAllowed(pctx, specSession); aerr != nil || !allowed {
+					return
+				}
+				_, _ = h.relevantMemory(pctx, specSession, specProfile, []string{partial})
+			}
+		}
 	}
 	provider, err := h.cfg.Realtime(ctx, p.RealtimeRole)
 	if err != nil {

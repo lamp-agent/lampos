@@ -42,6 +42,22 @@ func (s *composedSession) recognize(g *generation, pcm []byte, previous, committ
 		}
 	}
 	text = strings.TrimSpace(text)
+	return s.commitRecognized(g, text, err, previous, committed)
+}
+
+func (s *composedSession) recognizeWithText(g *generation, text string, err error, previous, committed chan struct{}) error {
+	if previous != nil {
+		select {
+		case <-s.ctx.Done():
+			close(committed)
+			return s.ctx.Err()
+		case <-previous:
+		}
+	}
+	return s.commitRecognized(g, strings.TrimSpace(text), err, nil, committed)
+}
+
+func (s *composedSession) commitRecognized(g *generation, text string, err error, _ chan struct{}, committed chan struct{}) error {
 	s.mu.Lock()
 	s.recognizing--
 	if err != nil {

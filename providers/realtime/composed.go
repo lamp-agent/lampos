@@ -382,6 +382,28 @@ func (s *composedSession) interrupt(e model.RealtimeEvent) error {
 	return nil
 }
 
+func (s *composedSession) assistantActive() bool {
+	if s.active != nil && s.active.answer != nil {
+		return true
+	}
+	if a := s.last; a != nil && !a.sealed {
+		return slices.ContainsFunc(s.queue, func(e model.RealtimeEvent) bool { return e.Kind == model.AudioChunk && e.TurnID == a.id })
+	}
+	return false
+}
+
+func (s *composedSession) preemptAssistantLocked() {
+	s.stopActive()
+	if a := s.last; a != nil {
+		// A fast synthesizer can finish while older audio is still queued for
+		// delivery to the coordinator. A new speaker preempts that queue too.
+		if a.index >= 0 && slices.ContainsFunc(s.queue, func(e model.RealtimeEvent) bool { return e.Kind == model.AudioChunk && e.TurnID == a.id }) {
+			s.history[a.index].Parts = []model.Part{{Text: "[interrupted]"}}
+		}
+		s.queue = slices.DeleteFunc(s.queue, func(e model.RealtimeEvent) bool { return e.TurnID == a.id })
+	}
+}
+
 func (s *composedSession) AcknowledgeUserTurn(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

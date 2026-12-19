@@ -119,7 +119,7 @@ cd web && npm ci && npm run dev
   <img src="docs/assets/lampos-architecture.svg" alt="LampOS 分布式系统架构图" width="100%" />
 </p>
 
-CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 校验包边界与架构不变量，完整契约见[架构总览](docs/ARCHITECTURE.md)与[架构决策记录](docs/adr/)。
+CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 强制守护包依赖边界与文件内聚度预算（`harness/store/{contracts,admission,memstore,pgstore}`、`harness/{compaction,builtins}`、`gateway/{connectors,authn,agenteval,calls,internalrpc}` 及角色锁定的 `internal/host/*` 启动入口），完整契约见[架构总览](docs/ARCHITECTURE.md)与[架构决策记录](docs/adr/)。
 
 ---
 

@@ -38,7 +38,7 @@ LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -count=1 -v -run '^TestLiveKit
 
 The test uses a scripted model, Chromium synthetic audio and a canvas. It checks signal resumption, camera VP8, an H.264-only sender capability fixture that selects JPEG screen sampling, and agent audio playout. It does not test hardware H.264 decoding or a live inference provider.
 
-Composed calls use adaptive spectral voice detection and an ASR transcript probe at the first silence boundary. Hesitation can extend the hold while a complete utterance proceeds immediately after the probe. Native realtime can opt into `realtime_soft_quota` on the Realtime host. It gates each response on the shared ledger, settles reported usage, and sends `quota.exhausted` before closing when the budget runs out.
+Composed calls use adaptive spectral voice detection (Goertzel `300–3400 Hz` band energy, zero-crossing rate, and high-crest impulsive click rejection) and an ASR transcript probe at the first silence boundary. Hesitation extends the hold and can asynchronously invoke the read-only `OnSpeculativeTranscript` callback to pre-warm owner memory recall before EOU completes. When `smart_backchannel` is enabled, onset persistence increases to `40 ms` during active assistant playback and short bilingual listener acknowledgements (`<= 550 ms`, e.g., `"嗯嗯"`, `"uh-huh"`) are discarded as soft backchannels without cancelling playback, while sustained speech or explicit interruption cues trigger immediate hard barge-in. Native realtime can opt into `realtime_soft_quota` on the Realtime host. It gates each response on the shared ledger, settles reported usage, and sends `quota.exhausted` before closing when the budget runs out.
 
 ## Model selection
 

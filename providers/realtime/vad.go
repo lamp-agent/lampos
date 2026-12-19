@@ -1,9 +1,9 @@
 package realtime
 
 import (
+	"context"
 	"encoding/binary"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
@@ -24,6 +24,11 @@ type detector struct {
 	user                              string
 	silentBytes, voicedFrames         int
 	probe                             *utteranceProbe
+	// Smart backchannel & speculative prefetch hooks.
+	smartBackchannel    bool
+	deferredBargeIn     bool
+	bargeInStartSamples int64
+	onSpeculative       func(context.Context, string)
 	// Number of input samples consumed by the detector, excluding partial.
 	samples int64
 }
@@ -41,7 +46,7 @@ func newDetector(o model.RealtimeOptions) (detector, error) {
 		return detector{}, api.ErrInvalid
 	}
 	prefix, end, threshold := 120, 180, 0.025
-	adapt, semantic := true, true
+	adapt, semantic, smartBackchannel := true, true, false
 	if o.VAD != nil {
 		if o.VAD.Threshold != 0 {
 			threshold = o.VAD.Threshold
@@ -52,6 +57,9 @@ func newDetector(o model.RealtimeOptions) (detector, error) {
 		}
 		if o.VAD.SemanticEOU != nil {
 			semantic = *o.VAD.SemanticEOU
+		}
+		if o.VAD.SmartBackchannel != nil {
+			smartBackchannel = *o.VAD.SmartBackchannel
 		}
 		if !semantic {
 			end = 500
@@ -65,6 +73,7 @@ func newDetector(o model.RealtimeOptions) (detector, error) {
 	}
 	d := detector{
 		rate: rate, threshold: threshold, auto: o.ServerVAD, adapt: adapt, semantic: semantic,
+		smartBackchannel: smartBackchannel, onSpeculative: o.OnSpeculativeTranscript,
 		noiseFloor: 0.004, prefixBytes: 2 * (rate * prefix / 1000), endBytes: 2 * (rate * end / 1000),
 	}
 	if d.auto {
@@ -113,15 +122,21 @@ func (d *detector) feed(s *composedSession, e model.RealtimeEvent) error {
 
 func (d *detector) analyze(s *composedSession, pcm []byte) error {
 	voiced := d.isSpeech(pcm)
+	onsetNeed := voicedOnsetFrames
+	if d.user == "" && s.assistantActive() && d.smartBackchannel {
+		// Require 40 ms sustained voicing during active assistant playback
+		// to avoid false barge-in from impulsive clicks or room echoes.
+		onsetNeed = 4
+	}
 	if voiced {
-		d.voicedFrames = min(d.voicedFrames+1, voicedOnsetFrames)
+		d.voicedFrames = min(d.voicedFrames+1, onsetNeed)
 	} else {
 		d.voicedFrames = 0
 	}
 	if d.user == "" {
-		if d.voicedFrames < voicedOnsetFrames {
+		if d.voicedFrames < onsetNeed {
 			if voiced {
-				d.onset = append(d.onset[:0], pcm...)
+				d.onset = append(d.onset, pcm...)
 			} else {
 				d.keepPrefix(d.onset)
 				d.onset = d.onset[:0]
@@ -139,6 +154,13 @@ func (d *detector) analyze(s *composedSession, pcm []byte) error {
 	}
 	d.utterance = append(d.utterance, pcm...)
 	d.samples += int64(len(pcm) / 2)
+	if d.deferredBargeIn {
+		durMS := int((d.samples - d.bargeInStartSamples) * 1000 / int64(d.rate))
+		if durMS > maxBackchannelDurationMS {
+			d.deferredBargeIn = false
+			s.preemptAssistantLocked()
+		}
+	}
 	if d.voicedFrames >= voicedOnsetFrames {
 		d.silentBytes = 0
 		d.cancelProbe()
@@ -168,7 +190,7 @@ func (d *detector) keepPrefix(pcm []byte) {
 
 func (d *detector) isSpeech(pcm []byte) bool {
 	const scale = 1.0 / 32768
-	var energy float64
+	var energy, peak float64
 	var sample [480]float64 // Up to 10 ms at 48 kHz.
 	var sum float64
 	n := len(pcm) / 2
@@ -177,8 +199,15 @@ func (d *detector) isSpeech(pcm []byte) bool {
 		sample[i] = v
 		sum += v
 		energy += v * v
+		if a := math.Abs(v); a > peak {
+			peak = a
+		}
 	}
 	rms := math.Sqrt(energy / float64(n))
+	// Reject ultra-high-crest impulsive transients (e.g., mechanical keyboard clicks or desk taps).
+	if rms > 0 && peak > 0.90 && peak/rms > 7.5 {
+		return false
+	}
 	threshold := d.threshold
 	// Hysteresis keeps quiet phonemes inside speech through brief dropouts.
 	if d.user != "" && d.silentBytes < 2*(d.rate*20/1000) {
@@ -247,14 +276,12 @@ func (d *detector) speechBandRatio(samples []float64, mean float64) float64 {
 }
 
 func (d *detector) start(s *composedSession) error {
-	s.stopActive()
-	if a := s.last; a != nil {
-		// A fast synthesizer can finish while older audio is still queued for
-		// delivery to the coordinator. A new speaker preempts that queue too.
-		if a.index >= 0 && slices.ContainsFunc(s.queue, func(e model.RealtimeEvent) bool { return e.Kind == model.AudioChunk && e.TurnID == a.id }) {
-			s.history[a.index].Parts = []model.Part{{Text: "[interrupted]"}}
-		}
-		s.queue = slices.DeleteFunc(s.queue, func(e model.RealtimeEvent) bool { return e.TurnID == a.id })
+	if d.smartBackchannel && s.assistantActive() {
+		d.deferredBargeIn = true
+		d.bargeInStartSamples = d.samples
+	} else {
+		d.deferredBargeIn = false
+		s.preemptAssistantLocked()
 	}
 	if len(s.queue) >= maxEvents {
 		return api.ErrConflict
@@ -305,10 +332,54 @@ func (d *detector) finish(s *composedSession) error {
 	}
 	user, pcm := d.user, d.utterance
 	probe := d.probe
+	deferred := d.deferredBargeIn
+	durMS := int((d.samples - d.bargeInStartSamples) * 1000 / int64(d.rate))
 	d.probe = nil
+	d.deferredBargeIn = false
 	d.user, d.utterance, d.silentBytes = "", nil, 0
 	d.voicedFrames = 0
 	s.enqueue(model.RealtimeEvent{Kind: model.SpeechEnd, TurnID: user, Role: api.User, Offset: d.sampleOffset(d.samples)})
+	if deferred {
+		s.wg.Add(1)
+		s.recognizing++
+		go func() {
+			defer s.wg.Done()
+			var text string
+			var err error
+			if probe != nil {
+				select {
+				case <-probe.done:
+					text, err = probe.text, probe.err
+				case <-s.ctx.Done():
+					err = s.ctx.Err()
+				}
+			} else {
+				text, err = s.provider.asr.Transcribe(s.ctx, pcm, d.rate)
+			}
+			s.mu.Lock()
+			if s.ctx.Err() != nil {
+				s.recognizing--
+				s.mu.Unlock()
+				return
+			}
+			if err == nil && IsBackchannelUtterance(text, durMS) && s.assistantActive() {
+				s.recognizing--
+				s.enqueue(model.RealtimeEvent{Kind: model.UserTurnDiscarded, Role: api.User, TurnID: user})
+				s.wake()
+				s.mu.Unlock()
+				return
+			}
+			s.preemptAssistantLocked()
+			g := s.newGeneration(user)
+			g.frames, s.frames = s.frames, nil
+			previous := s.recognitionTail
+			committed := make(chan struct{})
+			s.recognitionTail = committed
+			s.launch(g, func() error { return s.recognizeWithText(g, text, err, previous, committed) })
+			s.mu.Unlock()
+		}()
+		return nil
+	}
 	g := s.newGeneration(user)
 	g.frames, s.frames = s.frames, nil
 	previous := s.recognitionTail

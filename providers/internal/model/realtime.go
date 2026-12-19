@@ -28,12 +28,18 @@ type VADConfig struct {
 	// own provider-side turn detection.
 	AdaptiveNoiseFloor *bool `json:"adaptive_noise_floor,omitempty"`
 	SemanticEOU        *bool `json:"semantic_eou,omitempty"`
+	// SmartBackchannel distinguishes brief listener acknowledgements (e.g., "嗯", "uh-huh")
+	// from true barge-in interruptions while the assistant is speaking.
+	SmartBackchannel *bool `json:"smart_backchannel,omitempty"`
 }
 
 type RealtimeOptions struct {
 	Mode                CallMode
 	Instructions, Voice string
 	VAD                 *VADConfig
+	// OnSpeculativeTranscript receives an optional non-blocking partial transcript
+	// during a semantic hesitation hold so hosts can pre-warm read-only context.
+	OnSpeculativeTranscript func(context.Context, string) `json:"-"`
 	// PlaybackACK is negotiated by the call coordinator for clients that
 	// report played duration separately from upstream generation.
 	PlaybackACK       bool

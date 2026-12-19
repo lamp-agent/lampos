@@ -119,7 +119,7 @@ This loopback-only profile accepts a local handle and keeps Agent history in mem
   <img src="docs/assets/lampos-architecture.svg" alt="LampOS Distributed Architecture" width="100%" />
 </p>
 
-CI checks package boundaries in [`internal/archtest`](internal/archtest/architecture_test.go). See the [architecture overview](docs/ARCHITECTURE.md) and [decision records](docs/adr/) for the service contracts.
+CI enforces package dependency boundaries and file-count cohesion budgets in [`internal/archtest`](internal/archtest/architecture_test.go) (`harness/store/{contracts,admission,memstore,pgstore}`, `harness/{compaction,builtins}`, `gateway/{connectors,authn,agenteval,calls,internalrpc}`, and role-locked `internal/host/*` entrypoints). See the [architecture overview](docs/ARCHITECTURE.md) and [decision records](docs/adr/) for the service contracts.
 
 ---
 
