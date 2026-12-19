@@ -16,6 +16,7 @@ import (
 type scheduledInput struct {
 	Text              string
 	AnalysisOnly      bool             `json:"analysis_only,omitempty"`
+	ContextMode       string           `json:"context_mode,omitempty"`
 	Events            []bufferEvent    `json:"events,omitempty"`
 	Participant       *api.Participant `json:"participant,omitempty"`
 	WeaveStart        uint64           `json:"weave_start_seq,omitempty"`

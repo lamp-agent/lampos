@@ -154,3 +154,11 @@ This loopback example assumes one process and dedicated, append-only DIRECT room
 ## Optional platform check
 
 On a disposable Linux [platform test environment](../../docs/AGENT_PLATFORM.zh-CN.md) configured for `make platform-e2e`, run `python3 -B examples/business-server/check_stack.py`. It starts isolated services, provisions and revokes two managed apps, and checks messaging, event-triggered briefings, ineligible review handling, explicit synthetic ratings and restart retries with both a private specialist and a newly published Lumi companion. The Gateway, Runtime, Scheduler, PostgreSQL and Valkey are real. Model replies use the local fixture.
+
+## More reference apps
+
+All three apps below call only public `/v1/agent-api/...` routes with `X-Lamp-App-Key` and `X-Lamp-User-ID`, and each includes a self-contained offline `verify.py`:
+
+- [Creative Studio](../07-creative-studio/README.md) — multimodal reference upload, media generation, collaborative canvas editing with `If-Match`, revision history, and signed artifact download.
+- [Ambient Companion](../08-ambient-companion/README.md) — core & fact memory scoping, context-aware `EVENT_STREAM` triggers (`context_mode: "SESSION_MEMORY"`), and session-bound voice call ticket handshake.
+- [Autonomous Workspace](../09-autonomous-workspace/README.md) — structured task plan reads (`/plan`), mid-run `/steer` course correction, deliverable ZIP upload/download with SHA-256 verification, and sandbox `/computer` contract check.

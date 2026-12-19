@@ -70,7 +70,7 @@ paths:
     get:
       operationId: listMemoryEvidence
       summary: List sources for a memory
-      security: [{bearer: []}]
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters:
         - {in: query, name: memory_id, required: true, schema: {type: string}}
       responses:
@@ -94,7 +94,7 @@ paths:
     get:
       operationId: listEvidenceForMemory
       summary: List sources by memory ID
-      security: [{bearer: []}]
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters:
         - {in: path, name: memory_id, required: true, schema: {type: string}}
       responses:
@@ -102,11 +102,35 @@ paths:
           description: Evidence visible to this owner.
           content: {application/json: {schema: {$ref: '#/components/schemas/MemoryEvidencePage'}}}
         default: {$ref: '#/components/responses/Error'}
+  /memory/core:
+    get:
+      operationId: readCoreMemory
+      summary: Read user-global or agent-scoped core memory
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {in: query, name: agent_id, schema: {type: string}}
+      responses:
+        '200':
+          description: Core memory block.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryCoreBlock'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: writeCoreMemory
+      summary: Update user-global or agent-scoped core memory
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/MemoryCoreWrite'}}}
+      responses:
+        '200':
+          description: Updated core memory block.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryCoreBlock'}}}
+        default: {$ref: '#/components/responses/Error'}
   /memory/items:
     get:
       operationId: listMemories
       summary: Search the signed-in owner's Memory Bank
-      security: [{bearer: []}]
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: >
         Returns current memories by default, ordered by valid_from descending, then id descending.
         History includes superseded entries and never returns forgotten entries.
@@ -117,6 +141,7 @@ paths:
       parameters:
         - {in: query, name: q, schema: {type: string}, description: Literal case-insensitive substring of the fact or Agent ID.}
         - {in: query, name: kind, schema: {type: string, enum: [ALL, SEMANTIC, PROCEDURAL, FACT, '']}}
+        - {in: query, name: agent_id, schema: {type: string}, description: Optional Agent ID filter.}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, default: 50}, description: Capped at 100.}
         - {in: query, name: history, schema: {type: boolean, default: false}}
         - {in: query, name: axis, schema: {type: string, enum: [recorded, valid, evidence]}}
@@ -129,6 +154,66 @@ paths:
         '400': {description: Invalid or incomplete filter.}
         '401': {description: An authenticated owner is required.}
         '403': {description: Caller cannot read this profile.}
+    post:
+      operationId: createMemoryItem
+      summary: Store an owner- or agent-scoped memory fact
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/MemoryItemInput'}}}
+      responses:
+        '201':
+          description: Stored memory fact.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryItem'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/memory/items/{memory_id}':
+    delete:
+      operationId: deleteMemoryItem
+      summary: Forget a memory fact and its consolidated duplicates
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {in: path, name: memory_id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {description: Memory forgotten.}
+        default: {$ref: '#/components/responses/Error'}
+  /attachments:
+    post:
+      operationId: uploadAgentAttachment
+      summary: Upload an image attachment for use in Agent messages
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+      responses:
+        '201':
+          description: Verified image attachment.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Upload'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /skills:
+    get:
+      operationId: listImportedSkills
+      summary: List SKILL.md documents imported by the authenticated owner
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Imported skills sorted by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/SkillImport'}}
+        default: {$ref: '#/components/responses/Error'}
   /skills/import:
     post:
       operationId: importOwnerSkill
@@ -1465,6 +1550,132 @@ paths:
               schema: {type: string}
               x-event-data: {$ref: '#/components/schemas/AgentEvent'}
         default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/plan':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: getSessionPlan
+      summary: Read the latest versioned plan ledger for a session or run
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      parameters:
+        - {in: query, name: run_id, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Latest plan ledger, or null when no plan exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, run_id, plan]
+                properties:
+                  session_id: {type: string}
+                  run_id: {type: string}
+                  plan:
+                    anyOf:
+                      - {$ref: '#/components/schemas/PlanProgress'}
+                      - {type: 'null'}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/calls':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: createSessionCall
+      summary: Start a managed full-duplex voice or video call bound to a session
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/RealtimeCallRequest'}}}
+      responses:
+        '201':
+          description: Call credentials and signaling endpoint.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/CallAccess'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/calls/{call_id}':
+    parameters:
+      - {$ref: '#/components/parameters/Session'}
+      - {in: path, name: call_id, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: endSessionCall
+      summary: End a session-bound call
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '204': {description: Call closed.}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    get:
+      operationId: getSessionComputerStatus
+      summary: Inspect sandbox computer status for a session
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Sandbox state.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Computer'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/start':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: startSessionComputer
+      summary: Start or resume the session sandbox computer
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Sandbox state.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Computer'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/stop':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: stopSessionComputer
+      summary: Stop the session sandbox computer
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Sandbox state.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Computer'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/pause':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: pauseSessionComputer
+      summary: Pause the session sandbox computer
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Sandbox state.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Computer'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/view':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: viewSessionComputer
+      summary: Obtain a read-only viewing lease for the session sandbox computer
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Read-only desktop stream lease.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Lease'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/takeover':
+    parameters: [{$ref: '#/components/parameters/Session'}]
+    post:
+      operationId: takeoverSessionComputer
+      summary: Obtain an exclusive control lease for the session sandbox computer
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '200':
+          description: Control desktop stream lease.
+          content: {application/json: {schema: {$ref: './gateway.yaml#/components/schemas/Lease'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/computer/leases/{lease_id}':
+    parameters:
+      - {$ref: '#/components/parameters/Session'}
+      - {$ref: './gateway.yaml#/components/parameters/DesktopLeaseID'}
+    delete:
+      operationId: releaseSessionComputerLease
+      summary: Release a session computer lease
+      security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
+      responses:
+        '204': {description: Lease released.}
+        default: {$ref: '#/components/responses/Error'}
   '/sessions/{session_id}/steer':
     parameters: [{$ref: '#/components/parameters/Session'}]
     post:
@@ -2247,6 +2458,43 @@ components:
       required: [items]
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/EvidenceAnchor'}}
+    MemoryCoreSlots:
+      type: object
+      properties:
+        identity: {type: string}
+        preferences: {type: string}
+        active_projects: {type: string}
+        communication_style: {type: string}
+        constraints: {type: string}
+    MemoryCoreWrite:
+      type: object
+      additionalProperties: false
+      properties:
+        agent_id: {type: string}
+        content: {type: string}
+        expected_version: {type: [integer, 'null'], minimum: 0}
+        core_slots: {$ref: '#/components/schemas/MemoryCoreSlots'}
+    MemoryCoreBlock:
+      type: object
+      required: [scope, agent_id, content, version, token_count, max_tokens, core_slots]
+      properties:
+        scope: {type: string, enum: [USER_GLOBAL, AGENT_SCOPED]}
+        agent_id: {type: string}
+        content: {type: string}
+        version: {type: integer, minimum: 0}
+        token_count: {type: integer, minimum: 0}
+        max_tokens: {type: integer, minimum: 1}
+        core_slots: {$ref: '#/components/schemas/MemoryCoreSlots'}
+    MemoryItemInput:
+      type: object
+      required: [fact]
+      additionalProperties: false
+      properties:
+        fact: {type: string, minLength: 1, maxLength: 2048}
+        kind: {type: string, enum: [SEMANTIC, PROCEDURAL, FACT, '']}
+        scope: {type: string, enum: [USER_GLOBAL, AGENT_SCOPED, '']}
+        agent_id: {type: string}
+        salience: {type: integer, minimum: 1, maximum: 10}
     MemoryPage:
       type: object
       required: [items, evidence_time_available]
@@ -3970,6 +4218,7 @@ components:
         max_batch_size: {type: integer, minimum: 1, maximum: 32, default: 10}
         operation_id: {type: string, description: Stable creation retry ID. Required for developer-managed apps.}
         hmac_secret_ref: {type: string, writeOnly: true, description: Operator-provisioned stream signing reference.}
+        context_mode: {type: string, enum: [ISOLATED, SESSION_MEMORY], description: Optional memory isolation mode for triggered runs.}
       allOf:
         - if: {properties: {kind: {const: CRON}}}
           then: {required: [cron]}

@@ -114,6 +114,8 @@ services:
       LAMP_REASONING_KEYS: ${LAMP_REASONING_KEYS:-}
       LAMP_RUN_CHECKPOINT_WRITE_VERSION: ${LAMP_RUN_CHECKPOINT_WRITE_VERSION:-1}
       LAMP_AUDIT_DIR: /app/var/audit
+      # Optional sandbox endpoint; configure hands.url: http://computerd:8092 in active YAML when running --profile computer.
+      LAMP_HANDS_BASE_URL: ${LAMP_HANDS_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -172,6 +174,28 @@ services:
       - "127.0.0.1:8888:8080"
     volumes:
       - ./deploy/searxng/settings.yml:/usr/local/searxng/settings.template.yml:ro
+
+  computerd:
+    profiles: ["computer"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: service
+      args:
+        SERVICE: lamp-computerd
+        GOPROXY: ""
+    restart: unless-stopped
+    depends_on:
+      lampd:
+        condition: service_healthy
+    environment:
+      LAMP_IDENTITY_JWKS_FILE: /app/var/identity/keys/jwks.json
+      LAMP_COMPUTERD_SIGNING_KEY_FILE: /app/var/identity/keys/computerd.json
+      LAMP_SKILL_BUNDLE_DIR: /app/var/media/skill-bundles
+    volumes:
+      - lampos_app_var:/app/var
+      - ${LAMP_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+    command: ["--listen", "0.0.0.0:8092", "--driver", "${LAMP_COMPUTER_DRIVER:-docker}", "--runtime-url", "http://lampd:8080"]
 
 volumes:
   lampos_postgres: {}

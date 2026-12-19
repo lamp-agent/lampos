@@ -4,6 +4,17 @@ Use [TypeScript](typescript) or [Python](python) with the public Gateway. `Lampo
 
 See the [business integration guide](../examples/business-sdk) for developer and operator credentials, idempotent messages, group participants, signed callbacks and a runnable local inbox.
 
+## Business PaaS capabilities
+
+`LamposBusinessClient` supports the full authenticated `/v1/agent-api/...` surface with `X-Lamp-App-Key` + `X-Lamp-User-ID` (or a service bearer token):
+
+- **Multimodal & artifacts**: `upload_attachment` / `uploadAttachment`, `upload_artifact` / `uploadArtifact`, `get_artifact` / `getArtifact`, `get_artifact_access` / `getArtifactAccess`, and `download_artifact` / `downloadArtifact` (validates signed download URLs against the Gateway origin and refuses redirects). `send_agent_message` and `send_message` accept optional `attachment_ids` / `attachmentIds` and `canvas_selection` / `canvasSelection`.
+- **Collaborative canvas**: `get_canvas` / `getCanvas`, `update_canvas` / `updateCanvas` (sends `If-Match: "{expected_revision}"` and `expected_revision`), and `list_canvas_revisions` / `listCanvasRevisions`.
+- **Scoped user memory**: `get_core_memory` / `getCoreMemory`, `update_core_memory` / `updateCoreMemory`, `list_memories` / `listMemories`, `create_memory` / `createMemory` (defaults `scope` to `AGENT_SCOPED` when `agent_id` is set and `USER_GLOBAL` otherwise; accepts `FACT`, `SEMANTIC`, or `PROCEDURAL`), `delete_memory` / `deleteMemory`, and `list_memory_evidence` / `listMemoryEvidence`.
+- **Event triggers**: `create_event_trigger` / `createEventTrigger` accepts optional `context_mode` / `contextMode` (`ISOLATED` or `SESSION_MEMORY`).
+- **Session-bound calls**: `start_call` / `startCall` (normalizes `voice`/`audio` to `VOICE_ONLY` and `video` to `VIDEO_CALL`) and `end_call` / `endCall`.
+- **Plan, steer, queue, HITL, previews & sandbox**: `get_session_plan` / `getSessionPlan`, `steer_session` / `steerSession` (auto-generates a UUID `Idempotency-Key` when omitted), `list_queue` / `listQueue`, `decide_hitl` / `decideHitl`, `open_preview` / `openPreview`, `computer_status` / `computerStatus`, `start_computer` / `startComputer`, `stop_computer` / `stopComputer`, `pause_computer` / `pauseComputer`, `view_computer` / `viewComputer`, `takeover_computer` / `takeoverComputer`, and `release_computer_lease` / `releaseComputerLease`.
+
 ## Create, test and call a private Agent
 
 The [order desk walkthrough](../examples/business-sdk/creator_loop.py) uses a real Gateway and synthetic customer data. It needs Python 3.10+, your personal creator bearer, PostgreSQL, Runtime, Scheduler and the evolution service. Use a disposable workspace. It creates a new private Agent on each invocation and can incur model charges.

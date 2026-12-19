@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -39,8 +40,11 @@ type arguments struct {
 	AspectRatio string   `json:"aspect_ratio"`
 	Size        string   `json:"size"`
 	Quality     string   `json:"quality"`
+	Voice       string   `json:"voice"`
 	DurationSec int      `json:"duration_sec"`
 }
+
+var voicePattern = regexp.MustCompile("^[A-Za-z0-9._:-]{1,64}$")
 
 func (s *Service) Definition(includeVideo bool) (providers.ToolDefinition, bool) {
 	if s == nil || s.Router == nil || s.Store == nil {
@@ -62,7 +66,9 @@ func (s *Service) Definition(includeVideo bool) (providers.ToolDefinition, bool)
 		"modality": map[string]any{"enum": modes}, "prompt": map[string]any{"type": "string", "minLength": 1, "maxLength": 16000},
 		"reference_artifact_ids": map[string]any{"type": "array", "maxItems": 4, "uniqueItems": true, "items": map[string]any{"type": "string"}},
 		"aspect_ratio":           map[string]any{"type": "string", "maxLength": 16}, "size": map[string]any{"type": "string", "maxLength": 24},
-		"quality": map[string]any{"type": "string", "maxLength": 20}, "duration_sec": map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
+		"quality": map[string]any{"type": "string", "maxLength": 20},
+		"voice":   map[string]any{"type": "string", "minLength": 1, "maxLength": 64},
+		"duration_sec": map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
 	}})
 	return providers.ToolDefinition{Name: Name, Description: "Generate an image or standalone narration, edit images from this session, or submit a video. Use the returned markdown_tag to display the artifact. For video use a direct tool call.", Parameters: schema}, true
 }
@@ -76,7 +82,7 @@ func parse(call providers.ToolCall) (arguments, error) {
 	if err := d.Decode(&a); err != nil || d.Decode(&struct{}{}) != io.EOF {
 		return a, api.ErrInvalid
 	}
-	if strings.TrimSpace(a.Prompt) == "" || utf8.RuneCountInString(a.Prompt) > 16000 || len(a.References) > 4 || len(a.Size) > 24 || len(a.Quality) > 20 || len(a.AspectRatio) > 16 {
+	if strings.TrimSpace(a.Prompt) == "" || utf8.RuneCountInString(a.Prompt) > 16000 || len(a.References) > 4 || len(a.Size) > 24 || len(a.Quality) > 20 || len(a.AspectRatio) > 16 || len(a.Voice) > 64 || (a.Voice != "" && !voicePattern.MatchString(a.Voice)) {
 		return a, api.ErrInvalid
 	}
 	seen := make(map[string]bool, len(a.References))
@@ -88,18 +94,18 @@ func parse(call providers.ToolCall) (arguments, error) {
 	}
 	switch a.Modality {
 	case "image", "image_edit":
-		if a.DurationSec != 0 || (a.Modality == "image_edit") != (len(a.References) > 0) {
+		if a.DurationSec != 0 || a.Voice != "" || (a.Modality == "image_edit") != (len(a.References) > 0) {
 			return a, api.ErrInvalid
 		}
 	case "audio":
-		if len(a.References) > 0 || a.DurationSec != 0 || a.AspectRatio != "" || a.Size != "" || a.Quality != "" {
+		if len(a.References) > 0 || a.DurationSec < 0 || a.DurationSec > 120 || a.AspectRatio != "" || a.Size != "" {
 			return a, api.ErrInvalid
 		}
 	case "video":
 		if a.DurationSec == 0 {
 			a.DurationSec = 4
 		}
-		if a.DurationSec < 1 || a.DurationSec > 120 || a.Size != "" || a.Quality != "" {
+		if a.DurationSec < 1 || a.DurationSec > 120 || a.Size != "" {
 			return a, api.ErrInvalid
 		}
 	default:
@@ -115,7 +121,7 @@ func (s *Service) request(ctx context.Context, session harness.Session, a argume
 			_ = c.Close()
 		}
 	}
-	q := mediagen.Request{Modality: a.Modality, Prompt: a.Prompt, AspectRatio: a.AspectRatio, Size: a.Size, Quality: a.Quality, DurationSec: a.DurationSec, OperationID: operation}
+	q := mediagen.Request{Modality: a.Modality, Prompt: a.Prompt, AspectRatio: a.AspectRatio, Size: a.Size, Quality: a.Quality, Voice: a.Voice, DurationSec: a.DurationSec, OperationID: operation}
 	if operation == "" || session.ID == "" || session.Owner.Validate() != nil {
 		return q, closeRefs, api.ErrInvalid
 	}

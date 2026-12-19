@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	Cron        = "CRON"
-	OneShot     = "ONE_SHOT_TIMER"
-	EventStream = "EVENT_STREAM"
-	FireOnceNow = "FIRE_ONCE_NOW"
-	SkipMissed  = "SKIP_MISSED"
+	Cron                 = "CRON"
+	OneShot              = "ONE_SHOT_TIMER"
+	EventStream          = "EVENT_STREAM"
+	FireOnceNow          = "FIRE_ONCE_NOW"
+	SkipMissed           = "SKIP_MISSED"
+	ContextIsolated      = "ISOLATED"
+	ContextSessionMemory = "SESSION_MEMORY"
 )
 
 var (
@@ -58,6 +60,7 @@ type Spec struct {
 	CoalesceWindowMS  int        `json:"coalesce_window_ms,omitempty"`
 	MaxBatchSize      int        `json:"max_batch_size,omitempty"`
 	HMACSecretRef     string     `json:"hmac_secret_ref,omitempty"`
+	ContextMode       string     `json:"context_mode,omitempty"`
 	OperationID       string     `json:"operation_id,omitempty"`
 	Snapshot          *Snapshot  `json:"snapshot,omitempty"`
 }

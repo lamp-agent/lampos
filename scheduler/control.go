@@ -59,6 +59,16 @@ func (s *Store) normalize(ctx context.Context, spec *pulse.Spec) error {
 	if spec.Kind != pulse.Cron && (spec.Cron != "" || spec.Timezone != "" || spec.MisfirePolicy != "" || spec.MaxCatchupSeconds != 0) || spec.Kind != pulse.OneShot && spec.FireAt != nil || spec.Kind != pulse.EventStream && (spec.CoalesceWindowMS != 0 || spec.MaxBatchSize != 0 || spec.HMACSecretRef != "") {
 		return api.ErrInvalid
 	}
+	switch spec.ContextMode {
+	case "", pulse.ContextIsolated:
+		spec.ContextMode = ""
+	case pulse.ContextSessionMemory:
+		if spec.Kind != pulse.EventStream {
+			return api.ErrInvalid
+		}
+	default:
+		return api.ErrInvalid
+	}
 	switch spec.Kind {
 	case pulse.Cron:
 		if spec.Timezone == "" {
@@ -178,7 +188,8 @@ func (g triggerGrant) validate(spec pulse.Spec) error {
 	if !g.managed {
 		return nil
 	}
-	if spec.Kind != pulse.EventStream || spec.HMACSecretRef != "" || spec.Snapshot != nil {
+	if spec.Kind != pulse.EventStream || spec.HMACSecretRef != "" || spec.Snapshot != nil ||
+		(spec.ContextMode != "" && spec.ContextMode != pulse.ContextSessionMemory) {
 		return api.ErrForbidden
 	}
 	if spec.OperationID == "" {
@@ -242,15 +253,19 @@ func sessionGrant(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent st
 	return g, err
 }
 
-const columns = `id,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,coalesce(operation_id,''),status,revision,next_fire_at,created_at,updated_at,snapshot`
+const columns = `id,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,coalesce(operation_id,''),status,revision,next_fire_at,created_at,updated_at,snapshot,coalesce(run_overrides->>'context_mode','')`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(r scanner) (t pulse.Trigger, err error) {
 	var snapshot []byte
-	err = r.Scan(&t.ID, &t.SessionID, &t.AgentID, &t.Kind, &t.Instruction, &t.Cron, &t.Timezone, &t.MisfirePolicy, &t.MaxCatchupSeconds, &t.FireAt, &t.CoalesceWindowMS, &t.MaxBatchSize, &t.HMACSecretRef, &t.OperationID, &t.Status, &t.Revision, &t.NextFireAt, &t.CreatedAt, &t.UpdatedAt, &snapshot)
+	var contextMode string
+	err = r.Scan(&t.ID, &t.SessionID, &t.AgentID, &t.Kind, &t.Instruction, &t.Cron, &t.Timezone, &t.MisfirePolicy, &t.MaxCatchupSeconds, &t.FireAt, &t.CoalesceWindowMS, &t.MaxBatchSize, &t.HMACSecretRef, &t.OperationID, &t.Status, &t.Revision, &t.NextFireAt, &t.CreatedAt, &t.UpdatedAt, &snapshot, &contextMode)
 	if err == nil && snapshot != nil {
 		err = json.Unmarshal(snapshot, &t.Snapshot)
+	}
+	if err == nil && t.Kind == pulse.EventStream && contextMode == pulse.ContextSessionMemory {
+		t.ContextMode = pulse.ContextSessionMemory
 	}
 	t.SignedEvents = t.HMACSecretRef != ""
 	if errors.Is(err, sql.ErrNoRows) {
@@ -352,9 +367,13 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 	if err != nil {
 		return
 	}
+	runOverrides := string(grant.overrides)
+	if spec.Kind == pulse.EventStream && spec.ContextMode == pulse.ContextSessionMemory {
+		runOverrides = `{"context_mode":"SESSION_MEMORY"}`
+	}
 	parent, state := telemetry.Serialize(ctx)
 	t, err = scan(tx.QueryRowContext(ctx, `INSERT INTO triggers(tenant_id,user_id,actor_id,actor_type,session_id,agent_id,kind,instruction,cron,timezone,misfire_policy,max_catchup_seconds,fire_at,next_fire_at,coalesce_window_ms,max_batch_size,hmac_secret_ref,operation_id,creation_hash,run_overrides,trace_parent,trace_state,snapshot)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULLIF($18,''),$19,$20,$21,$22,$23) ON CONFLICT DO NOTHING RETURNING `+columns, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, spec.SessionID, spec.AgentID, spec.Kind, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, spec.OperationID, h[:], string(grant.overrides), parent, state, snapshot))
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULLIF($18,''),$19,$20,$21,$22,$23) ON CONFLICT DO NOTHING RETURNING `+columns, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType, spec.SessionID, spec.AgentID, spec.Kind, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, spec.OperationID, h[:], runOverrides, parent, state, snapshot))
 	if errors.Is(err, pulse.ErrNotFound) && spec.OperationID != "" {
 		if err = readReceipt(); err != nil {
 			return
@@ -457,7 +476,7 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 	if err != nil {
 		return t, err
 	}
-	if t.Kind == pulse.EventStream && (spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef) {
+	if t.Kind == pulse.EventStream && (spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef || spec.ContextMode != t.ContextMode) {
 		// Ingest and fire hold the same trigger lock. Buffered messages
 		// must never cross an instruction or producer trust boundary.
 		var pending bool
@@ -480,8 +499,12 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 	if err != nil {
 		return
 	}
+	eventOverrides := "{}"
+	if spec.Kind == pulse.EventStream && spec.ContextMode == pulse.ContextSessionMemory {
+		eventOverrides = `{"context_mode":"SESSION_MEMORY"}`
+	}
 	parent, state := telemetry.Serialize(ctx)
-	t, err = scan(tx.QueryRowContext(ctx, `UPDATE triggers SET revision=revision+1,updated_at=clock_timestamp(),instruction=$2,cron=$3,timezone=$4,misfire_policy=$5,max_catchup_seconds=$6,fire_at=$7,next_fire_at=$8,coalesce_window_ms=$9,max_batch_size=$10,hmac_secret_ref=$11,trace_parent=$12,trace_state=$13,snapshot=$14 WHERE id=$1 RETURNING `+columns, id, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, parent, state, snapshot))
+	t, err = scan(tx.QueryRowContext(ctx, `UPDATE triggers SET revision=revision+1,updated_at=clock_timestamp(),instruction=$2,cron=$3,timezone=$4,misfire_policy=$5,max_catchup_seconds=$6,fire_at=$7,next_fire_at=$8,coalesce_window_ms=$9,max_batch_size=$10,hmac_secret_ref=$11,trace_parent=$12,trace_state=$13,snapshot=$14,run_overrides=CASE WHEN kind='EVENT_STREAM' THEN $15::jsonb ELSE run_overrides END WHERE id=$1 RETURNING `+columns, id, spec.Instruction, spec.Cron, spec.Timezone, spec.MisfirePolicy, spec.MaxCatchupSeconds, spec.FireAt, next, spec.CoalesceWindowMS, spec.MaxBatchSize, spec.HMACSecretRef, parent, state, snapshot, eventOverrides))
 	if err == nil && spec.Kind == pulse.EventStream {
 		err = refreshBatch(ctx, tx, t)
 	}

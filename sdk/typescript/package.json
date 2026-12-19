@@ -25,7 +25,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/client.test.mjs test/business.test.mjs test/creator.test.mjs test/briefings.test.mjs test/schema.test.mjs",
+    "test": "npm run build && node --test test/client.test.mjs test/business.test.mjs test/business_paas.test.mjs test/creator.test.mjs test/briefings.test.mjs test/schema.test.mjs",
     "prepack": "npm run build"
   },
   "devDependencies": {

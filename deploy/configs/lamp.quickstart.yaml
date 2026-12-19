@@ -14,6 +14,10 @@ storage:
   driver: postgres
   refresh_ttl_on_hit: true
 media_dir: "/app/var/media"
+# Enable the Compose sandbox profile with: docker compose --profile computer up -d
+# then uncomment the hands block below (gateway reads hands.url from YAML):
+# hands:
+#   url: "http://computerd:8092"
 principals:
   - tenant_id: local
     user_id: personal

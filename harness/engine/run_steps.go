@@ -14,6 +14,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	wirecanvas "github.com/lamp-agent/lampos/api/canvas"
+	"github.com/lamp-agent/lampos/api/pulse"
 	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/durable"
@@ -50,6 +51,7 @@ type RunInput struct {
 	ExternalOrigin      *externalRunOrigin `json:"external_origin,omitempty"`
 	Events              json.RawMessage    `json:"events,omitempty"`
 	AnalysisOnly        bool               `json:"analysis_only,omitempty"`
+	ContextMode         string             `json:"context_mode,omitempty"`
 	SnapshotRevision    int64              `json:"snapshot_revision,omitempty"`
 	WeaveStart          uint64             `json:"weave_start_seq,omitempty"`
 	WeaveEnd            uint64             `json:"weave_end_seq,omitempty"`
@@ -260,6 +262,8 @@ type runStep struct {
 	replayGeneration uint64
 	replayAllowed    bool
 	toolFailed       bool
+	memoryEnabled    bool
+	memoryContext    json.RawMessage
 	analysisSource   string
 	outputArtifact   string
 	browser          browserEvidence
@@ -485,6 +489,13 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		}
 		snapshotTools = p.ToolNames
 	}
+	if s.in.ContextMode != "" && s.in.ContextMode != pulse.ContextIsolated && s.in.ContextMode != pulse.ContextSessionMemory {
+		return api.ErrForbidden
+	}
+	if s.in.ContextMode == pulse.ContextSessionMemory && s.run.Origin != store.OriginProactiveEventBatch {
+		return api.ErrForbidden
+	}
+	s.memoryEnabled = p.MemoryPolicy != "" && p.MemoryPolicy != "NONE" && canReadMemory(p)
 	if s.analysisPulse() {
 		p, err = s.analysisProfile(p)
 		if err != nil {
@@ -632,7 +643,12 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return s.waitRemoteRetry(ctx, s.c.JobID)
 		}
 	}
-	window, err := s.executionWindow(ctx)
+	var window harness.Window
+	if s.contextMemoryPulse() && s.session.Topology != "GROUP" {
+		window, err = s.contextPulseWindow(ctx)
+	} else {
+		window, err = s.executionWindow(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -652,6 +668,12 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		}
 		if s.in.SnapshotRevision != 0 {
 			if err := s.readPulseSnapshot(ctx, snapshotTools); err != nil {
+				return err
+			}
+		}
+		if s.contextMemoryTools() {
+			s.memoryContext, err = s.readPulseMemoryContext(ctx, window)
+			if err != nil {
 				return err
 			}
 		}
@@ -716,6 +738,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		return err
 	}
 	if len(s.c.Calls) > 0 {
+		if s.contextMemoryTools() && s.allSearchMemoryCalls(s.c.Calls) {
+			return s.runPulseSearchMemory(stepCtx, defs)
+		}
 		// Restore the scope of the original prediction after the model checkpoint.
 		if p.enabled(api.MiddlewareSpeculation) {
 			stepCtx = s.h.readScope(stepCtx, s.run.ID, s.c.ModelStep, s)
@@ -843,6 +868,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		return err
 	}
 	if s.proactive() {
+		if s.contextMemoryTools() && s.canCheckpointSearchMemory(reply.ToolCalls) {
+			return s.checkpointSearchMemory(ctx, reply, usage)
+		}
 		// An isolated analysis may end with one local decision.
 		if s.analysisPulse() && len(reply.ToolCalls) > 1 {
 			return api.ErrForbidden

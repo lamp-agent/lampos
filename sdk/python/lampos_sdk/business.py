@@ -9,26 +9,151 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Generator
 from typing import Any, Literal, TypedDict, cast
 
 from . import _events
 from ._events import BusinessEventReceipt, BusinessEventStatus, BusinessEventTrigger
-from .client import _NO_REASON, LamposClient, LamposError, StreamEvent, _body
+from .client import _NO_REASON, LamposClient, LamposError, StreamEvent, _body, _key
 from .creator import EvalEventDecision
 from .types import (
+    CallAccess,
     FeedbackReason,
     HitlDecision,
+    MemoryEvidencePage,
+    MemoryItem,
+    MemoryPage,
     RunReceipt,
     RunRecord,
     SessionEvent,
     SessionSummary,
+    SteerItem,
 )
 
 ActorType = Literal["HUMAN", "AGENT", "SYSTEM"]
 DeliveryMode = Literal["TRIGGER_RUN", "INGEST_ONLY"]
 BriefingContentVerdict = Literal["correct", "incorrect"]
+EventContextMode = Literal["ISOLATED", "SESSION_MEMORY"]
+MemoryScope = Literal["USER_GLOBAL", "AGENT_SCOPED"]
+MemoryInputKind = Literal["FACT", "SEMANTIC", "PROCEDURAL"]
+CallModeInput = Literal["VOICE_ONLY", "VIDEO_CALL", "voice", "audio", "video"]
+CallTransport = Literal["websocket", "livekit", "auto"]
 _NO_VERDICT = cast(BriefingContentVerdict, object())
+
+
+class CanvasSelection(TypedDict):
+    canvas_id: str
+    base_revision: int
+    start_line: int
+    end_line: int
+    selected_text: str
+
+
+class UploadedAttachment(TypedDict):
+    attachment_id: str
+    media_type: str
+
+
+class ArtifactReference(TypedDict):
+    artifact_id: str
+    artifact_uri: str
+    mime_type: str
+    size_bytes: int
+    line_count: int
+    sha256: str
+
+
+class ArtifactAccess(TypedDict):
+    url: str
+    expires_at: str
+
+
+class CanvasDocument(TypedDict):
+    canvas_id: str
+    session_id: str
+    agent_id: str
+    title: str
+    kind: str
+    language: str
+    content: str
+    current_revision: int
+    updated_by: str
+    created_at: str
+    updated_at: str
+
+
+class CanvasRevision(TypedDict):
+    revision: int
+    author_type: str
+    author_id: str
+    patch_summary: str
+    hunks: list[dict[str, Any]]
+    created_at: str
+
+
+class _CanvasRevisionNext(TypedDict, total=False):
+    next_before: int
+
+
+class CanvasRevisionPage(_CanvasRevisionNext):
+    revisions: list[CanvasRevision]
+
+
+class CoreMemorySlots(TypedDict):
+    identity: str
+    preferences: str
+    active_projects: str
+    communication_style: str
+    constraints: str
+
+
+class CoreMemory(TypedDict):
+    scope: str
+    agent_id: str
+    content: str
+    version: int
+    token_count: int
+    max_tokens: int
+    core_slots: CoreMemorySlots
+
+
+class SessionPlan(TypedDict):
+    session_id: str
+    run_id: str
+    plan: dict[str, Any] | None
+
+
+class QueueItem(TypedDict):
+    id: str
+    session_id: str
+    position: int
+    text: str
+    status: str
+    attachment_count: int
+
+
+class PreviewAccess(TypedDict):
+    url: str
+    expires_at: str
+
+
+class ComputerState(TypedDict):
+    id: str
+    state: str
+
+
+class ComputerStatus(ComputerState):
+    active_lease_count: int
+
+
+class ComputerLeaseAccess(TypedDict):
+    url: str
+    lease_id: str
+    expires_at: str
+    ticket_expires_at: str
+    ticket: str
+    subprotocols: list[str]
 
 
 class AppToken(TypedDict):
@@ -107,6 +232,23 @@ def _segment(value: str) -> str:
     return value
 
 
+def _resource_segment(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}", value):
+        raise ValueError("Invalid Agent API resource identifier")
+    return value
+
+
+def _content_type(value: str) -> str:
+    if not isinstance(value, str) or not value.strip() or not value.isascii() or "\r" in value or "\n" in value:
+        raise ValueError("Invalid content type")
+    return value.strip()
+
+
+def _origin_key(url: urllib.parse.SplitResult) -> tuple[str, str, int]:
+    port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+    return (url.scheme.lower(), (url.hostname or "").lower(), port)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -129,6 +271,7 @@ class _AppTransport(LamposClient):
             raise ValueError("Invalid application header")
         super().__init__(origin, timeout=timeout)
         self._headers = headers
+        self._base_origin = _origin_key(url)
         self._opener = urllib.request.build_opener(_NoRedirect())
 
     def _open(self, method: str, path: str, body: dict[str, Any] | bytes | None, *,
@@ -138,13 +281,39 @@ class _AppTransport(LamposClient):
         request_headers = {**(headers or {}), **self._headers}
         data = None
         if body is not None:
-            request_headers["Content-Type"] = "application/json"
+            if not any(k.lower() == "content-type" for k in request_headers):
+                request_headers["Content-Type"] = "application/json"
             data = body if isinstance(body, bytes) else json.dumps(body, allow_nan=False).encode()
         request = urllib.request.Request(self.base_url + path, data=data, method=method, headers=request_headers)
         try:
             return self._opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             raise self._to_error(exc) from None
+
+    def _resolve_artifact_path(self, raw_url: str) -> str:
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            raise LamposError(502, "Invalid artifact download URL", "invalid_response")
+        if raw_url.startswith("/"):
+            if raw_url.startswith("//") or "\\" in raw_url:
+                raise LamposError(502, "Unsafe artifact download URL", "invalid_response")
+            candidate = self.base_url + raw_url
+        else:
+            candidate = raw_url
+        parsed = urllib.parse.urlsplit(candidate)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                or _origin_key(parsed) != self._base_origin
+                or parsed.username is not None or parsed.password is not None or parsed.fragment
+                or not parsed.path.startswith(self.api_prefix + "/")):
+            raise LamposError(502, "Artifact download URL must match the Gateway origin", "invalid_response")
+        decoded_path = urllib.parse.unquote(parsed.path)
+        if "\\" in decoded_path or any(seg == ".." for seg in decoded_path.split("/")):
+            raise LamposError(502, "Unsafe artifact download URL", "invalid_response")
+        return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+
+    def download_bytes(self, raw_url: str) -> bytes:
+        path = self._resolve_artifact_path(raw_url)
+        with self._open("GET", path, None) as response:
+            return cast(bytes, response.read())
 
     def event_request(self, method: str, suffix: str, status: int, body: dict[str, Any] | None = None,
                       *, headers: dict[str, str] | None = None) -> Any:
@@ -200,8 +369,11 @@ class LamposBusinessClient:
     def create_event_trigger(
         self, agent_id: str, *, session_id: str, instruction: str, operation_id: str,
         coalesce_window_ms: int | None = None, max_batch_size: int | None = None,
+        context_mode: EventContextMode | None = None,
     ) -> BusinessEventTrigger:
         """Bind an unsigned EVENT_STREAM to an existing application session."""
+        if context_mode is not None and context_mode not in ("ISOLATED", "SESSION_MEMORY"):
+            raise ValueError("Invalid event trigger context_mode")
         binding = {"agent_id": _events.agent(agent_id), "session_id": _events.uuid(session_id),
                    "operation_id": _external(operation_id)}
         body = _body(**binding, kind="EVENT_STREAM", instruction=_events.instruction(instruction))
@@ -209,6 +381,8 @@ class LamposBusinessClient:
             body["coalesce_window_ms"] = _events.positive(coalesce_window_ms, 86400000)
         if max_batch_size is not None:
             body["max_batch_size"] = _events.positive(max_batch_size, 32)
+        if context_mode is not None:
+            body["context_mode"] = context_mode
         return _events.trigger(self._http.event_request("POST", "", 201, body), **binding)
 
     def get_event_trigger(self, trigger_id: str) -> BusinessEventTrigger:
@@ -263,23 +437,30 @@ class LamposBusinessClient:
         self, agent_id: str, text: str, *, external_session_key: str, external_message_id: str,
         topology: Literal["DIRECT", "GROUP"] = "DIRECT", delivery_mode: DeliveryMode = "TRIGGER_RUN",
         reply_to_external_message_id: str | None = None, bot_hop_count: int | None = None,
+        attachment_ids: list[str] | None = None, canvas_selection: CanvasSelection | None = None,
     ) -> ExternalReceipt:
         """Open or reuse an app + Agent + external room binding and append one message."""
         if topology not in ("DIRECT", "GROUP"):
             raise ValueError("Invalid room topology")
         return self._submit(f"agents/{_segment(agent_id)}", text, external_message_id, delivery_mode,
-                            reply_to_external_message_id, bot_hop_count, external_session_key=_external(external_session_key),
+                            reply_to_external_message_id, bot_hop_count,
+                            attachment_ids=attachment_ids, canvas_selection=canvas_selection,
+                            external_session_key=_external(external_session_key),
                             topology=topology, upsert_session=True)
 
     def send_message(
         self, session_id: str, text: str, *, external_message_id: str, delivery_mode: DeliveryMode = "TRIGGER_RUN",
         reply_to_external_message_id: str | None = None, bot_hop_count: int | None = None,
+        attachment_ids: list[str] | None = None, canvas_selection: CanvasSelection | None = None,
     ) -> ExternalReceipt:
         return self._submit(f"sessions/{_segment(session_id)}", text, external_message_id, delivery_mode,
-                            reply_to_external_message_id, bot_hop_count)
+                            reply_to_external_message_id, bot_hop_count,
+                            attachment_ids=attachment_ids, canvas_selection=canvas_selection)
 
     def _submit(self, target: str, text: str, message_id: str, mode: DeliveryMode,
-                reply_to: str | None, hops: int | None, **room: Any) -> ExternalReceipt:
+                reply_to: str | None, hops: int | None,
+                attachment_ids: list[str] | None = None, canvas_selection: CanvasSelection | None = None,
+                **room: Any) -> ExternalReceipt:
         if (_external(message_id).startswith("lamp:event:") or mode not in ("TRIGGER_RUN", "INGEST_ONLY")
                 or hops is not None and (type(hops) is not int or not 0 <= hops <= 65535)):
             raise ValueError("Invalid external message")
@@ -289,13 +470,294 @@ class LamposBusinessClient:
                 raise ValueError("A reply needs an explicit participant")
             participant = {**participant, "reply_to_external_message_id": _external(reply_to)}
         body = _body(**room, text=text, external_message_id=message_id, delivery_mode=mode,
-                     participant=participant, bot_hop_count=hops)
+                     participant=participant, bot_hop_count=hops,
+                     attachment_ids=attachment_ids, canvas_selection=canvas_selection)
         receipt = self._http._request_json(ExternalReceipt, "POST", f"{self._http.api_prefix}/{target}/messages", body)
         if (receipt["delivery_mode"] not in ("TRIGGER_RUN", "INGEST_ONLY")
                 or (receipt["delivery_mode"] == "TRIGGER_RUN") != ("run_id" in receipt)
                 or "run_id" in receipt and not receipt["run_id"]):
             raise LamposError(502, "Invalid external receipt", "invalid_response")
         return receipt
+
+    # Multimodal & Artifacts
+
+    def upload_attachment(self, data: bytes, content_type: str) -> UploadedAttachment:
+        """Upload raw image bytes as an attachment scoped to the caller."""
+        if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+            raise ValueError("Attachment data must be non-empty bytes")
+        raw = bytes(data)
+        ctype = _content_type(content_type)
+        with self._http._open("POST", f"{self._http.api_prefix}/attachments", raw,
+                              headers={"Content-Type": ctype}) as response:
+            try:
+                payload = json.load(response)
+            except (ValueError, UnicodeError):
+                raise LamposError(502, "Invalid attachment response", "invalid_response") from None
+        if (not isinstance(payload, dict)
+                or not UploadedAttachment.__required_keys__.issubset(payload)
+                or not all(isinstance(payload[k], str) and payload[k] for k in ("attachment_id", "media_type"))):
+            raise LamposError(502, "Expected UploadedAttachment response", "invalid_response")
+        return cast(UploadedAttachment, payload)
+
+    def upload_artifact(self, session_id: str, data: bytes, content_type: str) -> ArtifactReference:
+        """Publish raw artifact bytes into a session."""
+        if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+            raise ValueError("Artifact data must be non-empty bytes")
+        raw = bytes(data)
+        ctype = _content_type(content_type)
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/artifacts"
+        with self._http._open("POST", path, raw, headers={"Content-Type": ctype}) as response:
+            try:
+                payload = json.load(response)
+            except (ValueError, UnicodeError):
+                raise LamposError(502, "Invalid artifact response", "invalid_response") from None
+        if not isinstance(payload, dict) or not ArtifactReference.__required_keys__.issubset(payload):
+            raise LamposError(502, "Expected ArtifactReference response", "invalid_response")
+        return cast(ArtifactReference, payload)
+
+    def get_artifact(self, session_id: str, ref: str) -> ArtifactReference:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/artifacts/{_resource_segment(ref)}"
+        return self._http._request_json(ArtifactReference, "GET", path)
+
+    def get_artifact_access(self, session_id: str, ref: str) -> ArtifactAccess:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/artifacts/{_resource_segment(ref)}/access"
+        return self._http._request_json(ArtifactAccess, "GET", path)
+
+    def download_artifact(self, session_id: str, ref: str) -> bytes:
+        """Request a signed ticket and fetch artifact bytes from the same Gateway origin."""
+        access = self.get_artifact_access(session_id, ref)
+        return self._http.download_bytes(access["url"])
+
+    # Collaborative Canvas
+
+    def get_canvas(self, canvas_id: str, session_id: str, revision: int | None = None) -> CanvasDocument:
+        params: dict[str, Any] = {"session_id": _segment(session_id)}
+        if revision is not None:
+            params["revision"] = _events.positive(revision)
+        query = urllib.parse.urlencode(params)
+        path = f"{self._http.api_prefix}/canvases/{_segment(canvas_id)}?{query}"
+        return self._http._request_json(CanvasDocument, "GET", path)
+
+    def update_canvas(
+        self, canvas_id: str, session_id: str, content: str, expected_revision: int,
+        idempotency_key: str | None = None,
+    ) -> CanvasDocument:
+        if not isinstance(content, str):
+            raise ValueError("Canvas content must be a string")
+        rev = _events.positive(expected_revision)
+        headers = {"If-Match": f'"{rev}"', **_key(idempotency_key)}
+        query = urllib.parse.urlencode({"session_id": _segment(session_id)})
+        path = f"{self._http.api_prefix}/canvases/{_segment(canvas_id)}?{query}"
+        body = {"content": content, "expected_revision": rev}
+        return self._http._request_json(CanvasDocument, "PUT", path, body, headers=headers)
+
+    def list_canvas_revisions(
+        self, canvas_id: str, session_id: str, before: int | None = None, limit: int | None = None,
+    ) -> CanvasRevisionPage:
+        params: dict[str, Any] = {"session_id": _segment(session_id)}
+        if before is not None:
+            params["before"] = _events.positive(before)
+        if limit is not None:
+            params["limit"] = _events.positive(limit, 200)
+        query = urllib.parse.urlencode(params)
+        path = f"{self._http.api_prefix}/canvases/{_segment(canvas_id)}/revisions?{query}"
+        return self._http._request_json(CanvasRevisionPage, "GET", path)
+
+    # Scoped User Memory
+
+    def get_core_memory(self, agent_id: str | None = None) -> CoreMemory:
+        suffix = ""
+        if agent_id is not None:
+            suffix = "?" + urllib.parse.urlencode({"agent_id": _events.agent(agent_id)})
+        return self._http._request_json(CoreMemory, "GET", f"{self._http.api_prefix}/memory/core{suffix}")
+
+    def update_core_memory(
+        self, content: str = "", core_slots: dict[str, str] | None = None,
+        agent_id: str | None = None, expected_version: int | None = None,
+    ) -> CoreMemory:
+        if expected_version is not None and (type(expected_version) is not int or expected_version < 0):
+            raise ValueError("expected_version must be a non-negative integer")
+        if not content and core_slots is None:
+            raise ValueError("Supply content or core_slots")
+        body = _body(
+            content=content if (content or core_slots is None) else None,
+            core_slots=core_slots,
+            agent_id=_events.agent(agent_id) if agent_id is not None else None,
+            expected_version=expected_version,
+        )
+        return self._http._request_json(CoreMemory, "PUT", f"{self._http.api_prefix}/memory/core", body)
+
+    def list_memories(
+        self, q: str | None = None, kind: str | None = None, limit: int | None = None,
+        history: bool | None = None, agent_id: str | None = None,
+    ) -> MemoryPage:
+        if kind is not None and kind not in ("ALL", "FACT", "SEMANTIC", "PROCEDURAL"):
+            raise ValueError("Invalid memory kind")
+        if history is not None and type(history) is not bool:
+            raise ValueError("history must be a boolean")
+        params = _body(
+            q=q,
+            kind=kind,
+            limit=_events.positive(limit, 100) if limit is not None else None,
+            history=("true" if history else "false") if history is not None else None,
+            agent_id=_events.agent(agent_id) if agent_id is not None else None,
+        )
+        suffix = "?" + urllib.parse.urlencode(params) if params else ""
+        return self._http._request_json(MemoryPage, "GET", f"{self._http.api_prefix}/memory/items{suffix}")
+
+    def create_memory(
+        self, fact: str, kind: MemoryInputKind = "FACT", scope: MemoryScope | None = None,
+        agent_id: str | None = None, salience: int = 3,
+    ) -> MemoryItem:
+        if not isinstance(fact, str) or not fact.strip() or len(fact.encode("utf-8")) > 2048:
+            raise ValueError("Memory fact must be 1..2048 UTF-8 bytes")
+        if kind not in ("FACT", "SEMANTIC", "PROCEDURAL"):
+            raise ValueError("Invalid memory kind")
+        if type(salience) is not int or not 1 <= salience <= 10:
+            raise ValueError("Memory salience must be an integer between 1 and 10")
+        checked_agent = _events.agent(agent_id) if agent_id is not None else None
+        expected_scope: MemoryScope = "AGENT_SCOPED" if checked_agent else "USER_GLOBAL"
+        resolved_scope: MemoryScope = expected_scope if scope is None else scope
+        if resolved_scope not in ("USER_GLOBAL", "AGENT_SCOPED"):
+            raise ValueError("Memory scope must be USER_GLOBAL or AGENT_SCOPED")
+        if resolved_scope != expected_scope:
+            raise ValueError(f"Memory scope must be {expected_scope} for the given agent_id")
+        body = _body(fact=fact, kind=kind, scope=resolved_scope, agent_id=checked_agent, salience=salience)
+        return self._http._request_json(MemoryItem, "POST", f"{self._http.api_prefix}/memory/items", body)
+
+    def delete_memory(self, memory_id: str) -> None:
+        path = f"{self._http.api_prefix}/memory/items/{_segment(memory_id)}"
+        with self._http._open("DELETE", path, None) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a memory deletion receipt", "invalid_response")
+
+    def list_memory_evidence(self, memory_id: str) -> MemoryEvidencePage:
+        key = _segment(memory_id)
+        path = f"{self._http.api_prefix}/memory/{key}/evidence"
+        page = self._http._request_json(MemoryEvidencePage, "GET", path)
+        if not isinstance(page["items"], list):
+            raise LamposError(502, "Invalid evidence list", "invalid_response")
+        return page
+
+    # Session-Bound Realtime Calls
+
+    def start_call(
+        self, session_id: str, mode: CallModeInput = "voice", transport: CallTransport = "websocket",
+        sync_call_context: bool | None = None, binary_audio: bool = False,
+    ) -> CallAccess:
+        mode_map = {
+            "voice": "VOICE_ONLY",
+            "audio": "VOICE_ONLY",
+            "VOICE_ONLY": "VOICE_ONLY",
+            "video": "VIDEO_CALL",
+            "VIDEO_CALL": "VIDEO_CALL",
+        }
+        wire_mode = mode_map.get(mode)
+        if wire_mode is None:
+            raise ValueError("Invalid call mode")
+        if transport not in ("websocket", "livekit", "auto"):
+            raise ValueError("Invalid call transport")
+        if sync_call_context is not None and type(sync_call_context) is not bool:
+            raise ValueError("sync_call_context must be a boolean")
+        if type(binary_audio) is not bool:
+            raise ValueError("binary_audio must be a boolean")
+        body = _body(
+            mode=wire_mode,
+            transport=transport,
+            sync_call_context=sync_call_context,
+            binary_audio=binary_audio,
+        )
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/calls"
+        return self._http._request_json(CallAccess, "POST", path, body)
+
+    def end_call(self, session_id: str, call_id: str) -> None:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/calls/{_segment(call_id)}"
+        with self._http._open("DELETE", path, None) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a call termination receipt", "invalid_response")
+
+    # Autonomous Plan, Steer, Queue, HITL & Sandbox
+
+    def get_session_plan(self, session_id: str, run_id: str | None = None) -> SessionPlan:
+        suffix = ""
+        if run_id is not None:
+            suffix = "?" + urllib.parse.urlencode({"run_id": _segment(run_id)})
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/plan{suffix}"
+        return self._http._request_json(SessionPlan, "GET", path)
+
+    def steer_session(self, session_id: str, text: str, idempotency_key: str | None = None) -> SteerItem:
+        key = str(uuid.uuid4()) if idempotency_key is None else idempotency_key
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/steer"
+        return self._http._request_json(SteerItem, "POST", path, {"text": text}, headers=_key(key))
+
+    def list_queue(self, session_id: str) -> list[QueueItem]:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/queue"
+        return self._http._request_json(list[QueueItem], "GET", path)
+
+    def decide_hitl(
+        self, run_id: str, decision: HitlDecision, *, interaction_id: str, call_id: str,
+        modified_args: dict[str, Any] | None = None, feedback: str | None = None,
+        option_ids: list[str] | None = None, freeform: str | None = None,
+    ) -> RunRecord:
+        if decision not in ("APPROVE", "MODIFY_AND_APPROVE", "REJECT"):
+            raise ValueError("Invalid HITL decision")
+        if not interaction_id or not call_id:
+            raise ValueError("interaction_id and call_id are required for a HITL decision")
+        if feedback and decision != "REJECT":
+            raise ValueError("Feedback requires REJECT")
+        if (decision == "MODIFY_AND_APPROVE") != (modified_args is not None):
+            raise ValueError("Supply modified_args only for MODIFY_AND_APPROVE")
+        body = _body(
+            interaction_id=interaction_id,
+            call_id=call_id,
+            decision=decision,
+            modified_args=modified_args,
+            feedback=feedback,
+            option_ids=option_ids,
+            freeform=freeform,
+        )
+        path = f"{self._http.api_prefix}/runs/{_segment(run_id)}/hitl"
+        return self._http._request_json(RunRecord, "POST", path, body)
+
+    def open_preview(self, session_id: str, run_id: str, preview_id: str | int) -> PreviewAccess:
+        ref = str(preview_id)
+        if not re.fullmatch(r"[1-9][0-9]*", ref):
+            raise ValueError("preview_id must be a positive integer sequence")
+        path = (
+            f"{self._http.api_prefix}/sessions/{_segment(session_id)}"
+            f"/runs/{_segment(run_id)}/previews/{ref}/open"
+        )
+        return self._http._request_json(PreviewAccess, "POST", path)
+
+    def computer_status(self, session_id: str) -> ComputerStatus:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer"
+        return self._http._request_json(ComputerStatus, "GET", path)
+
+    def start_computer(self, session_id: str) -> ComputerState:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/start"
+        return self._http._request_json(ComputerState, "POST", path)
+
+    def stop_computer(self, session_id: str) -> ComputerState:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/stop"
+        return self._http._request_json(ComputerState, "POST", path)
+
+    def pause_computer(self, session_id: str) -> ComputerState:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/pause"
+        return self._http._request_json(ComputerState, "POST", path)
+
+    def view_computer(self, session_id: str) -> ComputerLeaseAccess:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/view"
+        return self._http._request_json(ComputerLeaseAccess, "POST", path)
+
+    def takeover_computer(self, session_id: str) -> ComputerLeaseAccess:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/takeover"
+        return self._http._request_json(ComputerLeaseAccess, "POST", path)
+
+    def release_computer_lease(self, session_id: str, lease_id: str) -> None:
+        path = f"{self._http.api_prefix}/sessions/{_segment(session_id)}/computer/leases/{_segment(lease_id)}"
+        with self._http._open("DELETE", path, None) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a computer lease release receipt", "invalid_response")
 
     def get_run(self, run_id: str) -> RunRecord:
         return self._http.get_run(_segment(run_id))

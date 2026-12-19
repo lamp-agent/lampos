@@ -103,6 +103,12 @@ func (s *service) mountHands(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("DELETE /v1/me/computer/leases/{lease_id}", action("release"))
 	mux.HandleFunc("GET /v1/me/computer/stream/{lease_id}", s.desktopSocket)
+	const sessionComputer = agentAPIPrefix + "/sessions/{session_id}/computer"
+	mux.HandleFunc("GET "+sessionComputer, action("status"))
+	for _, name := range []string{"start", "stop", "pause", "view", "takeover"} {
+		mux.HandleFunc("POST "+sessionComputer+"/"+name, action(name))
+	}
+	mux.HandleFunc("DELETE "+sessionComputer+"/leases/{lease_id}", action("release"))
 }
 
 func (s *service) desktopAction(w http.ResponseWriter, r *http.Request, owner api.Scope, action string) {
@@ -112,12 +118,16 @@ func (s *service) desktopAction(w http.ResponseWriter, r *http.Request, owner ap
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["session_id"]) > 1 || (query.Has("session_id") && !hands.ValidSessionID(query.Get("session_id"))) {
+	sessionID := r.PathValue("session_id")
+	if err != nil || len(query["session_id"]) > 1 || (query.Has("session_id") && !hands.ValidSessionID(query.Get("session_id"))) || (sessionID != "" && (!hands.ValidSessionID(sessionID) || (query.Has("session_id") && query.Get("session_id") != sessionID))) {
 		fail(w, api.ErrInvalid)
 		return
 	}
+	if sessionID == "" {
+		sessionID = query.Get("session_id")
+	}
 	scope, _ := hands.DesktopPermission(action)
-	ctx, err := s.userComputerContext(r.Context(), owner, query.Get("session_id"), scope)
+	ctx, err := s.userComputerContext(r.Context(), owner, sessionID, scope)
 	if err != nil {
 		fail(w, err)
 		return
@@ -148,7 +158,7 @@ func (s *service) desktopAction(w http.ResponseWriter, r *http.Request, owner ap
 	if res.ExpiresAt.Before(expires) {
 		expires = res.ExpiresAt
 	}
-	session, err := executionSession(ctx, owner, query.Get("session_id"))
+	session, err := executionSession(ctx, owner, sessionID)
 	if err != nil {
 		fail(w, err)
 		return

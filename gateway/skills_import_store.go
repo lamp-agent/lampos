@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/lamp-agent/lampos/api"
@@ -141,6 +143,117 @@ func openImportDirectory(base string, create bool, parts ...string) (*os.Root, e
 		root = next
 	}
 	return root, nil
+}
+
+func (s *importedSkillStore) list(ctx context.Context, owner api.Scope) ([]*skillImportReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if owner.Validate() != nil {
+		return nil, api.ErrInvalid
+	}
+	toReceipt := func(fallback, content, digest string) (*skillImportReceipt, error) {
+		doc, err := skills.ParseAndNormalizeSkillMD(fallback, content)
+		if err != nil {
+			return nil, err
+		}
+		if digest == "" {
+			digest, err = doc.BundleDigest(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+		receipt := importReceipt(doc, "imported")
+		receipt.BundleDigest = digest
+		return receipt, nil
+	}
+	items := make([]*skillImportReceipt, 0)
+	if s.objects != nil {
+		lister, ok := any(s.objects).(interface {
+			ListKeys(context.Context, string) ([]string, error)
+		})
+		if !ok {
+			return nil, errWorkbenchUnavailable
+		}
+		prefix := ownerkeys.Artifacts(owner) + "skills/names/"
+		keys, err := lister.ListKeys(ctx, prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			name, ok := strings.CutPrefix(key, prefix)
+			if !ok || !skillbundle.ValidName(name) {
+				continue
+			}
+			body, err := s.objects.Get(ctx, key, skills.MaxSkillMDSize)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			rec, err := toReceipt(name, string(body), "")
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, rec)
+		}
+	} else if s.dir != "" {
+		root, err := openImportDirectory(s.dir, false, ".imports", ownerkeys.Digest(owner))
+		if errors.Is(err, fs.ErrNotExist) {
+			return items, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		f, err := root.Open(".")
+		if err != nil {
+			return nil, err
+		}
+		entries, err := f.ReadDir(-1)
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, ".") || !entry.IsDir() || !skillbundle.ValidName(name) {
+				continue
+			}
+			content, err := readImportFile(root, filepath.Join(name, "SKILL.md"))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			rec, err := toReceipt(name, content, "")
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, rec)
+		}
+	} else {
+		type entry struct{ name, digest, content string }
+		var raw []entry
+		s.mu.RLock()
+		if shelf := s.owners[owner]; shelf != nil {
+			for name, digest := range shelf.names {
+				raw = append(raw, entry{name: name, digest: digest, content: shelf.revisions[digest]})
+			}
+		}
+		s.mu.RUnlock()
+		for _, e := range raw {
+			rec, err := toReceipt(e.name, e.content, e.digest)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, rec)
+		}
+	}
+	slices.SortFunc(items, func(a, b *skillImportReceipt) int { return strings.Compare(a.Name, b.Name) })
+	return items, nil
 }
 
 func (s *importedSkillStore) readRevision(ctx context.Context, owner api.Scope, mount api.MountedSkill) (string, error) {

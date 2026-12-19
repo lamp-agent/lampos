@@ -2,7 +2,20 @@ import * as events from "./business-events.js";
 import type { BusinessEventPayload, BusinessEventReceipt, BusinessEventStatus, BusinessEventTrigger } from "./business-events.js";
 import { LamposClient, LamposError, readJSON } from "./client.js";
 import type { EvalEventDecision } from "./creator.js";
-import type { FeedbackReason, RunRecord, SessionEvent, SessionSummary, StreamEvent, StreamOptions } from "./types.js";
+import type {
+  CallAccess,
+  FeedbackReason,
+  HitlDecision,
+  MemoryEvidencePage,
+  MemoryItem,
+  MemoryPage,
+  RunRecord,
+  SessionEvent,
+  SessionSummary,
+  SteerItem,
+  StreamEvent,
+  StreamOptions,
+} from "./types.js";
 
 export type { BusinessEventPayload, BusinessEventReceipt, BusinessEventReviewState, BusinessEventStatus,
   BusinessEventTrigger } from "./business-events.js";
@@ -13,6 +26,123 @@ const utf8 = new TextEncoder();
 export type ActorType = "HUMAN" | "AGENT" | "SYSTEM";
 export type DeliveryMode = "TRIGGER_RUN" | "INGEST_ONLY";
 export type BriefingContentVerdict = "correct" | "incorrect";
+export type EventContextMode = "ISOLATED" | "SESSION_MEMORY";
+export type MemoryScope = "USER_GLOBAL" | "AGENT_SCOPED";
+export type MemoryInputKind = "FACT" | "SEMANTIC" | "PROCEDURAL";
+export type CallModeInput = "VOICE_ONLY" | "VIDEO_CALL" | "voice" | "audio" | "video";
+export type CallTransport = "websocket" | "livekit" | "auto";
+
+export interface CanvasSelection {
+  canvas_id: string;
+  base_revision: number;
+  start_line: number;
+  end_line: number;
+  selected_text: string;
+}
+
+export interface UploadedAttachment {
+  attachment_id: string;
+  media_type: string;
+}
+
+export interface ArtifactReference {
+  artifact_id: string;
+  artifact_uri: string;
+  mime_type: string;
+  size_bytes: number;
+  line_count: number;
+  sha256: string;
+  [k: string]: unknown;
+}
+
+export interface ArtifactAccess {
+  url: string;
+  expires_at: string;
+}
+
+export interface CanvasDocument {
+  canvas_id: string;
+  session_id: string;
+  agent_id: string;
+  title: string;
+  kind: string;
+  language: string;
+  content: string;
+  current_revision: number;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CanvasRevision {
+  revision: number;
+  author_type: string;
+  author_id: string;
+  patch_summary: string;
+  hunks: Record<string, unknown>[];
+  created_at: string;
+}
+
+export interface CanvasRevisionPage {
+  revisions: CanvasRevision[];
+  next_before?: number;
+}
+
+export interface CoreMemorySlots {
+  identity: string;
+  preferences: string;
+  active_projects: string;
+  communication_style: string;
+  constraints: string;
+}
+
+export interface CoreMemory {
+  scope: string;
+  agent_id: string;
+  content: string;
+  version: number;
+  token_count: number;
+  max_tokens: number;
+  core_slots: CoreMemorySlots;
+}
+
+export interface SessionPlan {
+  session_id: string;
+  run_id: string;
+  plan: Record<string, unknown> | null;
+}
+
+export interface QueueItem {
+  id: string;
+  session_id: string;
+  position: number;
+  text: string;
+  status: string;
+  attachment_count: number;
+}
+
+export interface PreviewAccess {
+  url: string;
+  expires_at: string;
+}
+
+export interface ComputerState {
+  id: string;
+  state: string;
+}
+
+export interface ComputerStatus extends ComputerState {
+  active_lease_count: number;
+}
+
+export interface ComputerLeaseAccess {
+  url: string;
+  lease_id: string;
+  expires_at: string;
+  ticket_expires_at: string;
+  ticket: string;
+  subprotocols: string[];
+}
 export type LamposBusinessOptions = {
   baseUrl: string;
   actorId?: string;
@@ -39,6 +169,8 @@ export interface ExternalMessageOptions {
   deliveryMode?: DeliveryMode;
   replyToExternalMessageId?: string;
   botHopCount?: number;
+  attachmentIds?: string[];
+  canvasSelection?: CanvasSelection;
 }
 
 export type ExternalReceipt = {
@@ -101,7 +233,36 @@ function segment(value: string): string {
   return value;
 }
 
+function resourceSegment(value: string): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}$/.test(value)) {
+    throw new TypeError("Invalid Agent API resource identifier");
+  }
+  return value;
+}
+
+function contentTypeHeader(value: string): string {
+  if (typeof value !== "string" || !value.trim() || !/^[ -~]+$/.test(value) || value.includes("\r") || value.includes("\n")) {
+    throw new TypeError("Invalid content type");
+  }
+  return value.trim();
+}
+
+function idempotencyHeader(value?: string): Record<string, string> {
+  if (value === undefined) return {};
+  if (typeof value !== "string" || !value.trim() || utf8.encode(value).length > 200) {
+    throw new TypeError("Invalid idempotency key");
+  }
+  return { "Idempotency-Key": value };
+}
+
 class AppTransport extends LamposClient {
+  readonly #origin: string;
+
+  constructor(origin: string, fetchImpl: typeof fetch) {
+    super({ baseUrl: origin, fetchImpl });
+    this.#origin = origin;
+  }
+
   async review(runId: string, decision: EvalEventDecision, contentVerdict?: BriefingContentVerdict): Promise<void> {
     const response = await this.rawFetch(api + "/runs/" + segment(runId) + "/briefing-review", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -118,6 +279,61 @@ class AppTransport extends LamposClient {
 
   async request<T>(path: string, init: RequestInit, keys: (keyof T)[]): Promise<T> {
     return readJSON<T>(await this.rawFetch(api + path, init), keys);
+  }
+
+  async requestArray<T>(path: string, init: RequestInit = {}): Promise<T[]> {
+    const value: unknown = await (await this.rawFetch(api + path, init)).json().catch(() => undefined);
+    if (!Array.isArray(value)) throw new LamposError(502, "Expected array response", "invalid_response");
+    return value as T[];
+  }
+
+  async uploadBytes<T>(path: string, data: Uint8Array, contentType: string, keys: (keyof T)[]): Promise<T> {
+    if (!(data instanceof Uint8Array) || data.byteLength === 0) {
+      throw new TypeError("Upload data must be non-empty bytes");
+    }
+    const body = new Uint8Array(data);
+    return readJSON<T>(await this.rawFetch(api + path, {
+      method: "POST",
+      headers: { "Content-Type": contentTypeHeader(contentType) },
+      body,
+    }), keys);
+  }
+
+  async downloadBytes(rawUrl: string): Promise<Uint8Array> {
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+      throw new LamposError(502, "Invalid artifact download URL", "invalid_response");
+    }
+    if (rawUrl.startsWith("/") && (rawUrl.startsWith("//") || rawUrl.includes("\\"))) {
+      throw new LamposError(502, "Unsafe artifact download URL", "invalid_response");
+    }
+    let resolved: URL;
+    try {
+      resolved = rawUrl.startsWith("/") ? new URL(rawUrl, this.#origin) : new URL(rawUrl);
+    } catch {
+      throw new LamposError(502, "Invalid artifact download URL", "invalid_response");
+    }
+    if ((resolved.protocol !== "http:" && resolved.protocol !== "https:")
+        || resolved.origin !== this.#origin
+        || resolved.username || resolved.password || resolved.hash
+        || !resolved.pathname.startsWith(api + "/")) {
+      throw new LamposError(502, "Artifact download URL must match the Gateway origin", "invalid_response");
+    }
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(resolved.pathname);
+    } catch {
+      throw new LamposError(502, "Unsafe artifact download URL", "invalid_response");
+    }
+    if (decodedPath.includes("\\") || decodedPath.split("/").includes("..")) {
+      throw new LamposError(502, "Unsafe artifact download URL", "invalid_response");
+    }
+    const res = await this.rawFetch(resolved.pathname + resolved.search, { method: "GET" });
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  async deleteNoContent(path: string, message: string): Promise<void> {
+    const res = await this.rawFetch(api + path, { method: "DELETE" });
+    if (res.status !== 204) throw new LamposError(502, message, "invalid_response");
   }
 }
 
@@ -159,12 +375,12 @@ export class LamposBusinessClient {
       throw new TypeError("An explicit participant requires actorId");
     }
     const request = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    this.#http = new AppTransport({ baseUrl: url.origin, fetchImpl: (target, init) => {
+    this.#http = new AppTransport(url.origin, (target, init) => {
       if (typeof target !== "string" || !target.startsWith(url.origin + api + "/")) throw new TypeError("Expected Agent API");
       const headers = new Headers(init?.headers);
       for (const [name, value] of Object.entries(auth)) headers.set(name, value);
       return request(target, { ...init, headers, redirect: "error", credentials: "omit" });
-    } });
+    });
   }
 
   async exchangeToken(): Promise<AppToken> {
@@ -179,14 +395,19 @@ export class LamposBusinessClient {
   /** Bind an unsigned EVENT_STREAM to an existing application session. */
   async createEventTrigger(agentId: string, opts: {
     sessionId: string; instruction: string; operationId: string; coalesceWindowMs?: number; maxBatchSize?: number;
+    contextMode?: EventContextMode;
   }): Promise<BusinessEventTrigger> {
-    events.checkOptions(opts, ["sessionId", "instruction", "operationId", "coalesceWindowMs", "maxBatchSize"]);
+    events.checkOptions(opts, ["sessionId", "instruction", "operationId", "coalesceWindowMs", "maxBatchSize", "contextMode"]);
+    if (opts.contextMode !== undefined && opts.contextMode !== "ISOLATED" && opts.contextMode !== "SESSION_MEMORY") {
+      throw new TypeError("Invalid event trigger contextMode");
+    }
     const binding = {
       agent_id: events.agent(agentId), session_id: events.uuid(opts.sessionId), operation_id: external(opts.operationId),
     };
     const body: BusinessEventPayload = { ...binding, kind: "EVENT_STREAM", instruction: events.instruction(opts.instruction) };
     if (opts.coalesceWindowMs !== undefined) body.coalesce_window_ms = events.positive(opts.coalesceWindowMs, 86400000);
     if (opts.maxBatchSize !== undefined) body.max_batch_size = events.positive(opts.maxBatchSize, 32);
+    if (opts.contextMode !== undefined) body.context_mode = opts.contextMode;
     return events.trigger(await this.#http.eventRequest("", events.post(body), 201), binding);
   }
 
@@ -265,23 +486,368 @@ export class LamposBusinessClient {
   }
 
   async #submit(target: string, text: string, opts: ExternalMessageOptions, room = {}): Promise<ExternalReceipt> {
-    const { deliveryMode = "TRIGGER_RUN", botHopCount, replyToExternalMessageId } = opts;
+    const { deliveryMode = "TRIGGER_RUN", botHopCount, replyToExternalMessageId, attachmentIds, canvasSelection } = opts;
     if (external(opts.externalMessageId).startsWith("lamp:event:") || !["TRIGGER_RUN", "INGEST_ONLY"].includes(deliveryMode) ||
         (botHopCount !== undefined && (!Number.isInteger(botHopCount) || botHopCount < 0 || botHopCount > 65535))) {
       throw new TypeError("Invalid external message");
     }
     if (replyToExternalMessageId !== undefined && !this.#participant) throw new TypeError("A reply needs an explicit participant");
+    const payload: Record<string, unknown> = {
+      ...room,
+      text,
+      external_message_id: opts.externalMessageId,
+      delivery_mode: deliveryMode,
+      participant: replyToExternalMessageId === undefined ? this.#participant :
+        { ...this.#participant, reply_to_external_message_id: external(replyToExternalMessageId) },
+      bot_hop_count: botHopCount,
+    };
+    if (attachmentIds !== undefined) payload.attachment_ids = attachmentIds;
+    if (canvasSelection !== undefined) payload.canvas_selection = canvasSelection;
     const receipt = await this.#http.request<ExternalReceipt>(`/${target}/messages`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...room, text, external_message_id: opts.externalMessageId, delivery_mode: deliveryMode,
-        participant: replyToExternalMessageId === undefined ? this.#participant :
-          { ...this.#participant, reply_to_external_message_id: external(replyToExternalMessageId) }, bot_hop_count: botHopCount }),
+      body: JSON.stringify(payload),
     }, ["session_id", "stream_url", "event_id", "seq_no", "duplicate", "delivery_mode"]);
     if (!["TRIGGER_RUN", "INGEST_ONLY"].includes(receipt.delivery_mode) ||
         (receipt.delivery_mode === "TRIGGER_RUN" ? !receipt.run_id : "run_id" in receipt)) {
       throw new LamposError(502, "Invalid external receipt", "invalid_response");
     }
     return receipt;
+  }
+
+  // Multimodal & Artifacts
+
+  async uploadAttachment(data: Uint8Array, contentType: string): Promise<UploadedAttachment> {
+    return this.#http.uploadBytes<UploadedAttachment>("/attachments", data, contentType, ["attachment_id", "media_type"]);
+  }
+
+  async uploadArtifact(sessionId: string, data: Uint8Array, contentType: string): Promise<ArtifactReference> {
+    return this.#http.uploadBytes<ArtifactReference>(
+      `/sessions/${segment(sessionId)}/artifacts`,
+      data,
+      contentType,
+      ["artifact_id", "artifact_uri", "mime_type", "size_bytes", "line_count", "sha256"],
+    );
+  }
+
+  async getArtifact(sessionId: string, ref: string): Promise<ArtifactReference> {
+    return this.#http.request<ArtifactReference>(
+      `/sessions/${segment(sessionId)}/artifacts/${resourceSegment(ref)}`,
+      {},
+      ["artifact_id", "artifact_uri", "mime_type", "size_bytes", "line_count", "sha256"],
+    );
+  }
+
+  async getArtifactAccess(sessionId: string, ref: string): Promise<ArtifactAccess> {
+    return this.#http.request<ArtifactAccess>(
+      `/sessions/${segment(sessionId)}/artifacts/${resourceSegment(ref)}/access`,
+      {},
+      ["url", "expires_at"],
+    );
+  }
+
+  async downloadArtifact(sessionId: string, ref: string): Promise<Uint8Array> {
+    const access = await this.getArtifactAccess(sessionId, ref);
+    return this.#http.downloadBytes(access.url);
+  }
+
+  // Collaborative Canvas
+
+  async getCanvas(canvasId: string, sessionId: string, options: { revision?: number } = {}): Promise<CanvasDocument> {
+    const query = new URLSearchParams({ session_id: segment(sessionId) });
+    if (options.revision !== undefined) query.set("revision", String(events.positive(options.revision)));
+    return this.#http.request<CanvasDocument>(
+      `/canvases/${segment(canvasId)}?${query}`,
+      {},
+      ["canvas_id", "session_id", "agent_id", "title", "kind", "language", "content", "current_revision", "updated_by", "created_at", "updated_at"],
+    );
+  }
+
+  async updateCanvas(
+    canvasId: string, sessionId: string, content: string, expectedRevision: number,
+    options: { idempotencyKey?: string } = {},
+  ): Promise<CanvasDocument> {
+    if (typeof content !== "string") throw new TypeError("Canvas content must be a string");
+    const rev = events.positive(expectedRevision);
+    const query = new URLSearchParams({ session_id: segment(sessionId) });
+    return this.#http.request<CanvasDocument>(
+      `/canvases/${segment(canvasId)}?${query}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "If-Match": `"${rev}"`,
+          ...idempotencyHeader(options.idempotencyKey),
+        },
+        body: JSON.stringify({ content, expected_revision: rev }),
+      },
+      ["canvas_id", "session_id", "agent_id", "title", "kind", "language", "content", "current_revision", "updated_by", "created_at", "updated_at"],
+    );
+  }
+
+  async listCanvasRevisions(
+    canvasId: string, sessionId: string, options: { before?: number; limit?: number } = {},
+  ): Promise<CanvasRevisionPage> {
+    const query = new URLSearchParams({ session_id: segment(sessionId) });
+    if (options.before !== undefined) query.set("before", String(events.positive(options.before)));
+    if (options.limit !== undefined) query.set("limit", String(events.positive(options.limit, 200)));
+    return this.#http.request<CanvasRevisionPage>(`/canvases/${segment(canvasId)}/revisions?${query}`, {}, ["revisions"]);
+  }
+
+  // Scoped User Memory
+
+  async getCoreMemory(agentId?: string): Promise<CoreMemory> {
+    const suffix = agentId !== undefined ? "?" + new URLSearchParams({ agent_id: events.agent(agentId) }) : "";
+    return this.#http.request<CoreMemory>(
+      `/memory/core${suffix}`,
+      {},
+      ["scope", "agent_id", "content", "version", "token_count", "max_tokens", "core_slots"],
+    );
+  }
+
+  async updateCoreMemory(options: {
+    content?: string;
+    coreSlots?: Partial<CoreMemorySlots>;
+    agentId?: string;
+    expectedVersion?: number;
+  } = {}): Promise<CoreMemory> {
+    const { content = "", coreSlots, agentId, expectedVersion } = options;
+    if (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0)) {
+      throw new TypeError("expectedVersion must be a non-negative integer");
+    }
+    if (!content && coreSlots === undefined) throw new TypeError("Supply content or coreSlots");
+    const body: Record<string, unknown> = {};
+    if (content || coreSlots === undefined) body.content = content;
+    if (coreSlots !== undefined) body.core_slots = coreSlots;
+    if (agentId !== undefined) body.agent_id = events.agent(agentId);
+    if (expectedVersion !== undefined) body.expected_version = expectedVersion;
+    return this.#http.request<CoreMemory>(
+      "/memory/core",
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      ["scope", "agent_id", "content", "version", "token_count", "max_tokens", "core_slots"],
+    );
+  }
+
+  async listMemories(options: {
+    q?: string;
+    kind?: string;
+    limit?: number;
+    history?: boolean;
+    agentId?: string;
+  } = {}): Promise<MemoryPage> {
+    const query = new URLSearchParams();
+    if (options.q !== undefined) query.set("q", options.q);
+    if (options.kind !== undefined) {
+      if (!["ALL", "FACT", "SEMANTIC", "PROCEDURAL"].includes(options.kind)) {
+        throw new TypeError("Invalid memory kind");
+      }
+      query.set("kind", options.kind);
+    }
+    if (options.limit !== undefined) query.set("limit", String(events.positive(options.limit, 100)));
+    if (options.history !== undefined) {
+      if (typeof options.history !== "boolean") throw new TypeError("history must be a boolean");
+      query.set("history", options.history ? "true" : "false");
+    }
+    if (options.agentId !== undefined) query.set("agent_id", events.agent(options.agentId));
+    const suffix = query.size ? "?" + query : "";
+    return this.#http.request<MemoryPage>(`/memory/items${suffix}`, {}, ["items", "evidence_time_available"]);
+  }
+
+  async createMemory(fact: string, options: {
+    kind?: MemoryInputKind;
+    scope?: MemoryScope;
+    agentId?: string;
+    salience?: number;
+  } = {}): Promise<MemoryItem> {
+    const { kind = "FACT", agentId, salience = 3 } = options;
+    if (typeof fact !== "string" || !fact.trim() || utf8.encode(fact).length > 2048) {
+      throw new TypeError("Memory fact must be 1..2048 UTF-8 bytes");
+    }
+    if (!["FACT", "SEMANTIC", "PROCEDURAL"].includes(kind)) throw new TypeError("Invalid memory kind");
+    if (!Number.isInteger(salience) || salience < 1 || salience > 10) {
+      throw new TypeError("Memory salience must be an integer between 1 and 10");
+    }
+    const checkedAgent = agentId !== undefined ? events.agent(agentId) : undefined;
+    const expectedScope: MemoryScope = checkedAgent ? "AGENT_SCOPED" : "USER_GLOBAL";
+    const resolvedScope: MemoryScope = options.scope ?? expectedScope;
+    if (resolvedScope !== "USER_GLOBAL" && resolvedScope !== "AGENT_SCOPED") {
+      throw new TypeError("Memory scope must be USER_GLOBAL or AGENT_SCOPED");
+    }
+    if (resolvedScope !== expectedScope) {
+      throw new TypeError(`Memory scope must be ${expectedScope} for the given agentId`);
+    }
+    const body: Record<string, unknown> = { fact, kind, scope: resolvedScope, salience };
+    if (checkedAgent !== undefined) body.agent_id = checkedAgent;
+    return this.#http.request<MemoryItem>(
+      "/memory/items",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      ["id", "scope", "agent_id", "kind", "fact", "salience", "valid_from", "ingested_at"],
+    );
+  }
+
+  async deleteMemory(memoryId: string): Promise<void> {
+    await this.#http.deleteNoContent(`/memory/items/${segment(memoryId)}`, "Expected a memory deletion receipt");
+  }
+
+  async listMemoryEvidence(memoryId: string): Promise<MemoryEvidencePage> {
+    const page = await this.#http.request<MemoryEvidencePage>(`/memory/${segment(memoryId)}/evidence`, {}, ["items"]);
+    if (!Array.isArray(page.items)) throw new LamposError(502, "Invalid evidence list", "invalid_response");
+    return page;
+  }
+
+  // Session-Bound Realtime Calls
+
+  async startCall(sessionId: string, options: {
+    mode?: CallModeInput;
+    transport?: CallTransport;
+    syncCallContext?: boolean;
+    binaryAudio?: boolean;
+  } = {}): Promise<CallAccess> {
+    const { mode = "voice", transport = "websocket", syncCallContext, binaryAudio = false } = options;
+    const modeMap: Record<string, "VOICE_ONLY" | "VIDEO_CALL"> = {
+      voice: "VOICE_ONLY",
+      audio: "VOICE_ONLY",
+      VOICE_ONLY: "VOICE_ONLY",
+      video: "VIDEO_CALL",
+      VIDEO_CALL: "VIDEO_CALL",
+    };
+    const wireMode = modeMap[mode];
+    if (!wireMode) throw new TypeError("Invalid call mode");
+    if (!["websocket", "livekit", "auto"].includes(transport)) throw new TypeError("Invalid call transport");
+    if (syncCallContext !== undefined && typeof syncCallContext !== "boolean") {
+      throw new TypeError("syncCallContext must be a boolean");
+    }
+    if (typeof binaryAudio !== "boolean") throw new TypeError("binaryAudio must be a boolean");
+    const body: Record<string, unknown> = { mode: wireMode, transport, binary_audio: binaryAudio };
+    if (syncCallContext !== undefined) body.sync_call_context = syncCallContext;
+    return this.#http.request<CallAccess>(
+      `/sessions/${segment(sessionId)}/calls`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      ["call_id", "signaling_url", "token", "expires_at", "transport", "sync_call_context"],
+    );
+  }
+
+  async endCall(sessionId: string, callId: string): Promise<void> {
+    await this.#http.deleteNoContent(
+      `/sessions/${segment(sessionId)}/calls/${segment(callId)}`,
+      "Expected a call termination receipt",
+    );
+  }
+
+  // Autonomous Plan, Steer, Queue, HITL & Sandbox
+
+  async getSessionPlan(sessionId: string, options: { runId?: string } = {}): Promise<SessionPlan> {
+    const suffix = options.runId !== undefined ? "?" + new URLSearchParams({ run_id: segment(options.runId) }) : "";
+    return this.#http.request<SessionPlan>(
+      `/sessions/${segment(sessionId)}/plan${suffix}`,
+      {},
+      ["session_id", "run_id", "plan"],
+    );
+  }
+
+  async steerSession(sessionId: string, text: string, options: { idempotencyKey?: string } = {}): Promise<SteerItem> {
+    const key = options.idempotencyKey ?? crypto.randomUUID();
+    return this.#http.request<SteerItem>(
+      `/sessions/${segment(sessionId)}/steer`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...idempotencyHeader(key) },
+        body: JSON.stringify({ text }),
+      },
+      ["id", "session_id", "run_id", "text", "status"],
+    );
+  }
+
+  async listQueue(sessionId: string): Promise<QueueItem[]> {
+    return this.#http.requestArray<QueueItem>(`/sessions/${segment(sessionId)}/queue`);
+  }
+
+  async decideHitl(
+    runId: string,
+    decision: HitlDecision,
+    options: {
+      interactionId: string;
+      callId: string;
+      modifiedArgs?: Record<string, unknown>;
+      feedback?: string;
+      optionIds?: string[];
+      freeform?: string;
+    },
+  ): Promise<RunRecord> {
+    if (!["APPROVE", "MODIFY_AND_APPROVE", "REJECT"].includes(decision)) throw new TypeError("Invalid HITL decision");
+    if (!options?.interactionId || !options?.callId) {
+      throw new TypeError("interactionId and callId are required for a HITL decision");
+    }
+    if (options.feedback && decision !== "REJECT") throw new TypeError("Feedback requires REJECT");
+    if ((decision === "MODIFY_AND_APPROVE") !== (options.modifiedArgs != null)) {
+      throw new TypeError("Supply modifiedArgs only for MODIFY_AND_APPROVE");
+    }
+    const body: Record<string, unknown> = {
+      interaction_id: options.interactionId,
+      call_id: options.callId,
+      decision,
+    };
+    if (options.modifiedArgs !== undefined) body.modified_args = options.modifiedArgs;
+    if (options.feedback !== undefined) body.feedback = options.feedback;
+    if (options.optionIds !== undefined) body.option_ids = options.optionIds;
+    if (options.freeform !== undefined) body.freeform = options.freeform;
+    return this.#http.request<RunRecord>(
+      `/runs/${segment(runId)}/hitl`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      ["id", "session_id", "dot_id", "status"],
+    );
+  }
+
+  async openPreview(sessionId: string, runId: string, previewId: string | number): Promise<PreviewAccess> {
+    const ref = String(previewId);
+    if (!/^[1-9][0-9]*$/.test(ref)) throw new TypeError("previewId must be a positive integer sequence");
+    return this.#http.request<PreviewAccess>(
+      `/sessions/${segment(sessionId)}/runs/${segment(runId)}/previews/${ref}/open`,
+      { method: "POST" },
+      ["url", "expires_at"],
+    );
+  }
+
+  async computerStatus(sessionId: string): Promise<ComputerStatus> {
+    return this.#http.request<ComputerStatus>(
+      `/sessions/${segment(sessionId)}/computer`,
+      {},
+      ["id", "state", "active_lease_count"],
+    );
+  }
+
+  async startComputer(sessionId: string): Promise<ComputerState> {
+    return this.#http.request<ComputerState>(`/sessions/${segment(sessionId)}/computer/start`, { method: "POST" }, ["id", "state"]);
+  }
+
+  async stopComputer(sessionId: string): Promise<ComputerState> {
+    return this.#http.request<ComputerState>(`/sessions/${segment(sessionId)}/computer/stop`, { method: "POST" }, ["id", "state"]);
+  }
+
+  async pauseComputer(sessionId: string): Promise<ComputerState> {
+    return this.#http.request<ComputerState>(`/sessions/${segment(sessionId)}/computer/pause`, { method: "POST" }, ["id", "state"]);
+  }
+
+  async viewComputer(sessionId: string): Promise<ComputerLeaseAccess> {
+    return this.#http.request<ComputerLeaseAccess>(
+      `/sessions/${segment(sessionId)}/computer/view`,
+      { method: "POST" },
+      ["url", "lease_id", "expires_at", "ticket_expires_at", "ticket", "subprotocols"],
+    );
+  }
+
+  async takeoverComputer(sessionId: string): Promise<ComputerLeaseAccess> {
+    return this.#http.request<ComputerLeaseAccess>(
+      `/sessions/${segment(sessionId)}/computer/takeover`,
+      { method: "POST" },
+      ["url", "lease_id", "expires_at", "ticket_expires_at", "ticket", "subprotocols"],
+    );
+  }
+
+  async releaseComputerLease(sessionId: string, leaseId: string): Promise<void> {
+    await this.#http.deleteNoContent(
+      `/sessions/${segment(sessionId)}/computer/leases/${segment(leaseId)}`,
+      "Expected a computer lease release receipt",
+    );
   }
 
   async getRun(runId: string): Promise<RunRecord> {

@@ -100,6 +100,16 @@ func normalizeMemoryTrigger(spec *pulse.Spec, now time.Time) (*time.Time, error)
 		(spec.Kind != pulse.EventStream && (spec.CoalesceWindowMS != 0 || spec.MaxBatchSize != 0)) {
 		return nil, api.ErrInvalid
 	}
+	switch spec.ContextMode {
+	case "", pulse.ContextIsolated:
+		spec.ContextMode = ""
+	case pulse.ContextSessionMemory:
+		if spec.Kind != pulse.EventStream {
+			return nil, api.ErrInvalid
+		}
+	default:
+		return nil, api.ErrInvalid
+	}
 	switch spec.Kind {
 	case pulse.Cron:
 		if spec.Timezone == "" {

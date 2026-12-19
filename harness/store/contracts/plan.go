@@ -1,11 +1,18 @@
 package contracts
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness/plan"
 )
+
+type PlanLedger = plan.Ledger
+
+type PlanReader interface {
+	LatestPlan(ctx context.Context, owner api.Scope, sessionID, runID string) (*plan.Ledger, error)
+}
 
 func ValidatePlanRevision(r Run, l *plan.Ledger, prior int) error {
 	if l.RunID != r.ID || l.SessionID != r.SessionID || r.Origin == OriginMemoryWeave || r.Origin == OriginProactiveCron || r.Origin == OriginProactiveEventBatch {

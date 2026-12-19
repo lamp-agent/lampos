@@ -12,6 +12,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 )
 
 const agentAPIPrefix = "/v1/agent-api"
@@ -30,7 +31,10 @@ func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 	bind := func(method, path string, h ownedHandler) {
 		mux.HandleFunc(method+" "+agentAPIPrefix+path, s.authenticated(h))
 	}
+	bind("POST", "/attachments", s.uploadAttachmentHTTP)
+	bind("GET", "/skills", s.listImportedSkillsHTTP)
 	bind("POST", "/skills/import", s.importSkillHTTP)
+	bind("GET", "/sessions/{session_id}/plan", s.readSessionPlanHTTP)
 	bind("POST", "/sessions/{session_id}/prewarm", s.prewarmHTTP)
 	bind("DELETE", "/sessions/{session_id}", s.task)
 	bind("GET", "/sessions/{session_id}/stream", func(w http.ResponseWriter, r *http.Request, o api.Scope) {
@@ -281,7 +285,7 @@ func (s *service) localInteractive(ctx context.Context, q workbenchRequest) (out
 			m.MaxBotHops = s.config.MaxBotHops
 			input := engine.TurnInput{CanvasSelection: q.Input.CanvasSelection, Text: q.Input.Text, Overrides: q.Input.Overrides}
 			for _, id := range q.Input.Attachments {
-				_, a, e := s.readMedia(ctx, q.Owner, id)
+				a, e := s.resolveExternalAttachment(ctx, q.Owner, m.SessionID, id)
 				if e != nil {
 					return out, e
 				}
@@ -299,6 +303,28 @@ func (s *service) localInteractive(ctx context.Context, q workbenchRequest) (out
 		var run store.Run
 		run, err = s.submitWorkbench(store.WithTurnQueue(ctx, q.ForceQueue), q)
 		out.Run = &run
+	case "interactive.plan":
+		if s.repo == nil {
+			return out, errWorkbenchUnavailable
+		}
+		if strings.HasPrefix(q.Owner.TenantID, "app.") {
+			session, e := s.repo.Get(ctx, q.Owner, q.ID)
+			if e != nil {
+				return out, e
+			}
+			if session.AppID == "" {
+				return out, api.ErrForbidden
+			}
+			p := api.Participant{ActorID: q.ActorID, ActorType: q.ActorType}
+			if e = store.AuthorizeSessionParticipant(api.WithInitiatingParticipant(ctx, p), s.repo, session); e != nil {
+				return out, e
+			}
+		}
+		reader, ok := s.runs.(contracts.PlanReader)
+		if !ok {
+			return out, errWorkbenchUnavailable
+		}
+		out.Plan, err = reader.LatestPlan(ctx, q.Owner, q.ID, q.RunID)
 	case "interactive.list":
 		out.Queue, err = s.runs.ListQueue(ctx, q.Owner, q.ID)
 	case "interactive.edit":

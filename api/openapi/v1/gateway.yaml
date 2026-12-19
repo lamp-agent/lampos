@@ -206,8 +206,36 @@ paths:
       responses:
         '200': {$ref: '#/paths/~1v1~1sessions~1%7Bsession_id%7D~1events/get/responses/200'}
         'default': {$ref: '#/paths/~1v1~1sessions~1%7Bsession_id%7D~1events/get/responses/default'}
+  '/v1/agent-api/memory/core':
+    $ref: './agent-api.yaml#/paths/~1memory~1core'
   '/v1/agent-api/memory/items':
     $ref: './agent-api.yaml#/paths/~1memory~1items'
+  '/v1/agent-api/memory/items/{memory_id}':
+    $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D'
+  '/v1/agent-api/attachments':
+    $ref: './agent-api.yaml#/paths/~1attachments'
+  '/v1/agent-api/skills':
+    $ref: './agent-api.yaml#/paths/~1skills'
+  '/v1/agent-api/sessions/{session_id}/plan':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1plan'
+  '/v1/agent-api/sessions/{session_id}/calls':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1calls'
+  '/v1/agent-api/sessions/{session_id}/calls/{call_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1calls~1%7Bcall_id%7D'
+  '/v1/agent-api/sessions/{session_id}/computer':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer'
+  '/v1/agent-api/sessions/{session_id}/computer/start':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1start'
+  '/v1/agent-api/sessions/{session_id}/computer/stop':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1stop'
+  '/v1/agent-api/sessions/{session_id}/computer/pause':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1pause'
+  '/v1/agent-api/sessions/{session_id}/computer/view':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1view'
+  '/v1/agent-api/sessions/{session_id}/computer/takeover':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1takeover'
+  '/v1/agent-api/sessions/{session_id}/computer/leases/{lease_id}':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1computer~1leases~1%7Blease_id%7D'
   '/v1/agent-api/triggers':
     $ref: './agent-api.yaml#/paths/~1triggers'
   '/v1/agent-api/triggers/{trigger_id}':

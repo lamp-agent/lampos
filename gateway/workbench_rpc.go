@@ -13,6 +13,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 )
@@ -28,6 +29,7 @@ type workbenchRequest struct {
 	Owner                   api.Scope
 	AgentID                 string
 	ID, Cursor, OperationID string
+	RunID                   string `json:",omitempty"`
 	After                   uint64
 	Limit                   int
 	Input                   turnInput
@@ -67,6 +69,7 @@ type workbenchReply struct {
 	Queue           []store.QueueItem        `json:"queue,omitempty"`
 	Item            *store.QueueItem         `json:"item,omitempty"`
 	Steer           *store.SteerItem         `json:"steer,omitempty"`
+	Plan            *contracts.PlanLedger    `json:"plan,omitempty"`
 }
 
 // The existing service authentication middleware dispatches only validated
@@ -127,7 +130,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	role := "member"
 	switch q.Action {
-	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "canvas.read", "canvas.history", "inbox.list":
+	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "interactive.plan", "canvas.read", "canvas.history", "inbox.list":
 		role = "viewer"
 	}
 	if err := s.guardOrgRole(ctx, q.Owner, role); err != nil {

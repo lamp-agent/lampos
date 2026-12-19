@@ -281,14 +281,20 @@ def verify_schema_grading(agent, fixtures):
 
 
 def verify_inbox_and_evidence(agent, fixtures):
-    """Only the owner can act on a proposal or attach a source."""
+    """Only the owner can act on a proposal or attach a source; business apps may read scoped memory evidence."""
     paths = agent["paths"]
-    shared = {"/inbox", "/inbox/{item_id}/approve", "/inbox/{item_id}/dismiss",
-              "/memory/evidence", "/memory/{memory_id}/evidence"}
-    for path in shared:
+    owner_only = {"/inbox", "/inbox/{item_id}/approve", "/inbox/{item_id}/dismiss"}
+    for path in owner_only:
         for operation in paths[path].values():
             if operation.get("security") != [{"bearer": []}]:
                 raise AssertionError(f"Expected owner authentication on {path}")
+    if paths["/memory/evidence"]["post"].get("security") != [{"bearer": []}]:
+        raise AssertionError("Expected owner authentication on POST /memory/evidence")
+    app_readable = [{"bearer": []}, {"appServiceBearer": []}, {"appKey": [], "appOwner": []}]
+    for path in ("/memory/evidence", "/memory/{memory_id}/evidence"):
+        if paths[path]["get"].get("security") != app_readable:
+            raise AssertionError(f"Expected owner or app authentication on GET {path}")
+    shared = owner_only | {"/memory/evidence", "/memory/{memory_id}/evidence"}
 
     def body(operation):
         schema = operation["requestBody"]["content"]["application/json"]["schema"]

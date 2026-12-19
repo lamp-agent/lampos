@@ -347,20 +347,50 @@ func (s *service) guardAppRoute(r *http.Request, p *appPrincipal) error {
 		case "POST " + agentAPIPrefix + "/triggers", "GET " + agentAPIPrefix + "/triggers",
 			"GET " + agentAPIPrefix + "/triggers/{trigger_id}", "DELETE " + agentAPIPrefix + "/triggers/{trigger_id}",
 			"POST " + agentAPIPrefix + "/triggers/{trigger_id}/events", eventStatusRoute,
-			"POST " + agentAPIPrefix + "/runs/{run_id}/briefing-review":
+			"POST " + agentAPIPrefix + "/runs/{run_id}/briefing-review",
+			"GET " + memoryStudioPrefix + "/core", "PUT " + memoryStudioPrefix + "/core",
+			"GET " + memoryStudioPrefix + "/items", "POST " + memoryStudioPrefix + "/items",
+			"DELETE " + memoryStudioPrefix + "/items/{memory_id}",
+			"GET " + memoryStudioPrefix + "/evidence", "GET " + memoryStudioPrefix + "/{memory_id}/evidence":
 			if p.ActorType != "" && p.ActorType != "HUMAN" {
 				return api.ErrForbidden
 			}
-		case "POST " + agentAPIPrefix + "/agents/{agent_id}/messages",
+		case "POST " + agentAPIPrefix + "/attachments",
+			"POST " + agentAPIPrefix + "/agents/{agent_id}/messages",
 			"POST " + agentAPIPrefix + "/sessions/{session_id}/messages",
 			"GET " + agentAPIPrefix + "/sessions/{session_id}",
 			"GET " + agentAPIPrefix + "/sessions/{session_id}/stream",
 			"GET " + agentAPIPrefix + "/sessions/{session_id}/events",
 			"GET " + agentAPIPrefix + "/sessions/{session_id}/runs",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/plan",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/steer",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/queue",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/queue",
+			"PATCH " + agentAPIPrefix + "/sessions/{session_id}/queue/{item_id}",
+			"DELETE " + agentAPIPrefix + "/sessions/{session_id}/queue/{item_id}",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/queue/{item_id}/promote-to-steer",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/artifacts",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/artifacts/{ref}",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/artifacts/{ref}/access",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/tool-results/{ref}",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/calls",
+			"DELETE " + agentAPIPrefix + "/sessions/{session_id}/calls/{call_id}",
+			"GET " + agentAPIPrefix + "/sessions/{session_id}/computer",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/computer/start",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/computer/stop",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/computer/pause",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/computer/view",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/computer/takeover",
+			"DELETE " + agentAPIPrefix + "/sessions/{session_id}/computer/leases/{lease_id}",
+			"POST " + agentAPIPrefix + "/sessions/{session_id}/runs/{run_id}/previews/{preview_id}/open",
+			"GET " + agentAPIPrefix + "/canvases/{canvas_id}",
+			"PUT " + agentAPIPrefix + "/canvases/{canvas_id}",
+			"GET " + agentAPIPrefix + "/canvases/{canvas_id}/revisions",
 			"GET " + agentAPIPrefix + "/runs/{run_id}",
 			"POST " + agentAPIPrefix + "/runs/{run_id}/cancel",
 			"POST " + agentAPIPrefix + "/runs/{run_id}/feedback",
-			"POST " + agentAPIPrefix + "/runs/{run_id}/respond":
+			"POST " + agentAPIPrefix + "/runs/{run_id}/respond",
+			"POST " + agentAPIPrefix + "/runs/{run_id}/hitl":
 		default:
 			return api.ErrForbidden
 		}
@@ -427,6 +457,11 @@ func (s *service) guardAppRoute(r *http.Request, p *appPrincipal) error {
 				return nil
 			} // The create handler checks the decoded blueprint ID.
 		case "GET " + agentAPIPrefix + "/specialists", "GET " + agentAPIPrefix + "/mission-control", "GET " + agentAPIPrefix + "/mission-control/stream",
+			"POST " + agentAPIPrefix + "/attachments",
+			"GET " + memoryStudioPrefix + "/core", "PUT " + memoryStudioPrefix + "/core",
+			"GET " + memoryStudioPrefix + "/items", "POST " + memoryStudioPrefix + "/items",
+			"DELETE " + memoryStudioPrefix + "/items/{memory_id}",
+			"GET " + memoryStudioPrefix + "/evidence", "GET " + memoryStudioPrefix + "/{memory_id}/evidence",
 			"GET " + agentAPIPrefix + "/agents", "GET " + agentAPIPrefix + "/me/agents",
 			"GET " + agentAPIPrefix + "/channels",
 			"POST " + agentAPIPrefix + "/triggers", "GET " + agentAPIPrefix + "/triggers",

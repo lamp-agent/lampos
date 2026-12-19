@@ -375,10 +375,20 @@ func (p *httpProvider) GenerateAudioClip(ctx context.Context, q Request) (asset 
 		return Asset{}, err
 	}
 	voice := p.ep.Voice
+	if q.Voice != "" {
+		voice = q.Voice
+	}
 	if voice == "" {
 		voice = "alloy"
 	}
-	data, _ := json.Marshal(map[string]string{"model": p.ep.Model, "input": q.Prompt, "voice": voice, "response_format": "mp3"})
+	payload := map[string]any{"model": p.ep.Model, "input": q.Prompt, "voice": voice, "response_format": "mp3"}
+	if q.DurationSec > 0 {
+		payload["duration_sec"] = q.DurationSec
+	}
+	if q.Quality != "" {
+		payload["quality"] = q.Quality
+	}
+	data, _ := json.Marshal(payload)
 	resp, err := p.request(ctx, http.MethodPost, "/audio/speech", q.OperationID, "application/json", bytes.NewReader(data))
 	if err != nil {
 		finish()

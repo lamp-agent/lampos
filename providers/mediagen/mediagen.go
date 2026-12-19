@@ -24,9 +24,9 @@ type Reference struct {
 }
 
 type Request struct {
-	Modality, Prompt, AspectRatio, Size, Quality, OperationID string
-	DurationSec                                               int
-	References                                                []Reference
+	Modality, Prompt, AspectRatio, Size, Quality, Voice, OperationID string
+	DurationSec                                                      int
+	References                                                       []Reference
 }
 
 func (q Request) Validate() error { return validateRequest(q, q.Modality) }
@@ -160,6 +160,7 @@ func (r *Router) Video(name string) (MediaGenProvider, error) {
 
 var providerID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 var operationID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+var voiceID = regexp.MustCompile("^[A-Za-z0-9._:-]{1,64}$")
 
 func validSize(s string) bool {
 	if s == "" || s == "auto" {
@@ -175,30 +176,30 @@ func validateRequest(q Request, kind string) error {
 	if (q.Modality != "" && q.Modality != kind) || strings.TrimSpace(q.Prompt) == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 32000 || !operationID.MatchString(q.OperationID) || !validSize(q.Size) || len(q.References) > 8 {
 		return api.ErrInvalid
 	}
-	if !slices.Contains([]string{"", "1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4"}, q.AspectRatio) || !slices.Contains([]string{"", "auto", "low", "medium", "high", "xhigh", "max", "standard", "hd"}, q.Quality) {
+	if !slices.Contains([]string{"", "1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4"}, q.AspectRatio) || !slices.Contains([]string{"", "auto", "low", "medium", "high", "xhigh", "max", "standard", "hd"}, q.Quality) || (q.Voice != "" && !voiceID.MatchString(q.Voice)) {
 		return api.ErrInvalid
 	}
 	switch kind {
 	case "image_edit":
-		if len(q.References) == 0 {
+		if len(q.References) == 0 || q.Voice != "" {
 			return api.ErrInvalid
 		}
 	case "image":
-		if len(q.References) > 0 {
+		if len(q.References) > 0 || q.Voice != "" {
 			return api.ErrInvalid
 		}
 	case "audio":
-		if utf8.RuneCountInString(q.Prompt) > 4096 || len(q.References) > 0 || q.Size != "" || q.AspectRatio != "" || q.Quality != "" {
+		if utf8.RuneCountInString(q.Prompt) > 4096 || len(q.References) > 0 || q.Size != "" || q.AspectRatio != "" {
 			return api.ErrInvalid
 		}
 	case "video":
-		if q.Quality != "" || len(q.References) > 1 {
+		if len(q.References) > 1 {
 			return api.ErrInvalid
 		}
 	default:
 		return api.ErrInvalid
 	}
-	if q.DurationSec < 0 || q.DurationSec > 180 || (kind != "video" && q.DurationSec != 0) {
+	if q.DurationSec < 0 || q.DurationSec > 180 || (kind != "video" && kind != "audio" && q.DurationSec != 0) {
 		return api.ErrInvalid
 	}
 	for _, ref := range q.References {

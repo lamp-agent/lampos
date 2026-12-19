@@ -17,6 +17,33 @@ export interface AgentBinding {
   primary_session_id?: string;
 }
 
+export interface ImportedSkill {
+  name: string;
+  description: string;
+  tools: string[] | null;
+  sandbox: string;
+  version?: string;
+  status: string;
+  bundle_digest?: string;
+}
+
+export interface RemoteTool {
+  name: string;
+  type?: string;
+  description?: string;
+  parameters_schema?: unknown;
+  endpoint_url?: string;
+  headers?: Record<string, string>;
+  timeout_ms?: number;
+  side_effect_class?: string;
+  untrusted_output?: boolean;
+  signing_secret?: string;
+  grpc_target?: string;
+  full_method?: string;
+  descriptor_set_base64?: string;
+  tls_enabled?: boolean;
+}
+
 export interface Blueprint {
   system_prompt: string;
   model_role_overrides: Record<string, string>;
@@ -28,7 +55,7 @@ export interface Blueprint {
   ifc_policy: "STRICT_HITL" | "CLEAN_ROOM_VERIFY_THEN_HITL" | "AUDIT_ONLY";
   block_unaligned: boolean;
   allowed_egress_domains: string[];
-  remote_tools?: { name: string; parameters_schema?: unknown; untrusted_output?: boolean }[];
+  remote_tools?: RemoteTool[];
   handoff_agent_ids: string[];
   delegation_contract?: { input_schema: unknown; output_schema: unknown; max_summary_tokens: number };
 }

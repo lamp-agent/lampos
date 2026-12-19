@@ -417,3 +417,181 @@ dialog.pulse-inbox[open] {
   .starter-card:hover, .starter-pill:hover { transform: none; }
   .conversation { scroll-behavior: auto; }
 }
+
+/* BlueprintForm Creator Studio enhancements & 320px overflow safety */
+.agent-detail,
+.agent-detail .blueprint-form,
+.agent-detail .blueprint-form fieldset {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.blueprint-form :is(input:not([type=checkbox]), textarea, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+.bp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-presets .secondary {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  font-size: 12.5px;
+  padding: 7px 12px;
+}
+.bp-tools-picker,
+.bp-builder {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+}
+.bp-tools-picker summary,
+.bp-builder summary {
+  cursor: pointer;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.bp-tool-groups,
+.bp-builder-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-tool-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.bp-tool-group-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--sub);
+  letter-spacing: 0.01em;
+}
+.bp-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-tool-chip {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--sub);
+  font: 500 11.5px/1.35 var(--font-mono);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.bp-tool-chip:hover {
+  border-color: var(--accent-ring);
+  color: var(--ink);
+  background: var(--soft);
+}
+.bp-tool-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+.bp-skill-picker {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-skill-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-skill-picker-row select {
+  flex: 1 1 11rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-skill-picker-row .secondary {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+}
+.bp-hint {
+  display: block;
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.bp-card-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.bp-row-head strong {
+  font: 600 12.5px var(--font-mono);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.bp-mono {
+  font: 12px/1.5 var(--font-mono);
+  tab-size: 2;
+}
+.bp-role-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+  min-width: 0;
+  max-width: 100%;
+}
+.bp-add-btn {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+}
+@media (max-width: 520px) {
+  .bp-role-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .bp-role-row > button {
+    justify-self: start;
+  }
+}

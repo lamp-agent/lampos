@@ -359,6 +359,8 @@ func (s *service) handlerWithApp(ready func() bool, bff http.Handler) http.Handl
 		if s.roles.Realtime || s.config.RealtimeURL != "" || s.config.RealtimePublicURL != "" || s.roomSigner != nil {
 			mux.HandleFunc("POST /v1/realtime/calls", s.authenticated(s.createCall))
 			mux.HandleFunc("DELETE /v1/realtime/calls/{call_id}", s.authenticated(s.endCall))
+			mux.HandleFunc("POST "+agentAPIPrefix+"/sessions/{session_id}/calls", s.authenticated(s.createSessionCall))
+			mux.HandleFunc("DELETE "+agentAPIPrefix+"/sessions/{session_id}/calls/{call_id}", s.authenticated(s.endSessionCall))
 		}
 		mux.HandleFunc("GET /v1/realtime/calls/{call_id}/media", s.authenticated(s.readCallMedia))
 		mux.HandleFunc("POST /v1/me/subsessions", s.authenticated(s.createTask))

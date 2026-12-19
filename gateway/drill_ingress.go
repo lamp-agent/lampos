@@ -206,7 +206,7 @@ func guardPublicJSON(mux *http.ServeMux, next http.Handler) http.Handler {
 			_, pattern := mux.Handler(r)
 			limit := int64(1 << 20)
 			switch pattern {
-			case "", "POST " + agentAPIPrefix + "/sessions/{session_id}/artifacts",
+			case "", "POST " + agentAPIPrefix + "/attachments", "POST " + agentAPIPrefix + "/sessions/{session_id}/artifacts",
 				"POST /v1/channels/telegram/{channel_id}/webhook", "POST /v1/channels/slack/{channel_id}/events",
 				"POST /v1/channels/discord/{channel_id}/interactions", "POST /v1/channels/feishu/{channel_id}/events",
 				"POST /v1/channels/whatsapp/{channel_id}/webhook", "POST /v1/channels/email/{channel_id}/inbound",

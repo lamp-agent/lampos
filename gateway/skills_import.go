@@ -42,6 +42,34 @@ func importReceipt(doc skills.ImportedSkill, status string) *skillImportReceipt 
 	return &skillImportReceipt{Name: doc.Name, Description: doc.Description, Tools: tools, Sandbox: doc.Sandbox, Version: doc.Version, Status: status}
 }
 
+func (s *service) listImportedSkillsHTTP(w http.ResponseWriter, r *http.Request, owner api.Scope) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, business := appCaller(r.Context()); business || strings.HasPrefix(owner.TenantID, "app.") {
+		fail(w, api.ErrForbidden)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		fail(w, api.ErrInvalid)
+		return
+	}
+	ctx := r.Context()
+	if deadline := authorizationDeadline(ctx); !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	out, err := s.agentControl(ctx, agentRequest{Owner: owner, Action: "skills.list"})
+	if err != nil {
+		workbenchError(w, err)
+		return
+	}
+	items := out.ImportedList
+	if items == nil {
+		items = []*skillImportReceipt{}
+	}
+	writeJSON(w, http.StatusOK, map[string][]*skillImportReceipt{"items": items})
+}
+
 func (s *service) importSkillHTTP(w http.ResponseWriter, r *http.Request, owner api.Scope) {
 	w.Header().Set("Cache-Control", "no-store")
 	if _, business := appCaller(r.Context()); business || strings.HasPrefix(owner.TenantID, "app.") {

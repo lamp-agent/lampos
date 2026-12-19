@@ -120,6 +120,61 @@ func testMedia(t *testing.T, r *artifacts.Repository, s harness.Session) {
 	}
 }
 
+type captureAudioProvider struct {
+	mediagen.Mock
+	last mediagen.Request
+}
+
+func (p *captureAudioProvider) GenerateAudioClip(ctx context.Context, q mediagen.Request) (mediagen.Asset, error) {
+	p.last = q
+	return p.Mock.GenerateAudioClip(ctx, q)
+}
+
+func TestGenerateMediaVoiceQualityDurationParameters(t *testing.T) {
+	ctx := t.Context()
+	s := harness.Session{ID: "session", Owner: api.Scope{TenantID: "tenant", UserID: "owner"}}
+	r := artifacts.NewMemory()
+	p := &captureAudioProvider{}
+	service := media.Service{Router: routes{p}, Store: r}
+
+	def, ok := service.Definition(true)
+	if !ok || !bytes.Contains(def.Parameters, []byte(`"voice"`)) {
+		t.Fatalf("expected voice in schema definition: ok=%v params=%s", ok, def.Parameters)
+	}
+
+	// Audio accepts optional voice, quality, and duration_sec (0..120).
+	audio := providers.ToolCall{Name: media.Name, ID: "a1", Arguments: `{"modality":"audio","prompt":"Hello narration","voice":"nova_1.0:warm","quality":"hd","duration_sec":15}`}
+	if _, err := service.Generate(ctx, s, audio, "audio-params"); err != nil {
+		t.Fatalf("audio with voice/quality/duration failed: %v", err)
+	}
+	if p.last.Voice != "nova_1.0:warm" || p.last.Quality != "hd" || p.last.DurationSec != 15 {
+		t.Fatalf("audio params not forwarded: %+v", p.last)
+	}
+
+	// Video accepts optional voice and quality (still rejected synchronously).
+	video := providers.ToolCall{Name: media.Name, ID: "v1", Arguments: `{"modality":"video","prompt":"waves","voice":"echo","quality":"high","duration_sec":5}`}
+	if _, err := service.VideoRoute(ctx, s, video); err != nil {
+		t.Fatalf("video with voice/quality rejected: %v", err)
+	}
+
+	// Invalid cases fail closed with ErrInvalid.
+	for name, args := range map[string]string{
+		"voice on image":      `{"modality":"image","prompt":"ball","voice":"alloy"}`,
+		"bad voice chars":     `{"modality":"audio","prompt":"hi","voice":"bad voice!"}`,
+		"voice too long":      `{"modality":"audio","prompt":"hi","voice":"` + strings.Repeat("a", 65) + `"}`,
+		"audio duration >120": `{"modality":"audio","prompt":"hi","duration_sec":121}`,
+		"audio with refs":     `{"modality":"audio","prompt":"hi","reference_artifact_ids":["11111111-1111-1111-1111-111111111111"]}`,
+		"image with refs":     `{"modality":"image","prompt":"hi","reference_artifact_ids":["11111111-1111-1111-1111-111111111111"]}`,
+		"broken image size":   `{"modality":"image","prompt":"hi","size":"broken"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := service.Generate(ctx, s, providers.ToolCall{Name: media.Name, Arguments: args}, "op-"+name); !errors.Is(err, api.ErrInvalid) {
+				t.Fatalf("%s: got %v, want ErrInvalid", name, err)
+			}
+		})
+	}
+}
+
 func TestGeneratedArtifactRealSQLAndMinIO(t *testing.T) {
 	key := func(s string) string { return os.Getenv("LAMP_TEST_S3_" + s) }
 	if key("ENDPOINT") == "" {

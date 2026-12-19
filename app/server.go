@@ -228,7 +228,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		proxy.ServeHTTP(w, r)
 	})
 	for _, route := range []string{
-		"POST /bff/v1/skills/import",
+		"GET /bff/v1/skills", "POST /bff/v1/skills/import",
 		"GET /bff/v1/plugins", "POST /bff/v1/plugins/install", "DELETE /bff/v1/plugins/{id}",
 		"GET /bff/v1/mcp/catalog", "POST /bff/v1/mcp/catalog/{server_id}/install", "DELETE /bff/v1/mcp/catalog/{server_id}/install",
 		"GET /bff/v1/agents/{aid}/interop", "PUT /bff/v1/agents/{aid}/interop", "GET /bff/v1/agents/{aid}/interop/card",
@@ -497,7 +497,7 @@ func upstreamPath(p string) string {
 			}
 			if len(parts) > 2 {
 				switch parts[2] {
-				case "messages", "prewarm", "runs", "queue", "steer", "artifacts", "edge-mount", "checkpoints", "fork", "rewind", "timeline-operations":
+				case "messages", "prewarm", "runs", "queue", "steer", "artifacts", "edge-mount", "checkpoints", "fork", "rewind", "timeline-operations", "plan", "calls", "computer":
 					return "/v1/agent-api" + p
 				case "events":
 					if len(parts) == 3 {

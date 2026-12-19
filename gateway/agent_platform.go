@@ -47,8 +47,9 @@ type agentReply struct {
 	Snapshot    registry.Snapshot
 	Binding     registry.Binding
 	Version     registry.Version
-	Session     sessionInfo
-	Imported    *skillImportReceipt `json:",omitempty"`
+	Session      sessionInfo
+	Imported     *skillImportReceipt   `json:",omitempty"`
+	ImportedList []*skillImportReceipt `json:",omitempty"`
 }
 
 func (s *service) mountAgents(mux *http.ServeMux) {
@@ -251,6 +252,13 @@ func (s *service) localAgentControl(ctx context.Context, q agentRequest) (out ag
 	}
 	bound, err := s.checkOrgRole(ctx, q.Owner, role)
 	if err != nil {
+		return out, err
+	}
+	if q.Action == "skills.list" {
+		if strings.HasPrefix(q.Owner.TenantID, "app.") {
+			return out, api.ErrForbidden
+		}
+		out.ImportedList, err = s.importedSkills.list(ctx, q.Owner)
 		return out, err
 	}
 	if q.Action == "skills.import" {

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -48,8 +49,17 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 	if err != nil {
 		return noWork, err
 	}
-	input := scheduledInput{Text: t.Instruction, AnalysisOnly: grant.managed,
+	input := scheduledInput{Text: t.Instruction, AnalysisOnly: grant.managed, ContextMode: t.ContextMode,
 		Participant: &api.Participant{ActorID: c.ActorID, ActorType: c.ActorType, DisplayName: c.ActorID}}
+	if t.Kind == pulse.EventStream && len(ov) > 0 && string(ov) != "{}" {
+		var m map[string]any
+		if json.Unmarshal(ov, &m) == nil {
+			delete(m, "context_mode")
+			if cleaned, e := json.Marshal(m); e == nil {
+				ov = cleaned
+			}
+		}
+	}
 	origin := "PROACTIVE_CRON"
 	slot := t.NextFireAt.UTC().Format(time.RFC3339Nano)
 	switch t.Kind {

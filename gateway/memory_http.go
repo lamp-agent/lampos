@@ -104,6 +104,7 @@ type memoryStudioRequest struct {
 	Format  string
 	Query   string
 	Kind    string
+	AgentID string `json:",omitempty"`
 	ID      string
 	Limit   int
 	History bool                 `json:",omitempty"`
@@ -156,6 +157,7 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 			if err = q.readFilters(params); err != nil {
 				break
 			}
+			q.AgentID = params.Get("agent_id")
 		}
 		q.Query, q.Kind = params.Get("q"), params.Get("kind")
 		if raw := params.Get("limit"); raw != "" {
@@ -174,6 +176,12 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 	if err != nil {
 		fail(w, api.ErrInvalid)
 		return
+	}
+	if p, isApp := appCaller(r.Context()); isApp {
+		if err = scopeAppMemoryRequest(&q, p); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 
 	var result any
@@ -200,13 +208,16 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 func (q *memoryStudioRequest) readFilters(params url.Values) error {
 	for key, values := range params {
 		switch key {
-		case "q", "kind", "limit", "history", "axis", "from", "until":
+		case "q", "kind", "limit", "history", "axis", "from", "until", "agent_id":
 		default:
 			return api.ErrInvalid
 		}
 		if len(values) != 1 {
 			return api.ErrInvalid
 		}
+	}
+	if params.Has("agent_id") && !api.ValidAgentID(params.Get("agent_id")) {
+		return api.ErrInvalid
 	}
 	if params.Has("history") {
 		if v := params.Get("history"); v != "true" && v != "false" {
@@ -414,13 +425,27 @@ func (s *service) studioList(ctx context.Context, mem *store.Memory, q memoryStu
 	query := strings.TrimSpace(q.Query)
 	var items []studioItem
 	if s.db != nil {
-		items, err = s.pgStudioList(ctx, q.Owner, query, kind, limit, q.History, q.Window)
+		if q.AgentID != "" {
+			items, err = s.pgStudioListByAgent(ctx, q.Owner, q.AgentID, query, kind, limit, q.History, q.Window)
+		} else {
+			items, err = s.pgStudioList(ctx, q.Owner, query, kind, limit, q.History, q.Window)
+		}
 	} else {
 		var records []store.StudioMemoryRecord
-		records, err = mem.ListFactsRange(ctx, q.Owner, query, kind, limit, q.History, q.Window)
-		items = make([]studioItem, 0, len(records))
+		fetch := limit
+		if q.AgentID != "" {
+			fetch = 100
+		}
+		records, err = mem.ListFactsRange(ctx, q.Owner, query, kind, fetch, q.History, q.Window)
+		items = make([]studioItem, 0, min(len(records), limit))
 		for _, record := range records {
+			if q.AgentID != "" && record.AgentID != q.AgentID {
+				continue
+			}
 			items = append(items, studioItemView(record))
+			if len(items) == limit {
+				break
+			}
 		}
 	}
 	return studioPage{Items: items, EvidenceTimeAvailable: s.db != nil}, err
