@@ -29,6 +29,25 @@ def wait_for_job(creator, agent, job):
 
 
 class CreatorTests(unittest.TestCase):
+    def test_state_checks_normal_and_invalid_transitions(self):
+        api = LamposClient("https://example.test", access_token="creator-fixture").creator
+        case = FIXTURES["stateCase"]
+        check = case["state_check"]
+        unordered = [{k: v for k, v in call.items() if k != "stage"} for call in case["tool_calls"]]
+        invalid = [{"state_check": {**check, **bad}} for bad in FIXTURES["invalidStateOverrides"]]
+        invalid.extend([{"tool_calls": unordered}, {"state_check": None},
+                        {"state_check": {**check, "expected": {"status": "x", "stock": "返" * 86}}}])
+        suite = FIXTURES["suite"]
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(suite).encode())) as send:
+            for change in invalid:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    api.publish_eval_suite("writer", [{**case, **change}], expected_version=0, operation_id=operation())
+            send.assert_not_called()
+            variant = {**check, "expected_effects": {}, "transitions": [{"fixture": 1, "effects": ["a", "a"]}]}
+            cases = [case, {**case, "id": "duplicate", "state_check": variant}]
+            api.publish_eval_suite("writer", cases, expected_version=0, operation_id=operation())
+            self.assertEqual(json.loads(send.call_args.args[0].data)["cases"], cases)
+
     def test_tool_stages_are_per_turn_and_keep_exact_json(self):
         api = LamposClient("https://example.test", access_token="creator-fixture").creator
         base = FIXTURES["toolStageCases"][0]
@@ -192,6 +211,13 @@ class CreatorTests(unittest.TestCase):
             *FIXTURES["toolRestraintCases"],
             *FIXTURES["toolStageCases"],
         ])
+        # Same replies and tool selections. Only the number of audit records differs.
+        audit = FIXTURES["auditStateCheck"]
+        cases[7] = {**cases[7], "state_check": audit}
+        duplicate = {**audit["transitions"][2], "effects": ["audit_record"] * 2}
+        cases.append({**cases[7], "id": "duplicate-audit", "state_check": {
+            **audit, "transitions": [*audit["transitions"][:2], duplicate],
+        }})
         op = operation()
         suite = c.publish_eval_suite(agent, cases, expected_version=0, operation_id=op)
         saved = c.get_eval_suite(agent, suite["version"])
@@ -201,10 +227,16 @@ class CreatorTests(unittest.TestCase):
             self.assertIs(case["expect_no_tool_calls"], True)
             self.assertNotIn("tool_calls", case)
         self.assertEqual(saved["cases"][7]["tool_calls"], cases[7]["tool_calls"])
+        self.assertEqual(saved["cases"][7]["state_check"], audit)
         job = c.start_eval_job(agent, suite=suite, agent_version=1, operation_id=operation())
         job = wait_for_job(c, agent, job)
         self.assertEqual(job["status"], "COMPLETED")
-        rows = job["cases"]
+        rows, repeated = job["cases"][:-1], job["cases"][-1]
+        self.assertTrue(rows[7]["state_matched"] and rows[7]["effects_matched"])
+        self.assertEqual((repeated["status"], repeated["error_code"]), ("FAILED", "business_outcome_mismatch"))
+        self.assertEqual((repeated["state_matched"], repeated["effects_matched"]), (True, False))
+        self.assertEqual(repeated["output"], rows[7]["output"])
+        self.assertNotIn("audit_record", json.dumps(job))
         diagnostics = [{k: r.get(k) for k in ("error_code", "tool_calls_observed", "tool_calls_matched", "steps")} for r in rows]
         self.assertEqual([row["status"] for row in rows],
                          ["PASSED", "PASSED", "FAILED", "FAILED", "FAILED", "PASSED", "FAILED", "PASSED", "FAILED"], diagnostics)
@@ -240,6 +272,8 @@ class CreatorTests(unittest.TestCase):
         self.assertEqual([row["error_code"] for row in job["cases"]], ["tool_configuration_invalid"] * len(cases))
         for row in job["cases"]:
             self.assertNotIn("tool_calls_expected", row)
+            self.assertNotIn("state_matched", row)
+            self.assertNotIn("effects_matched", row)
             self.assertNotIn("tool_calls_premature", row)
 
     def test_invalid_preconditions(self):

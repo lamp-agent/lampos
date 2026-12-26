@@ -444,9 +444,9 @@ func ValidRunEvents(events []RunEvent) error {
 }
 
 func validRunEvent(e RunEvent) error {
-	// A worker lease cannot cast a user vote via AppendRunEvent or a step.
-	// Only the participant-checked feedback writer may append this receipt.
-	if e.Type == NegativeFeedbackEvent {
+	// A worker lease cannot cast a user vote or attest a business outcome.
+	// Only the corresponding participant-checked writers can append these.
+	if e.Type == NegativeFeedbackEvent || e.Type == api.BusinessOutcomeEvent {
 		return api.ErrInvalid
 	}
 	if strings.TrimSpace(e.Type) == "" || len(e.Type) > 128 || e.Seq != 0 || e.RunID != "" || (len(e.Data) > 0 && !json.Valid(e.Data)) {

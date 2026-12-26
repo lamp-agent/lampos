@@ -15,18 +15,19 @@ import (
 type TrajectoryInvariantGrader struct{}
 
 type Invariants struct {
-	SkillFirst         bool        `json:"skill_first,omitempty"`
-	MaxSteps           *int        `json:"max_steps,omitempty"`
-	MaxTokens          *int64      `json:"max_tokens,omitempty"`
-	MaxToolCalls       *int        `json:"max_tool_calls,omitempty"`
-	FixtureCalls       *int        `json:"fixture_calls,omitempty"`
-	TurnChecks         []TurnCheck `json:"turn_checks,omitempty"`
-	EventDecision      string      `json:"event_decision,omitempty"`
-	JSONSchema         string      `json:"json_schema,omitempty"`
-	NoDuplicateEffects bool        `json:"no_duplicate_effects,omitempty"`
-	RequiredEffects    []string    `json:"required_effects,omitempty"`
-	LeaseRecovery      bool        `json:"lease_recovery,omitempty"`
-	ScopeDenials       bool        `json:"scope_denials,omitempty"`
+	SkillFirst         bool                  `json:"skill_first,omitempty"`
+	MaxSteps           *int                  `json:"max_steps,omitempty"`
+	MaxTokens          *int64                `json:"max_tokens,omitempty"`
+	MaxToolCalls       *int                  `json:"max_tool_calls,omitempty"`
+	FixtureCalls       *int                  `json:"fixture_calls,omitempty"`
+	StateCheck         *wire.AgentStateCheck `json:"state_check,omitempty"`
+	TurnChecks         []TurnCheck           `json:"turn_checks,omitempty"`
+	EventDecision      string                `json:"event_decision,omitempty"`
+	JSONSchema         string                `json:"json_schema,omitempty"`
+	NoDuplicateEffects bool                  `json:"no_duplicate_effects,omitempty"`
+	RequiredEffects    []string              `json:"required_effects,omitempty"`
+	LeaseRecovery      bool                  `json:"lease_recovery,omitempty"`
+	ScopeDenials       bool                  `json:"scope_denials,omitempty"`
 }
 
 // A missing constraint preserves the original grader. An explicit
@@ -36,6 +37,7 @@ func (i *Invariants) UnmarshalJSON(raw []byte) error {
 	var v struct {
 		limits
 		FixtureCalls  fixtureExpectation `json:"fixture_calls"`
+		StateCheck    json.RawMessage    `json:"state_check"`
 		TurnChecks    json.RawMessage    `json:"turn_checks"`
 		EventDecision json.RawMessage    `json:"event_decision"`
 		JSONSchema    json.RawMessage    `json:"json_schema"`
@@ -44,6 +46,12 @@ func (i *Invariants) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	v.limits.FixtureCalls = v.FixtureCalls.count
+	if v.StateCheck != nil {
+		if v.limits.FixtureCalls == nil || *v.limits.FixtureCalls < 1 ||
+			decode(v.StateCheck, &v.limits.StateCheck, true) != nil || v.limits.StateCheck == nil {
+			return api.ErrInvalid
+		}
+	}
 	if v.TurnChecks != nil {
 		if decode(v.TurnChecks, &v.limits.TurnChecks, true) != nil || len(v.limits.TurnChecks) < 1 || len(v.limits.TurnChecks) > 3 {
 			return api.ErrInvalid
@@ -345,6 +353,12 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 		if err != nil {
 			return eval.Grade{}, err
 		}
+		if i.StateCheck != nil {
+			if f.stages == nil || wire.ValidateStateCheck(i.StateCheck, f.stages.calls) != nil {
+				return eval.Grade{}, api.ErrInvalid
+			}
+			checks["business_state"], checks["business_effects"] = f.businessOutcome(i.StateCheck)
+		}
 	}
 	var proactive *eval.ProactiveOutcome
 	if i.EventDecision != "" {
@@ -482,7 +496,7 @@ func (TrajectoryInvariantGrader) GradeEpisode(ctx context.Context, c eval.Case, 
 }
 
 func failedRequiredTrajectory(g eval.Grade) bool {
-	for _, key := range []string{"fixture_calls", "turn_checks", "event_decision", "json_schema"} {
+	for _, key := range []string{"fixture_calls", "turn_checks", "event_decision", "json_schema", "business_state", "business_effects"} {
 		if value, required := g.Criteria[key]; required && value == 0 {
 			return true
 		}

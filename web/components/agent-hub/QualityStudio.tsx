@@ -124,7 +124,7 @@ export function QualityStudio({ agent, version, tools, onEvolve, onApps }: {
     {suites && (!chosen ? <div className="studio-intro">
       <Beaker size={23}/>
       <h3>What does a good answer look like?</h3>
-      <p>Check replies, tool calls and when your agent should send a briefing or stay silent. Rerun the same cases after a change to see what improved.</p>
+      <p>Check replies, tool calls, simulated business outcomes and when to send a briefing. Run the same cases after a change to see what improved.</p>
       <button className="primary" disabled={loading} onClick={() => void openEditor()}>Create test set<ChevronRight size={15}/></button>
     </div> : <div className="studio-config">
       <div className="studio-line">

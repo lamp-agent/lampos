@@ -46,8 +46,8 @@ func baselineDigest(q evo.ArenaRequest) string {
 			return ""
 		}
 		subject = append(subject, q.ToolReplayPolicy)
-		// A stage boundary can change without changing the number of
-		// calls. Bind even a holdout-only change on a rejected candidate
+		// A stage boundary or business transition can change without changing
+		// the call count. Bind even a holdout-only change on a rejected candidate
 		// whose score may be reused before its holdout was measured.
 		if q.FeedbackGate&evo.RequireIncorrectBriefing == 0 && checksToolStages(q.AgentSuite.Cases) {
 			subject = append(subject, q.AgentSuite.Digest)
@@ -87,12 +87,18 @@ func VerifyRejectedSubject(q evo.ArenaRequest, score evo.Scorecard) bool {
 
 // Legacy comparisons may skip a full matrix recheck. They can never
 // supply new diagnostics, nor can the fixed anchor controls.
-func (ev evidence) unexpectedChecks(staged, content bool) bool {
+func (ev evidence) unexpectedChecks(staged, content, business bool) bool {
+	hasBusiness := func(pair comparison) bool {
+		return pair.Baseline.BusinessState != nil || pair.Candidate.BusinessState != nil ||
+			pair.Baseline.BusinessEffects != nil || pair.Candidate.BusinessEffects != nil
+	}
 	unexpected := func(pair comparison) bool {
 		return !staged && (pair.Baseline.ToolOrder != nil || pair.Candidate.ToolOrder != nil) ||
+			!business && hasBusiness(pair) ||
 			!content && (pair.Baseline.BriefingContent != nil || pair.Candidate.BriefingContent != nil)
 	}
 	return unexpected(ev.Targeted) || ev.Holdout != nil && unexpected(*ev.Holdout) ||
+		hasBusiness(ev.Anchor) ||
 		ev.Anchor.Baseline.ToolOrder != nil || ev.Anchor.Candidate.ToolOrder != nil ||
 		ev.Anchor.Baseline.BriefingContent != nil || ev.Anchor.Candidate.BriefingContent != nil
 }
@@ -101,7 +107,7 @@ func verifySubject(q evo.ArenaRequest, score evo.Scorecard) bool {
 	var ev evidence
 	if json.Unmarshal(score.Evidence, &ev) != nil || !ev.AgentSuite.matchesSubject(q, baselineDigest(q)) ||
 		ev.AgentSuite.Candidate != q.CandidateVersion ||
-		ev.unexpectedChecks(checksToolStages(q.AgentSuite.Cases), q.FeedbackGate&evo.RequireIncorrectBriefing != 0) {
+		ev.unexpectedChecks(checksToolStages(q.AgentSuite.Cases), q.FeedbackGate&evo.RequireIncorrectBriefing != 0, checksBusinessState(q.AgentSuite.Cases)) {
 		return false
 	}
 	partition, ok := receiptPartition(q.TrainingPartition, ev.TrainingPartition)
@@ -130,7 +136,7 @@ func (p trialPlan) validTrainingEvidence(ev evidence, rejected bool) bool {
 		(!rejected || pair.Candidate.LatencyMS > 0) && !p.matchesTraining(pair.Candidate) {
 		return false
 	}
-	// A holdout can carry the only order or content check in the suite.
+	// A holdout can carry the only order, business or content check in the suite.
 	// Verify measured arms without feeding their results to training.
 	// A rejected candidate may have failed to finish its holdout.
 	if p.stagedTools || p.checkContent {
@@ -159,7 +165,7 @@ func (p trialPlan) sameBaseline(ev evidence, siblings []evo.Candidate) bool {
 			return false
 		}
 		var prev evidence
-		if json.Unmarshal(candidate.Score.Evidence, &prev) != nil || prev.AgentSuite == nil || prev.unexpectedChecks(p.stagedTools, p.checkContent) ||
+		if json.Unmarshal(candidate.Score.Evidence, &prev) != nil || prev.AgentSuite == nil || prev.unexpectedChecks(p.stagedTools, p.checkContent, p.checkBusiness) ||
 			prev.AgentSuite.Candidate != candidate.Version || prev.AgentSuite.BaselineDigest != ev.AgentSuite.BaselineDigest || prev.AgentSuite.ToolReplay != ev.AgentSuite.ToolReplay ||
 			prev.AgentSuite.Digest != ev.AgentSuite.Digest || prev.AgentSuite.Version != ev.AgentSuite.Version ||
 			prev.AgentSuite.Campaign != ev.AgentSuite.Campaign || prev.AgentSuite.Agent != ev.AgentSuite.Agent ||
@@ -195,7 +201,7 @@ func recoveredMeasurements(q evo.ArenaRequest, plan trialPlan, ev evidence) (mea
 	if _, ok := receiptPartition(partitionName(q.TrainingPartition), ev.TrainingPartition); !ok {
 		return measurements{}, api.ErrConflict
 	}
-	if !r.matchesSubject(q, baselineDigest(q)) || !r.BaselineComplete || ev.unexpectedChecks(plan.stagedTools, plan.checkContent) ||
+	if !r.matchesSubject(q, baselineDigest(q)) || !r.BaselineComplete || ev.unexpectedChecks(plan.stagedTools, plan.checkContent, plan.checkBusiness) ||
 		(len(plan.holdout) > 0) != (ev.Holdout != nil) {
 		return measurements{}, api.ErrConflict
 	}

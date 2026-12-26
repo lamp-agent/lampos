@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 
 from lampos_sdk import (
     BUSINESS_FEEDBACK_REASONS,
+    BUSINESS_OUTCOMES,
     FEEDBACK_REASONS,
     LamposBusinessClient,
     LamposClient,
@@ -101,6 +102,51 @@ class BriefingTests(unittest.TestCase):
                                    "true_negatives": 1, "false_positive_rate": 0}}
         self.assertEqual(compare_event_metrics(quiet, {**quiet, **NEXT})["delta"],
                          {"recall": None, "miss_rate": None, "false_positive_rate": 0})
+
+    def test_business_outcome_binds_the_actor_and_accepts_only_final_verdicts(self):
+        run = FIXTURE["run"]
+        self.assertEqual(list(BUSINESS_OUTCOMES), FIXTURE["businessOutcomes"])
+        conflict = HTTPError("https://example.test", 409, "conflict", {}, io.BytesIO(b'{}'))
+        replies = [response(status=204), response(status=204), conflict, response(status=200)]
+        with patch("urllib.request.OpenerDirector.open", side_effect=replies) as send:
+            for value in ("", None, "pending", "incorrect_answer", "PASSED", {}, False):
+                with self.assertRaises(ValueError):
+                    self.actor.report_business_outcome(run, value)
+            for actor in (LamposBusinessClient("https://example.test", access_token="fixture"),
+                          LamposBusinessClient("https://example.test", app_key="x" * 32, user_id="actor", actor_type="AGENT")):
+                with self.assertRaises(ValueError):
+                    actor.report_business_outcome(run, "failed")
+            send.assert_not_called()
+            for _ in range(2):
+                self.actor.report_business_outcome(run, "duplicate")
+            for status in (409, 502):
+                with self.assertRaises(LamposError) as error:
+                    self.actor.report_business_outcome(run, "succeeded")
+                self.assertEqual(error.exception.status, status)
+            for call, outcome in zip(send.call_args_list, ("duplicate", "duplicate", "succeeded", "succeeded"), strict=True):
+                request = call.args[0]
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(request.full_url, f"https://example.test/v1/agent-api/runs/{run}/business-outcome")
+                self.assertEqual(request.get_header("X-lamp-actor-id"), "owner")
+                self.assertEqual(json.loads(request.data), {"outcome": outcome})
+
+    def test_business_outcomes_require_complete_counts_on_both_arms(self):
+        campaign = FIXTURE["campaigns"][0]
+        outcomes = FIXTURE["trialOutcomes"]
+        trial = {**campaign["trial"], "outcomes": outcomes}
+        row = {**campaign, "trial": trial}
+        with patch("urllib.request.urlopen", return_value=response([row])):
+            self.assertEqual(self.client.list_evolution_campaigns("writer"), [row])
+        invalid = [None, {"baseline": outcomes["baseline"]}, {**outcomes, "extra": {}}]
+        for side in outcomes:
+            invalid.extend({**outcomes, side: {**outcomes[side], "pending": n}} for n in (-1, 0.5, True, None))
+            invalid.append({**outcomes, side: {k: n for k, n in outcomes[side].items() if k != "succeeded"}})
+        for bad in ({**row, "rollout_status": "PROMOTED"}, {**row, "trial": {**trial, "business_traffic": False}},
+                    *({**row, "trial": {**trial, "outcomes": v}} for v in invalid)):
+            with (self.subTest(row=bad), patch("urllib.request.urlopen", return_value=response([bad])),
+                  self.assertRaises(LamposError) as error):
+                self.client.list_evolution_campaigns("writer")
+            self.assertEqual((error.exception.status, error.exception.code), (502, "invalid_response"))
 
     def test_review_is_a_separate_actor_bound_decision(self):
         derived = {"false_positive", "false_negative", "incorrect_briefing"}

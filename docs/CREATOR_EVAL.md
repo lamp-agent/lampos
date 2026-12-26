@@ -149,7 +149,7 @@ console.table((job.cases ?? []).map(({ id, status, error_code, checked_turns, fa
 ```
 
 - 事件题省略 `followups`、`turn_checks`、`tool_calls` 和 `expect_no_tool_calls`。默认 `expect_suppressed: false`，要求发布简报并通过正常答案评分。预期静默时必须设置 `expect_suppressed: true`、提供事件和空字符串 `answer`，`grader` 只能省略或填 `exact`。
-- 从报告的 `event_decision` 读取实际决策，`publish` 表示发布，`suppress` 表示静默。[执行器](../gateway/eval_briefing.go)核实运行已进入静默终态且没有提交消息。超时、空回复或一句“我会保持静默”都不能通过静默检查。即使决策正确，发布的正文仍可能答错。
+- 从报告的 `event_decision` 读取实际决策，`publish` 表示发布，`suppress` 表示静默。[执行器](../gateway/agenteval/eval_briefing.go)核实运行已进入静默终态且没有提交消息。超时、空回复或一句“我会保持静默”都不能通过静默检查。即使决策正确，发布的正文仍可能答错。
 - 回执完整时，[比较命令](../examples/business-sdk/compare_revisions.py)按版本统计发布、静默和决策不符次数。顶层 `event_decisions` 中的 `publish_to_suppress` 和 `suppress_to_publish` 只说明方向。判断修复还是回退要对照预期决策和评分。任一版本有无法确认的决策时，命令会省略这些方向统计。
 - 案例通过隔离的持久化运行流程执行后台分析，不挂载实际工具，不读取其他会话，不创建线上订阅，不发送真实通知。只用人工合成的业务事实，禁止填入真实客户数据和凭证。要验证实际 IM 送达，另测业务端链路。
 
@@ -170,7 +170,7 @@ console.table((job.cases ?? []).map(({ id, status, error_code, checked_turns, fa
 
 - `pending` 是尚未提交结果的事件题数。即使任务已取消或失败，未提交结果的题仍计在这里。
 - `errors` 是结果为 `ERROR` 的事件题数。
-- `unknown` 是已有评分但决策回执缺失、无效或与评分矛盾的题数。不要从正文、通过状态或错误码倒推决策。可用[服务端统计逻辑](../gateway/eval_suite_job_metrics.go)核对。
+- `unknown` 是已有评分但决策回执缺失、无效或与评分矛盾的题数。不要从正文、通过状态或错误码倒推决策。可用[服务端统计逻辑](../gateway/agenteval/eval_suite_job_metrics.go)核对。
 
 | 指标 | 计算方式 | 分母 |
 | --- | --- | --- |
@@ -245,9 +245,48 @@ console.table((job.cases ?? []).map(({ id, status, error_code, checked_turns, fa
 - **同阶段可并行。** 若第一阶段还要查库存，两次查询可以同批提出，也可分多个模型步骤完成。此前阶段的调用全部成功后，模型才能在新步骤中发起确认。把查询和确认放进同一次模型回复，即使查询先返回，确认也拿不到模拟结果。
 - **同阶段不能重复。** 同轮同阶段内，工具名和规范化参数相同的调用只能声明一次。未分阶段的轮次整轮适用。上例在第 3 阶段可以重查。
 
-提前、逆序或重复的提案到达[模拟执行器](../gateway/eval_fixture_tools.go)时只得到 `no_matching_fixture`。这些错误和漏调都会使工具检查失败，答对末轮也不能抵消。`stage` 只约束离线评测，既不调度线上流程，也不修改真实订单。发布前请按[升级顺序](RSI_ITERATION.md#offline-business-tool-trials)更新所有读取方。
+提前、逆序或重复的提案到达[模拟执行器](../gateway/agenteval/eval_fixture_tools.go)时只得到 `no_matching_fixture`。这些错误和漏调都会使工具检查失败，答对末轮也不能抵消。`stage` 只约束离线评测，既不调度线上流程，也不修改真实订单。发布前请按[升级顺序](RSI_ITERATION.md#offline-business-tool-trials)更新所有读取方。
 
 **看单题有几次抢跑。** `tool_calls_premature` 只统计到达模拟执行器后，工具名和规范化参数准确匹配同一轮尚未开放阶段的提案。上例若首次查询和确认同批提出，确认计一次抢跑。有效测量时该字段为整数，满足 `0 ≤ tool_calls_premature ≤ tool_calls_observed − tool_calls_matched`。未分阶段或未测量时省略该字段。实测零次会明确返回 `0`，此时漏调、错参或其他多余调用仍会使整题失败。
+
+### 核对最终状态和副作用
+
+在仓库根目录执行 `go run ./cmd/lamp-eval demo`，或在 Quality Studio 的工具题中选择 Stage 1，添加业务结果检查。下面是取消订单的完整单题。评测只使用你定义的模拟数据，真实订单和通知记录由业务后端在[灰度期间核对](AGENT_PLATFORM.zh-CN.md#业务灰度分别检查哪些门槛)。
+
+```json
+{
+  "id": "cancel-order",
+  "prompt": "Cancel order A17 and release its stock.",
+  "answer": "Order cancelled.",
+  "tool_calls": [
+    {"turn": 1, "stage": 1, "name": "cancel_order", "arguments": "{\"order\":\"A17\"}", "result": "{\"accepted\":true}"},
+    {"turn": 1, "stage": 1, "name": "release_stock", "arguments": "{\"order\":\"A17\"}", "result": "{\"accepted\":true}"}
+  ],
+  "state_check": {
+    "initial": {"order": "open", "stock": "reserved"},
+    "expected": {"order": "cancelled", "stock": "released"},
+    "expected_effects": {"notice": 1},
+    "transitions": [
+      {"fixture": 1, "set": {"order": "cancelled"}, "effects": ["notice"]},
+      {"fixture": 2, "when": {"order": "cancelled"}, "set": {"stock": "released"}}
+    ]
+  }
+}
+```
+
+两项工具都放在第一阶段是有意的。模型可以一起提出调用，但同一步的调用只能读到步骤开始时的状态。并行释放库存时，订单还没有取消，即使取消回执先到也会失败。改成两步，先取消再释放，就能通过。如果释放库存也会发通知，在第二条规则加上 `"effects": ["notice"]`，此时库存和订单都正确，通知仍超出一次。
+
+| 运行方式 | `state_matched` | `effects_matched` | 整题 |
+| --- | --- | --- | --- |
+| 同一步取消并释放库存 | false | true | 失败 |
+| 先取消再释放库存 | true | true | 通过 |
+| 分两步且两处都发送通知 | true | false | 失败 |
+
+每条规则的 `fixture` 对应 `tool_calls` 从 1 开始的位置，只能引用一次。至少一个工具需指定阶段。只有已匹配的执行回执才能触发规则。未绑定规则的调用视为只读。前置条件不成立或同一步多次写同一字段时，涉及的规则不生效，状态检查失败。写回原值也不会抹掉已产生的副作用。
+
+`initial` 和 `expected` 必须列出相同的 1 至 32 个字段。字段名和副作用名区分大小写，限 1 至 64 个英文字母、数字、点、下划线或连字符。字段值为非空字符串，最长 256 个 UTF-8 字节。`expected_effects` 必填，逐项精确计数，空对象表示禁止任何副作用。每条规则需包含 `set` 或 `effects`。详见[约束实现](../api/evolution/agent_state.go)。
+
+工具全部命中时，任一业务检查失败会标记 `business_outcome_mismatch`。未测量时两项字段同时缺省。评分规则保存在题集的私有验收条件中，改变规则会改变题集摘要。仅改预期结果不能构造独立的留出题。
 
 ### 测试何时不应调用工具
 
@@ -277,7 +316,7 @@ Go 调用方需注意，[AgentEvalCaseResult.ToolCallsExpected](../api/evolution
 
 ### 工具续接回执
 
-工具题每个用户轮次都在[隔离队列](../gateway/eval_fixture_tools.go)提交一次运行，经过领取、检查点和完成检查。创建者评测用内存执行单题，PostgreSQL 保存任务和已提交的案例结果。进程中断时，接管者可重做未提交的题。下一轮追问能看到可见的工具结果，上一轮的私有推理状态已清除。
+工具题每个用户轮次都在[隔离队列](../gateway/agenteval/eval_fixture_tools.go)提交一次运行，经过领取、检查点和完成检查。创建者评测用内存执行单题，PostgreSQL 保存任务和已提交的案例结果。进程中断时，接管者可重做未提交的题。下一轮追问能看到可见的工具结果，上一轮的私有推理状态已清除。
 
 - `continuation_mode` 记录该题的实际策略。`checkpoint` 允许在同一轮的工具步骤间用单题临时密钥续接原生推理状态。`disabled` 关闭私有续接，照常检查模拟工具调用。纯文本题省略这两个续接字段。
 - `replayed_batches` 按成功的模型请求累计[原生适配器实际回传的助手工具批次](../providers/CONTINUATIONS.md)。同一批里的多个调用只算一次。两次请求先后回传 1 批、2 批，合计 3。即便启用 `checkpoint` 也可能为 0。字段缺省表示未知。计数只能证明请求带上了状态，无法证明模型利用了它或答得更好。

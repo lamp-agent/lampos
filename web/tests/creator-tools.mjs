@@ -6,9 +6,85 @@ import {
 } from "../components/agent-hub/offlineTools.ts";
 import { changeFollowup } from "../components/agent-hub/followups.ts";
 import { explainOutcome } from "../components/agent-hub/creatorSignals.ts";
+import {
+  cancellationRule, outcomeProgress, readStateDraft, rebindState, stateChanged, stateCheckIssue, validStateReceipt,
+} from "../components/agent-hub/businessState.ts";
 
 const tools = [{name:"invoice_lookup"}, {name:"refund_status"}];
 const call = Object.freeze({name:tools[0].name,turn:1,arguments:'{"id": 1}',result:'{"pending":true}'});
+
+test("business outcomes keep exact key sets, bounded counts and indexed calls", () => {
+  const calls = [{...call,stage:1},{...call,stage:1,name:tools[1].name}];
+  const rule = cancellationRule(1,2);
+  assert.equal(stateCheckIssue(undefined), "");
+  assert.equal(stateCheckIssue(rule,calls), "");
+  assert.equal(stateCheckIssue({...rule,expected_effects:{}},calls), "");
+  assert.equal(stateCheckIssue({...rule,transitions:[{fixture:1,effects:["notify","notify"]}]},calls), "");
+  assert.deepEqual(readStateDraft(JSON.stringify(rule),calls).check,rule);
+  assert.ok(stateCheckIssue(rule,[call]));
+  assert.ok(stateCheckIssue(rule,calls.slice(0,1)));
+  assert.ok(eventIssue({event_payload:"{}",state_check:rule}));
+  for (const text of ["null","{}",'{"initial":{},"initial":{}}',JSON.stringify(rule).replace('"fixture":1','"fixture":1.0'),
+    JSON.stringify(rule).replace('"order":"open"','"order":"x","order":"open"')]) assert.ok(readStateDraft(text,calls).issue);
+  for (const extra of [
+    {initial:{}},{expected:{order:"cancelled"}},{expected:{stock:"released",toString:"changed"}},
+    {expected:{stock:"\0",order:"x"}},{initial:{order:" ",stock:"reserved"}},{stale:true},
+    {expected_effects:null},{expected_effects:{"bad id":1}},{expected_effects:{notify:0}},
+    {expected_effects:{notify:65}},{expected_effects:{notify:true}},{expected_effects:{notify:1.5}},
+    {transitions:[]},{transitions:[null]},{transitions:[rule.transitions[0],rule.transitions[0]]},
+  ]) assert.ok(stateCheckIssue({...rule,...extra},calls));
+  for (const row of [{fixture:0},{fixture:3},{fixture:1.1},{when:{}},{set:null},{set:{order:"界".repeat(86)}},
+    {when:{other:"x"}},{effects:[]},{effects:[""]},{unknown:"x"},{effects:Array(9).fill("notify")}]) {
+    assert.ok(stateCheckIssue({...rule,transitions:[{...rule.transitions[0],...row}]},calls));
+  }
+});
+
+test("turn sorting and unreferenced deletions move the rule with its original tool", () => {
+  const rows = [{...call,turn:3,stage:1},call,{...call,turn:2,stage:1}];
+  const rule = cancellationRule(1,3);
+  assert.deepEqual(rebindState(rule,rows,orderedToolCalls(rows)),cancellationRule(3,2));
+  assert.deepEqual(rebindState(rule,rows,[rows[0],rows[2]]),cancellationRule(1,2));
+  assert.equal(rebindState(rule,rows,rows.slice(1)),undefined);
+  assert.deepEqual(rule,cancellationRule(1,3));
+});
+
+test("state and effect verdicts are paired, independent of replies and never inferred from status", () => {
+  const ok = {status:"PASSED",state_matched:true,effects_matched:true,tool_calls_premature:0};
+  const missed = {...ok,status:"FAILED",effects_matched:false,error_code:"business_outcome_mismatch"};
+  assert.equal(validStateReceipt(ok,true),true);
+  assert.equal(validStateReceipt(missed,true),true);
+  assert.equal(validStateReceipt({...missed,error_code:"tool_calls_mismatch"},true),true);
+  assert.equal(validStateReceipt({...missed,state_matched:true,effects_matched:true},true),false);
+  assert.equal(validStateReceipt({...missed,error_code:"answer_mismatch"},true),false);
+  assert.equal(validStateReceipt({...ok,state_matched:false},true),false);
+  assert.equal(validStateReceipt(ok,false),false);
+  assert.equal(validStateReceipt({status:"ERROR"},true),true);
+  assert.equal(validStateReceipt({...ok,status:"ERROR"},true),false);
+  for (const key of ["state_matched","effects_matched","tool_calls_premature"]) {
+    for (const invalid of [undefined,null,"0"]) assert.equal(validStateReceipt({...ok,[key]:invalid},true),false);
+  }
+  assert.equal(stateChanged(ok,missed),true);
+  assert.equal(stateChanged(ok),false);
+  assert.match(explainOutcome(missed.error_code),/effect counts/);
+});
+
+test("live business outcomes exclude pending receipts and never substitute conversation totals", () => {
+  const baseline = {succeeded:10,failed:1,duplicate:1,unintended:1,human_handoff:2,pending:7};
+  const candidate = {succeeded:0,failed:0,duplicate:0,unintended:0,human_handoff:0,pending:0};
+  assert.deepEqual(outcomeProgress({baseline,candidate}),{
+    baseline:{completed:15,failed:5},candidate:{completed:0,failed:0},paused:true,rollback:false,
+  });
+  for (const key of ["duplicate","unintended"]) {
+    assert.equal(outcomeProgress({baseline,candidate:{...candidate,[key]:1}}).rollback,true);
+  }
+  for (const value of [null,{},true,undefined,-1,0.5,Number.MAX_SAFE_INTEGER]) {
+    assert.equal(outcomeProgress({baseline:{...baseline,failed:value},candidate}),undefined);
+  }
+  assert.equal(outcomeProgress(null),undefined);
+  for (const reason of ["duplicate","unintended","failure_rate"]) {
+    assert.match(explainOutcome("canary business outcome regression: "+reason),/候选版本/);
+  }
+});
 
 test("events stay separate from conversations and silence requires an explicit blank answer", () => {
   const legacy = {prompt:"Question",answer:"Answer",followups:["Tell me more"]};

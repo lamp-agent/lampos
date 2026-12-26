@@ -13,9 +13,12 @@ import (
 // as a partial projection of trial inputs for conversation keys.
 func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 	// DisallowUnknownFields still treats case variants as the same field.
-	// Suite keys are lower-case ASCII. User-defined JSON is carried in
-	// strings and retains case-sensitive keys and its original spelling.
-	if !scanDocument(string(data), func(key string) bool {
+	// The suite envelope and its case fields use lower-case ASCII. Nested
+	// records have strict decoders, including case-sensitive state maps.
+	if !scanDocument(string(data), func(key string, depth int) bool {
+		if depth > 3 {
+			return true
+		}
 		for _, c := range key {
 			if c != '_' && (c < 'a' || c > 'z') {
 				return false
@@ -30,14 +33,15 @@ func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 		fields
 		Cases []struct {
 			AgentSuiteCase
-			EventPayload      suiteField[string]   `json:"event_payload"`
-			ExpectSuppressed  suiteField[bool]     `json:"expect_suppressed"`
-			Answer            suiteField[string]   `json:"answer"`
-			Grader            suiteField[string]   `json:"grader"`
-			Followups         suiteField[[]string] `json:"followups"`
-			ToolCalls         fixtureList          `json:"tool_calls"`
-			ExpectNoToolCalls suiteField[bool]     `json:"expect_no_tool_calls"`
-			TurnChecks        turnCheckList        `json:"turn_checks"`
+			EventPayload      suiteField[string]           `json:"event_payload"`
+			ExpectSuppressed  suiteField[bool]             `json:"expect_suppressed"`
+			Answer            suiteField[string]           `json:"answer"`
+			Grader            suiteField[string]           `json:"grader"`
+			Followups         suiteField[[]string]         `json:"followups"`
+			ToolCalls         fixtureList                  `json:"tool_calls"`
+			StateCheck        suiteField[*AgentStateCheck] `json:"state_check"`
+			ExpectNoToolCalls suiteField[bool]             `json:"expect_no_tool_calls"`
+			TurnChecks        turnCheckList                `json:"turn_checks"`
 		} `json:"cases"`
 	}
 	wire.ExpectedVersion = -1 // absent or null is not an explicit first version
@@ -58,6 +62,7 @@ func (in *AgentSuiteInput) UnmarshalJSON(data []byte) error {
 		row.AgentSuiteCase.Grader = row.Grader.value
 		row.AgentSuiteCase.Followups = row.Followups.value
 		row.AgentSuiteCase.ToolCalls = row.ToolCalls
+		row.AgentSuiteCase.StateCheck = row.StateCheck.value
 		row.AgentSuiteCase.ExpectNoToolCalls = row.ExpectNoToolCalls.value
 		row.AgentSuiteCase.TurnChecks = row.TurnChecks
 		in.Cases = append(in.Cases, row.AgentSuiteCase)

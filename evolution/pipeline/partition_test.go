@@ -211,7 +211,7 @@ func TestToolFixtureRequiresPinnedCreatorSuiteAndCurrentTool(t *testing.T) {
 func TestCreatorAssertionsCannotUsePersonalInputPath(t *testing.T) {
 	for _, field := range []string{`"capture_turns":true`, `"turn_checks":[{"turn":1,"answer":"private"}]`,
 		`"offer_tools":true`, `"offer_tools":null`, `"expect_no_tool_calls":true`,
-		`"json_schema":"private"`, `"json_schema":null`,
+		`"json_schema":"private"`, `"json_schema":null`, `"state_check":{}`, `"state_check":null`,
 		`"synthetic_event":"{}"`, `"event_payload":"{}"`, `"event_decision":"publish"`, `"expect_suppressed":false`} {
 		raw := json.RawMessage(`{"id":"unverified","input":{"prompt":"query",` + field + `},"expected":{"answer":"label"}}`)
 		samples, refs, err := trainingInputs(wire.ArenaRequest{Cases: []json.RawMessage{raw}}, false)
@@ -219,9 +219,11 @@ func TestCreatorAssertionsCannotUsePersonalInputPath(t *testing.T) {
 			t.Fatal("unverified checks reached synthesis")
 		}
 	}
-	bare := json.RawMessage(`{"id":"plain","grader":"trajectory","input":{"prompt":"query"},"expected":{"answer":"label","invariants":{"fixture_calls":0}}}`)
-	if samples, refs, err := trainingInputs(wire.ArenaRequest{Cases: []json.RawMessage{bare}}, false); err == nil || len(samples)+len(refs) != 0 {
-		t.Fatal("unverified tool assertion reached synthesis")
+	for _, assertion := range []string{`"fixture_calls":0`, `"state_check":{}`, `"state_check":null`} {
+		bare := json.RawMessage(`{"id":"plain","grader":"trajectory","input":{"prompt":"query"},"expected":{"answer":"label","invariants":{` + assertion + `}}}`)
+		if samples, refs, err := trainingInputs(wire.ArenaRequest{Cases: []json.RawMessage{bare}}, false); err == nil || len(samples)+len(refs) != 0 {
+			t.Fatal("unverified tool assertion reached synthesis")
+		}
 	}
 	suite := normalizedSuite(t, []wire.AgentSuiteCase{{
 		ID: "contract", Prompt: "Emit the decision", Grader: "json_schema",

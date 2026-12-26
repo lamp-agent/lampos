@@ -56,6 +56,7 @@ func (s *service) mountInteractiveAPI(mux *http.ServeMux) {
 		"POST /runs/{run_id}/cancel":                                   "cancel",
 		"POST /runs/{run_id}/feedback":                                 "feedback",
 		"POST /runs/{run_id}/briefing-review":                          "briefing-review",
+		"POST /runs/{run_id}/business-outcome":                         "business-outcome",
 		"POST /runs/{run_id}/respond":                                  "respond",
 		"POST /runs/{run_id}/hitl":                                     "hitl",
 	} {
@@ -116,6 +117,13 @@ func (s *service) interactiveHTTP(w http.ResponseWriter, r *http.Request, o api.
 			err = api.ErrForbidden
 		} else {
 			err = decode(&q.BriefingReview)
+		}
+	case "business-outcome":
+		p, ok := appCaller(r.Context())
+		if !ok || !p.Policy.Managed || p.ActorType != "" && p.ActorType != "HUMAN" || len(r.Header.Values("X-Lamp-App-Key")) != 1 {
+			err = api.ErrForbidden
+		} else {
+			err = decode(&q.BusinessOutcome)
 		}
 	case "respond", "hitl":
 		err = decode(&q.Decision)
@@ -214,7 +222,7 @@ func (s *service) interactiveHTTP(w http.ResponseWriter, r *http.Request, o api.
 		writeWorkbenchList(w, result.Queue)
 	case "edit":
 		writeJSON(w, http.StatusOK, result.Item)
-	case "delete", "feedback", "briefing-review":
+	case "delete", "feedback", "briefing-review", "business-outcome":
 		w.WriteHeader(http.StatusNoContent)
 	case "steer", "promote":
 		writeJSON(w, http.StatusAccepted, result.Steer)

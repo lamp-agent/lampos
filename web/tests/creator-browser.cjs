@@ -22,6 +22,10 @@ const toolCalls = [
   {turn:2,stage:1,name:"check_refund",arguments:'{"id":7}',result:'{"issued":false}'},
   {turn:2,stage:2,name:"check_refund",arguments:'{"id":7.00}',result:'{"issued":true}'},
 ];
+const refundRule = first => ({
+  initial:{refund:"open"},expected:{refund:"issued"},expected_effects:{receipt:1},
+  transitions:[{fixture:first,set:{refund:"pending"}},{fixture:3,when:{refund:"pending"},set:{refund:"issued"},effects:["receipt"]}],
+});
 const sha = value => createHash("sha256").update(value).digest("hex");
 const personal = process.argv.includes("--personal");
 const base = "/bff/v1/agents/" + agent;
@@ -37,6 +41,9 @@ async function fixture(page) {
   const campaigns = Array.from({length:8},()=>randomUUID());
   const trial = {business_traffic:true,baseline_runs:12,candidate_runs:8,feedback:{
     baseline:{...noRatings,slow_response:3},candidate:{...noRatings,wrong_tool:2},
+  },outcomes:{
+    baseline:{succeeded:8,failed:1,duplicate:0,unintended:0,human_handoff:1,pending:2},
+    candidate:{succeeded:8,failed:0,duplicate:0,unintended:0,human_handoff:0,pending:0},
   },briefings:{
     requires_publish:true,requires_suppress:true,
     baseline:{pending:0,failed:2,true_positives:18,false_positives:2,true_negatives:14,false_negatives:3,
@@ -88,6 +95,8 @@ async function fixture(page) {
       assert.deepEqual(body.cases[0].turn_checks,turnChecks);
       assert(!Object.hasOwn(body.cases[1],"turn_checks"));
       assert.deepEqual(body.cases[0].tool_calls,toolCalls);
+      assert.deepEqual(body.cases[0].state_check,refundRule(2));
+      assert(body.cases.every(row => !Object.hasOwn(row,"stateText")));
       assert(body.cases.slice(0,2).every(row=>!Object.hasOwn(row,"expect_no_tool_calls")));
       assert.equal(body.cases[2].expect_no_tool_calls,true);
       assert(!Object.hasOwn(body.cases[2],"tool_calls"));
@@ -121,13 +130,13 @@ async function fixture(page) {
           input_tokens:112,cached_tokens:32,output_tokens:6,cost_micros:307}))};
       if (!jobs.length) {
         Object.assign(job.cases[0],{tool_calls_expected:3,tool_calls_observed:3,tool_calls_matched:3,tool_calls_premature:0,checked_turns:[1,2],
-          continuation_mode:"checkpoint",replayed_batches:4});
+          continuation_mode:"checkpoint",replayed_batches:4,state_matched:true,effects_matched:true});
         job.cases[1].reasoning_effort="high";
         Object.assign(job.cases[2],{tool_calls_expected:0,checked_turns:[1],continuation_mode:"checkpoint",replayed_batches:0});
         const previous=structuredClone(job);
         previous.job_id=randomUUID(); previous.agent_version=1; previous.passed=0; previous.failed=3;
         Object.assign(previous.cases[0],{status:"FAILED",error_code:"tool_calls_mismatch",tool_calls_observed:2,
-          tool_calls_matched:1,tool_calls_premature:1,failed_turns:[2],replayed_batches:0});
+          tool_calls_matched:1,tool_calls_premature:1,failed_turns:[2],replayed_batches:0,state_matched:false,effects_matched:false});
         previous.cases[1].status="FAILED"; previous.cases[1].output="OTHER";
         previous.cases[1].reasoning_effort="low";
         previous.cases[1].error_code="answer_mismatch";
@@ -225,6 +234,7 @@ async function fixture(page) {
 async function liveCanary(page,trial,checkWidth) {
   const canary=page.getByRole("region",{name:"Canary progress"});
   const ratings=canary.getByRole("table",{name:"Live negative ratings"});
+  const outcomes=canary.getByRole("table",{name:"Business outcomes"});
   const row=reason=>ratings.getByRole("row").filter({hasText:reason}).getByRole("cell");
   const reviews=canary.getByRole("region",{name:"Live briefing reviews"});
   const publish=reviews.getByRole("region",{name:"Expected briefing"});
@@ -239,6 +249,9 @@ async function liveCanary(page,trial,checkWidth) {
   assert.deepEqual(await row("All negative ratings").allTextContents(),["25% (3 / 12)","25% (2 / 8)"]);
   assert.deepEqual(await row("Wrong tool").allTextContents(),["0% (0 / 12)","25% (2 / 8)"]);
   assert.deepEqual(await row("Slow response").allTextContents(),["25% (3 / 12)","0% (0 / 8)"]);
+  assert.deepEqual(await outcomes.getByRole("row").filter({hasText:"Failure rate"}).getByRole("cell").allTextContents(),
+    ["20% (2 / 10)","0% (0 / 8)"]);
+  await canary.getByText(/Pending results block promotion/).waitFor();
   assert.match(await publish.textContent(),/21 \/ 20 reviewed/);
   assert.match(await publish.textContent(),/14 \/ 20 reviewed/);
   assert.match(await suppress.textContent(),/16 \/ 20 reviewed/);
@@ -260,9 +273,12 @@ async function liveCanary(page,trial,checkWidth) {
     await canary.screenshot({path:process.env.LAMP_REVIEW_SCREENSHOT,animations:"disabled"});
   }
   trial.briefings.requires_suppress=false;
+  trial.outcomes.candidate.duplicate=1;
   Object.assign(trial.briefings.candidate,{pending:0,content_correct:9,content_incorrect:1});
   await refresh.click();
   await suppress.getByText(/Regression check only/).waitFor();
+  await canary.getByText(/Duplicate or unintended candidate actions/).waitFor();
+  delete trial.outcomes.baseline.failed;
   assert.equal(await suppress.getByRole("progressbar").count(),0);
   assert.equal(await publish.getByRole("progressbar").count(),2);
   assert.equal(await reviews.getByText(/Promotion paused/).count(),1,"pending content alone blocks promotion");
@@ -272,6 +288,8 @@ async function liveCanary(page,trial,checkWidth) {
   trial.briefings.candidate.content_correct=11;
   await refresh.click();
   await content.getByText("Error rate · 8.3%",{exact:true}).waitFor();
+  await canary.getByText(/Business outcomes unavailable/).waitFor();
+  delete trial.outcomes;
   assert.equal(await reviews.getByText(/Promotion paused/).count(),0);
   trial.briefings.baseline.content_correct=17;
   await refresh.click();
@@ -567,6 +585,14 @@ async function main() {
       await button("Publish test set").click();
       await page.getByRole("alert").filter({hasText:"same tool in this stage"}).waitFor();
       await field("Call stage 3").selectOption("2");
+      await button("Add business outcome check").click();
+      await field("State and effects").fill("{");
+      await button("Publish test set").click();
+      await page.getByRole("alert").filter({hasText:"unique keys and whole numbers"}).waitFor();
+      await field("State and effects").fill(JSON.stringify(refundRule(1)));
+      await button("Remove tool call 1").click();
+      await page.getByRole("alert").filter({hasText:"before deleting this call"}).waitFor();
+      assert.deepEqual(JSON.parse(await field("State and effects").inputValue()),refundRule(1));
       await checkWidth(320);
     }
     await button("Move follow-up 2 up").click();
@@ -633,6 +659,7 @@ async function main() {
         assert.equal(await field("Expected arguments "+(i+1)).inputValue(),call.arguments);
         assert.equal(await field("Simulated result "+(i+1)).inputValue(),call.result);
       }
+      assert.deepEqual(JSON.parse(await field("State and effects").inputValue()),refundRule(2));
       await button("feedback").click();
       assert(await field("Expect no tool calls").isChecked());
       assert.equal(await field("Expected reply for turn 1").inputValue(),"OTHER");
@@ -661,7 +688,9 @@ async function main() {
       assert.equal(await page.getByRole("region",{name:"Briefing decisions"}).count(),0);
       assert.deepEqual(await page.locator(".studio-expected pre").allTextContents(),toolCalls.flatMap(c=>[c.arguments,c.result]));
       assert.deepEqual(await page.locator(".studio-expected strong").allTextContents(),
-        ["Turn 1 · lookup_invoice","Turn 2 · Stage 1 · check_refund","Turn 2 · Stage 2 · check_refund"]);
+        ["Call 1 · Turn 1 · lookup_invoice","Call 2 · Turn 2 · Stage 1 · check_refund","Call 3 · Turn 2 · Stage 2 · check_refund"]);
+      await page.getByText("Final state · Matched",{exact:true}).waitFor();
+      await page.getByText("Effects · Matched",{exact:true}).waitFor();
       await page.getByText("3 of 3 matched · 3 observed",{exact:true}).waitFor();
       await page.getByText("Premature proposals · 0",{exact:true}).waitFor();
       await page.getByText("Continuation · Checkpoint · 4 batches replayed",{exact:true}).waitFor();
@@ -674,7 +703,7 @@ async function main() {
       const restraint=page.locator(".studio-result").filter({has:page.locator("summary").filter({hasText:"feedback"})});
       const invalid=page.getByRole("alert").filter({hasText:"Tool counts unavailable or inconsistent"});
       await field("Compare with").selectOption({index:4});
-      await invalid.waitFor();
+      await page.getByRole("alert").filter({hasText:"Business outcome scores are missing"}).waitFor();
       assert.equal(await page.getByRole("note",{name:"Paired outcomes"}).count(),0);
       assert.equal(await page.locator(".studio-orbit").count(),0);
       await field("Evaluation run").selectOption({index:3});
@@ -701,6 +730,7 @@ async function main() {
       const pairs=page.getByRole("note",{name:"Paired outcomes"});
       assert.match(await pairs.textContent(), /1 fixed · 0 regressed · 0 unchanged/);
       assert.match(await pairs.textContent(), /Tool call counts changed in 1 case/);
+      assert.match(await pairs.textContent(), /Business outcomes changed in 1 case/);
       assert.match(await pairs.textContent(), /Reply checks changed on 1 turn/);
       assert.match(await pairs.textContent(), /model, reasoning effort or continuation mode differs or is unavailable in 2 of 3 cases/);
       assert.equal(await page.locator(".studio-delta").count(), 0);
@@ -725,6 +755,8 @@ async function main() {
       await invoice.click();
       await page.getByText("1 of 3 matched · 2 observed",{exact:true}).waitFor();
       const staged=page.locator(".studio-result[open]");
+      await staged.getByText("Final state · Failed",{exact:true}).waitFor();
+      await staged.getByText("Effects · Failed",{exact:true}).waitFor();
       await staged.getByRole("note",{name:"Output · v2 tool calls"}).getByText("Premature proposals · 0",{exact:true}).waitFor();
       await staged.getByRole("note",{name:"Reference · v1 tool calls"}).getByText("Premature proposals · 1",{exact:true}).waitFor();
       await page.locator(".studio-result[open]").getByText("Continuation · Checkpoint · 0 batches replayed",{exact:true}).waitFor();

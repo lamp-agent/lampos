@@ -166,6 +166,7 @@ func trialProgress(ctx context.Context, tx *sql.Tx, o api.Scope, user string, c 
 	}
 	t.BaselineRuns, t.CandidateRuns, t.Feedback = chat.Baseline.Runs, chat.Candidate.Runs, chat.Feedback
 	t.BusinessTraffic, t.Briefings = req.business, req.briefings
+	t.Outcomes = req.outcomes
 	if t.BusinessTraffic {
 		return &t, nil
 	}

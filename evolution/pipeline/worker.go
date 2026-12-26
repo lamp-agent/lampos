@@ -335,13 +335,14 @@ func trainingInputs(request wire.ArenaRequest, system bool) (inputs []trainingEx
 				CaptureTurns      json.RawMessage `json:"capture_turns"`
 				TurnChecks        json.RawMessage `json:"turn_checks"`
 				JSONSchema        json.RawMessage `json:"json_schema"`
+				StateCheck        json.RawMessage `json:"state_check"`
 				EventPayload      json.RawMessage `json:"event_payload"`
 				SyntheticEvent    json.RawMessage `json:"synthetic_event"`
 				EventDecision     json.RawMessage `json:"event_decision"`
 				ExpectSuppressed  json.RawMessage `json:"expect_suppressed"`
 			}
 			if json.Unmarshal(recorded.Input, &input) != nil || input.Fixtures != nil || input.OfferTools != nil || input.ExpectNoToolCalls != nil ||
-				input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+				input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil || input.StateCheck != nil ||
 				input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
 				return nil, nil, api.ErrInvalid
 			}
@@ -352,9 +353,11 @@ func trainingInputs(request wire.ArenaRequest, system bool) (inputs []trainingEx
 					Invariants struct {
 						JSONSchema   json.RawMessage `json:"json_schema"`
 						FixtureCalls json.RawMessage `json:"fixture_calls"`
+						StateCheck   json.RawMessage `json:"state_check"`
 					} `json:"invariants"`
 				}
-				if json.Unmarshal(recorded.Expected, &expected) != nil || expected.Invariants.JSONSchema != nil || expected.Invariants.FixtureCalls != nil {
+				if json.Unmarshal(recorded.Expected, &expected) != nil || expected.Invariants.JSONSchema != nil ||
+					expected.Invariants.FixtureCalls != nil || expected.Invariants.StateCheck != nil {
 					return nil, nil, api.ErrInvalid
 				}
 			}

@@ -79,6 +79,8 @@ func measurement(d arena.TrainingDelta, ids []string) *wire.TrainingMeasurement 
 				Index: i + 1, Before: counts[0], After: counts[1], TurnFailures: d.TurnFailures[id],
 				ToolCallFailures:        measuredPair(d.ToolCallFailures, id),
 				ToolOrderFailures:       measuredPair(d.ToolOrderFailures, id),
+				BusinessStateFailures:   measuredPair(d.BusinessStateFailures, id),
+				BusinessEffectsFailures: measuredPair(d.BusinessEffectsFailures, id),
 				EventDecisionFailures:   measuredPair(d.EventDecisionFailures, id),
 				BriefingContentFailures: measuredPair(d.BriefingContentFailures, id),
 				FinalAnswerFailures:     measuredPair(d.FinalAnswerFailures, id),

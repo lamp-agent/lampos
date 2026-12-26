@@ -102,7 +102,7 @@
 }
 .studio-schema summary { color: var(--accent-text); cursor: pointer; padding-block: 6px; }
 .studio-schema p { margin-block: 6px; }
-.studio-reply-check textarea.schema-input { font: 13px/1.5 var(--font-mono); tab-size: 2; }
+.creator-studio textarea.schema-input { font: 13px/1.5 var(--font-mono); tab-size: 2; }
 .studio-field-rules { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0; font-size: 12px; }
 .studio-field-rules > div {
   display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; max-width: 100%;

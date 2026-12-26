@@ -15,13 +15,15 @@ type Cohort struct{ Runs, FrictionRuns, FailedRuns int64 }
 type Conversations struct {
 	Baseline, Candidate Cohort
 	Feedback            *wire.ConversationFeedbackTrial
+	Outcomes            *wire.BusinessOutcomeTrial
 	Pending             bool
 }
 
 type Verdict struct {
-	Status            string
-	Regression        api.FeedbackReason
-	ContentRegression bool
+	Status             string
+	Regression         api.FeedbackReason
+	ContentRegression  bool
+	BusinessRegression string
 }
 
 func (c Cohort) valid() bool {
@@ -42,6 +44,8 @@ type rateGate struct {
 	active, canary binomial
 	reason         api.FeedbackReason
 	content        bool
+	business       string
+	veto           bool
 }
 
 func (t Conversations) gates(required bool) ([]rateGate, error) {
@@ -98,7 +102,7 @@ func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, e
 	for _, gate := range gates {
 		state := gate.decision(p)
 		if state == wire.RolledBack {
-			return Verdict{Status: state, Regression: gate.reason, ContentRegression: gate.content}, nil
+			return Verdict{Status: state, Regression: gate.reason, ContentRegression: gate.content, BusinessRegression: gate.business}, nil
 		}
 		if gate.required && state != wire.Promoted {
 			ready = false
@@ -111,6 +115,9 @@ func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, e
 }
 
 func (g rateGate) decision(p wire.Policy) string {
+	if g.veto {
+		return wire.RolledBack
+	}
 	if g.active.runs == 0 || g.canary.runs == 0 {
 		return wire.CanaryActive
 	}

@@ -75,6 +75,8 @@ type AgentEvalCaseResult struct {
 	// Subset of unmatched proposals that requested a future stage early.
 	// A staged trial reports zero explicitly. Unmeasured trials omit it.
 	ToolCallsPremature *int   `json:"tool_calls_premature,omitempty"`
+	StateMatched       *bool  `json:"state_matched,omitempty"`
+	EffectsMatched     *bool  `json:"effects_matched,omitempty"`
 	CheckedTurns       []int  `json:"checked_turns,omitempty"`
 	FailedTurns        []int  `json:"failed_turns,omitempty"`
 	JSONSchemaMatched  *bool  `json:"json_schema_matched,omitempty"`

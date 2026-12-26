@@ -194,6 +194,37 @@ func TestIterationToolOrderFeedbackFromStoredTrials(t *testing.T) {
 	}
 }
 
+func TestIterationBusinessOutcomesFromStoredTrials(t *testing.T) {
+	const base = `{"dataset_sha256":"private-set","trials":3,"k":3,"tokens":80,"p95_elapsed_ms":5,"pass_hat_k":0,
+		"nonpassing_trials":[{"case_id":"private-id","trial":1,"status":"FAILED"}],
+		"fixture_calls":{"private-id":"PPP"},"fixture_order":{"private-id":"PPP"},
+		"business_state":{"private-id":"FPP"},"business_effects":{"private-id":"PPP"}}`
+	after := strings.Replace(base, `"business_state":{"private-id":"FPP"},"business_effects":{"private-id":"PPP"}`,
+		`"business_state":{"private-id":"PPP"},"business_effects":{"private-id":"FPP"}`, 1)
+	read := func(after string) *wire.TrainingMeasurement {
+		score := wire.Scorecard{Evidence: json.RawMessage(`{"targeted":{"baseline":` + base + `,"candidate":` + after + `}}`)}
+		return iterationFeedback([]wire.Candidate{{Ordinal: 1, Version: 2, Score: &score}}, []string{"private-id"})[0].Measurement
+	}
+	m := read(after)
+	if m == nil || len(m.Samples) != 1 {
+		t.Fatal("missing business measurements")
+	}
+	row := m.Samples[0]
+	if row.BusinessStateFailures == nil || *row.BusinessStateFailures != [2]int{1, 0} ||
+		row.BusinessEffectsFailures == nil || *row.BusinessEffectsFailures != [2]int{0, 1} ||
+		row.ToolCallFailures == nil || *row.ToolCallFailures != [2]int{} {
+		t.Fatal("lost independent outcomes despite correct tool calls")
+	}
+	raw, err := json.Marshal(m)
+	if err != nil || strings.Contains(string(raw), "private-") || strings.Contains(string(raw), "PPP") {
+		t.Fatal("raw receipts leaked to iteration")
+	}
+	if read(strings.Replace(after, "business_state", "ignored", 1)) != nil ||
+		read(strings.Replace(after, "FPP", "PPF", 1)) != nil {
+		t.Fatal("an incomplete or contradictory measurement supplied advice")
+	}
+}
+
 func TestMeasurementRefusesUnpairedToolOrderFailures(t *testing.T) {
 	d := arena.TrainingDelta{K: 3, Cases: 1, Failures: map[string][2]int{"focus": {2, 1}},
 		ToolOrderFailures: map[string][2]int{"focus": {2, 1}}}

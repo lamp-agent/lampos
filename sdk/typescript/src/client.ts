@@ -1,6 +1,6 @@
 import { CreatorAPI, suiteReference, type EvalSuiteRef } from "./creator.js";
 import { LamposError } from "./errors.js";
-import { businessFeedbackReasons, feedbackReasons, type BusinessFeedbackReason } from "./types.js";
+import { businessFeedbackReasons, businessOutcomes, feedbackReasons, type BusinessFeedbackReason } from "./types.js";
 import type {
   LamposClientOptions,
   TokenPair,
@@ -66,6 +66,21 @@ function checkFeedbackCounts(campaign: EvolutionCampaign): EvolutionCampaign {
   const invalid = () => new LamposError(502, "Invalid campaign feedback counts", "invalid_response");
   if (!Number.isInteger(total) || total < 0 || total > 64) throw invalid();
   const trial = campaign.trial;
+  if (trial?.outcomes !== undefined) {
+    const outcomes = trial.outcomes;
+    if (campaign.rollout_status !== "CANARY_ACTIVE" || trial.business_traffic !== true ||
+        !outcomes || typeof outcomes !== "object" || Array.isArray(outcomes) || Object.keys(outcomes).length !== 2) {
+      throw new LamposError(502, "Invalid business trial outcomes", "invalid_response");
+    }
+    // Pending runs and final receipts can arrive ahead of the trial's run counters.
+    const keys = [...businessOutcomes, "pending"] as const;
+    for (const counts of [outcomes.baseline, outcomes.candidate]) {
+      if (!counts || typeof counts !== "object" || Array.isArray(counts) ||
+          Object.keys(counts).length !== keys.length || keys.some(k => !Number.isSafeInteger(counts[k]) || counts[k] < 0)) {
+        throw new LamposError(502, "Invalid trial outcome counts", "invalid_response");
+      }
+    }
+  }
   if (trial?.feedback !== undefined) {
     const feedback = trial.feedback;
     if (campaign.rollout_status !== "CANARY_ACTIVE" || trial.business_traffic !== true ||

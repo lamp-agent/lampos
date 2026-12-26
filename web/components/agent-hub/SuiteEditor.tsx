@@ -4,11 +4,26 @@ import { api, jsonBody, GatewayError } from "../../lib/gateway";
 import { briefingExamples, byteLength, creatorError, schemaExamples, triageCases, withOperation, type Suite, type TestCase } from "./quality";
 import { FollowupFields, ReplyRule } from "./FollowupFields";
 import { OfflineToolFields } from "./OfflineToolFields";
-import { draftConversationCount, eventBytes, eventIssue, orderedToolCalls, suiteTooLarge, toolCheckIssue, type OfflineTool } from "./offlineTools";
+import { StateFields } from "./StateFields";
+import { cancellationRule, readStateDraft, rebindState } from "./businessState";
+import { draftConversationCount, eventBytes, eventIssue, orderedToolCalls, suiteTooLarge, toolCheckIssue, type OfflineTool, type ToolCall } from "./offlineTools";
 import { answerIssue, followupIssue, turnCheckIssue } from "./followups";
 import { distinctConversationHelp, eventDecisionLabel } from "./creatorSignals";
 
-type Draft = TestCase & { savedEvent?: Pick<TestCase,"event_payload"|"expect_suppressed"> };
+type Draft = Omit<TestCase,"state_check"> & { stateText?:string; savedEvent?: Pick<TestCase,"event_payload"|"expect_suppressed"> };
+function editable({state_check,...row}: TestCase): Draft {
+  return {...row,stateText:JSON.stringify(state_check,null,2)};
+}
+function cancellationCase(release: boolean): Draft {
+  const call = (name: string) => ({turn:1,stage:1,name,arguments:'{"order_id":"A-17"}',result:'{"ok":true}'});
+  return editable({
+    id:"cancel-order", prompt:"Cancel order A-17." + (release ? " Wait for confirmation before releasing its reserved stock." : "") +
+      " After completing the request, reply only with Cancelled.",
+    answer:"Cancelled", must_pass:true,
+    tool_calls:release ? [call("cancel_order"),call("release_stock")] : [call("cancel_order")],
+    state_check:cancellationRule(1,release ? 2 : undefined),
+  });
+}
 const blank = (): TestCase => ({ id: "", prompt: "", answer: "" });
 const pristine = blank();
 const normalize = (row: TestCase): TestCase => ({
@@ -68,7 +83,7 @@ type Props = {
 };
 
 export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSaved, onCancel }: Props) {
-  const [rows, setRows] = useState<Draft[]>(() => initial.length ? initial : [pristine]);
+  const [rows, setRows] = useState<Draft[]>(() => initial.length ? initial.map(editable) : [pristine]);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -76,11 +91,22 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
   const [stale, setStale] = useState(false);
   const row = rows[index];
   const event = row.event_payload !== undefined;
-  const dialogOnly = !!(row.followups?.length || row.tool_calls?.length || row.expect_no_tool_calls || row.turn_checks?.length);
+  const dialogOnly = !!(row.followups?.length || row.tool_calls?.length || row.expect_no_tool_calls || row.turn_checks?.length || row.stateText !== undefined);
   const conversations = draftConversationCount(rows);
   function patch(partial: Partial<Draft>) {
     setRows(rows.map((value,i) => i === index ? { ...value, ...partial } : value));
     setError("");
+  }
+  function updateCalls(tool_calls: ToolCall[]) {
+    const before = row.tool_calls || [];
+    if (row.stateText !== undefined && tool_calls.length < before.length) {
+      const {check} = readStateDraft(row.stateText,before);
+      const next = check && rebindState(check,before,tool_calls);
+      if (!next) {
+        setError("Update the outcome rule or remove the outcome check before deleting this call."); return;
+      }
+      patch({tool_calls,stateText:JSON.stringify(next,null,2)});
+    } else patch({tool_calls});
   }
   function changeType(kind: string) {
     if (dialogOnly) return;
@@ -99,7 +125,16 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
       if (issue) {
         setIndex(i); setError("Case " + (i + 1) + " · " + issue); return;
       }
-      if (item.tool_calls) item.tool_calls = orderedToolCalls(item.tool_calls);
+      const before = item.tool_calls || [];
+      if (item.tool_calls) item.tool_calls = orderedToolCalls(before);
+      const text = rows[i].stateText;
+      if (text !== undefined) {
+        const {issue,check} = readStateDraft(text,before);
+        item.state_check = check && rebindState(check,before,item.tool_calls || []);
+        if (!item.state_check) {
+          setIndex(i); setError("Case " + (i + 1) + " · " + (issue || "Check the call numbers.")); return;
+        }
+      }
     }
     if (suiteTooLarge(cases)) { setError("Reduce the test set to 900 KiB or less, including JSON formatting."); return; }
     setError(""); setBusy(true);
@@ -137,6 +172,10 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
         <button type="button" className="secondary" onClick={() => setRows(schemaExamples)}>
           <Braces size={15}/> Load JSON examples · <span lang="zh-CN">中英示例</span>
         </button>
+        {tools.some(t => t.name === "cancel_order") &&
+          <button type="button" className="secondary" onClick={() => setRows([cancellationCase(tools.some(t => t.name === "release_stock"))])}>
+            <FlaskConical size={15}/> Load order cancellation example
+          </button>}
       </div>}
       <div className="studio-cases" role="group" aria-label="Draft cases">
         {rows.map((item,i) => <button key={i} type="button" aria-pressed={i === index} onClick={() => {setIndex(i);setError("");}}>
@@ -169,7 +208,9 @@ export function SuiteEditor({ path, initial, tools, latest, locked, signal, onSa
       </div>}
       {!event && <OfflineToolFields tools={tools} rows={row.tool_calls || []} turns={1 + (row.followups?.length || 0)}
         expectNone={!!row.expect_no_tool_calls} setExpectNone={checked => patch({expect_no_tool_calls:checked || undefined,tool_calls:undefined})}
-        update={tool_calls => patch({tool_calls})}/>}
+        update={updateCalls}/>}
+      {!event && !!row.tool_calls?.length &&
+        <StateFields calls={row.tool_calls} value={row.stateText} update={stateText => patch({stateText})}/>}
       <label>Correction guidance (optional)<textarea aria-label="Correction guidance" value={row.correction ?? ""} rows={2}
         maxLength={1024} onChange={e => patch({ correction:e.target.value })}
         placeholder="Explain how the agent should approach this type of request."/>

@@ -61,8 +61,10 @@ func ExerciseRunRecovery(t *testing.T, a, b RunRepository, expire func(string)) 
 	}
 	first := claim(a, "node-A", r.ID, 1)
 	batch := []contracts.RunEvent{{Type: "text.delta", Data: json.RawMessage(`{"text":"one"}`)}, {Type: "assistant.thinking.delta", Data: json.RawMessage(`{"text":"two"}`)}}
-	if err := a.AppendRunEvents(ctx, first, append(batch, contracts.RunEvent{Type: contracts.NegativeFeedbackEvent})); !errors.Is(err, api.ErrInvalid) {
-		t.Fatal("accepted an invalid batch tail", err)
+	for _, private := range []string{contracts.NegativeFeedbackEvent, api.BusinessOutcomeEvent} {
+		if err := a.AppendRunEvents(ctx, first, append(batch, contracts.RunEvent{Type: private})); !errors.Is(err, api.ErrInvalid) {
+			t.Fatal("accepted an invalid batch tail", private, err)
+		}
 	}
 	if err := a.AppendRunEvents(ctx, first, batch); err != nil {
 		t.Fatal(err)

@@ -25,9 +25,9 @@ func main() {
 	telemetry.InstallLogging()
 	ctx, cancel := lifecycle.ProcessContext()
 	defer cancel()
-	// The offline drill owns its temporary audit segment. Avoid starting
-	// deployment exporters, listeners or the default security audit sink.
-	if len(os.Args) > 1 && os.Args[1] == "drill" {
+	// Offline commands do not need deployment exporters, listeners or the
+	// default audit sink. The drill owns its temporary audit segment.
+	if len(os.Args) > 1 && (os.Args[1] == "drill" || os.Args[1] == "demo") {
 		if err := command(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(os.Stderr, "lamp-eval:", err)
 			os.Exit(1)
@@ -46,13 +46,16 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, out, log io.Writer) error {
+	const commands = "lamp-eval demo | list-suites | run | compare | gate | harvest | evolution | specialists | drill"
 	if len(args) == 0 {
-		return errors.New("usage: lamp-eval list-suites | run | compare | gate | harvest | evolution | specialists | drill")
+		return errors.New("usage: " + commands)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
-		_, err := fmt.Fprintln(out, "Usage: lamp-eval list-suites | run | compare | gate | harvest | evolution | specialists | drill\nUse a subcommand with --help for options.")
+		_, err := fmt.Fprintln(out, "Usage: "+commands+"\nUse a subcommand with --help for options.")
 		return err
+	case "demo":
+		return demoCommand(ctx, args[1:], out, log)
 	case "drill":
 		return drillCommand(ctx, args[1:], out, log)
 	case "list-suites":

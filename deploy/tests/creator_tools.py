@@ -25,6 +25,10 @@ MARKER = "offline-receipt-"
 VERIFY = "Verify the order."
 
 
+def operation_id(run_id, step, call_id):
+    return hashlib.sha256(f"{run_id}:{step}:{call_id}".encode()).hexdigest()
+
+
 class OrderModel(ModelFixture):
     """Identical final text is insufficient. Only the second proposal earns evidence."""
 
@@ -167,8 +171,8 @@ class OrderProbe:
     def check_calls(self, env, ack, version, calls):
         # HTTP arrival order is not the model's batch order. Match every
         # signed business call by run, model step and tool call ID instead.
-        expected = {hashlib.sha256(f"{ack['run_id']}:{step}:{cid}".encode()).hexdigest(): order
-                    for step, cid, order in calls}
+        expected = {operation_id(ack["run_id"], step, cid): order for step, cid, order in calls}
+        receipts = {}
         check(len(expected) == len(calls), "duplicate expected business operation")
         while expected:
             token, idem, bearer, args = self.server.calls.get(timeout=5)
@@ -180,8 +184,10 @@ class OrderProbe:
                   and claims.get("session_id") == ack["session_id"] and claims.get("agent_version") == version
                   and claims.get("act", {}).get("run_id") == ack["run_id"]
                   and claims.get("scopes") == ["tool:" + TOOL], "remote receipt did not match the cohort")
+            receipts[idem] = args["id"]
             self.live += 1
         self.check_offline()
+        return receipts
 
 
 @contextmanager

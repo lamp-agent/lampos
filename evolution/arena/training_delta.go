@@ -19,6 +19,8 @@ type TrainingDelta struct {
 	Failures                        map[string][2]int         `json:"-"`
 	ToolCallFailures                map[string][2]int         `json:"-"`
 	ToolOrderFailures               map[string][2]int         `json:"-"`
+	BusinessStateFailures           map[string][2]int         `json:"-"`
+	BusinessEffectsFailures         map[string][2]int         `json:"-"`
 	EventDecisionFailures           map[string][2]int         `json:"-"`
 	BriefingContentFailures         map[string][2]int         `json:"-"`
 	FinalAnswerFailures             map[string][2]int         `json:"-"`
@@ -167,6 +169,8 @@ func TrainingComparison(score evo.Scorecard) (TrainingDelta, bool) {
 	}
 	d.ToolCallFailures = paired(b.Fixtures, c.Fixtures)
 	d.ToolOrderFailures = paired(b.ToolOrder, c.ToolOrder)
+	d.BusinessStateFailures = paired(b.BusinessState, c.BusinessState)
+	d.BusinessEffectsFailures = paired(b.BusinessEffects, c.BusinessEffects)
 	d.EventDecisionFailures = paired(b.Events, c.Events)
 	d.BriefingContentFailures = paired(b.BriefingContent, c.BriefingContent)
 	d.FinalAnswerFailures = paired(b.Answers, c.Answers)

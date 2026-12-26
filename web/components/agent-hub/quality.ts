@@ -3,6 +3,7 @@ import { answerIssue, followupIssue, turnCheckIssue, type Grader, type TurnCheck
 import { eventIssue, toolCheckIssue, type ToolCall, type ToolCounts } from "./offlineTools";
 import { diagnosticOnly, diagnosisReason, distinctConversationHelp, type EventDecision, type ModelSettings } from "./creatorSignals";
 import type { EventMetrics } from "./eventMetrics";
+import { stateCheckIssue, type StateCheck, type StateReceipt } from "./businessState";
 export { byteLength } from "./followups";
 
 export type Suite = {
@@ -20,6 +21,7 @@ export type TestCase = {
   followups?: string[];
   turn_checks?: TurnCheck[];
   tool_calls?: ToolCall[];
+  state_check?: StateCheck;
   expect_no_tool_calls?: true;
   answer: string;
   correction?: string;
@@ -29,7 +31,7 @@ export type TestCase = {
   max_steps?: number;
 };
 export type PublishedSuite = Suite & { cases: TestCase[] };
-export type Result = ToolCounts & TurnReceipt & ModelSettings & {
+export type Result = ToolCounts & TurnReceipt & ModelSettings & StateReceipt & {
   id: string;
   status: "PASSED" | "FAILED" | "ERROR";
   output?: string;
@@ -108,7 +110,7 @@ export async function loadSuite(path: string, expected: Suite, signal: AbortSign
       !Array.isArray(suite.cases) || suite.cases.length !== expected.case_count ||
       suite.cases.some(row => !row || !!eventIssue(row) || (!row.expect_suppressed && !!answerIssue(row.answer,row.grader)) ||
         !!followupIssue(row.followups) || !!turnCheckIssue(row.turn_checks,row.followups?.length || 0) ||
-        !!toolCheckIssue(row))) {
+        !!toolCheckIssue(row) || !!stateCheckIssue(row.state_check,row.tool_calls))) {
     throw new Error("This test set changed. Refresh to verify its fingerprint.");
   }
   return suite;

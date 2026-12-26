@@ -30,7 +30,8 @@ function eventKey(payload: string) {
 export function eventIssue(row: TestCase) {
   if (row.expect_suppressed !== undefined && typeof row.expect_suppressed !== "boolean") return "Choose an expected decision.";
   if (row.event_payload === undefined) return row.expect_suppressed ? "Only an event briefing can expect silence." : "";
-  if (row.followups !== undefined || row.turn_checks !== undefined || row.tool_calls !== undefined || row.expect_no_tool_calls !== undefined) {
+  if (row.followups !== undefined || row.turn_checks !== undefined || row.tool_calls !== undefined ||
+      row.expect_no_tool_calls !== undefined || row.state_check !== undefined) {
     return "Use a separate case for follow-ups, reply checks and tool checks.";
   }
   if (!eventKey(row.event_payload)) return "Use a JSON object within 4,096 bytes, with unique keys and at most 32 levels.";
@@ -114,11 +115,12 @@ export function orderedToolCalls(rows: readonly ToolCall[]) {
 
 // The service marshals normalized cases with Go's HTML escaping enabled.
 // Zero step limits and false "must pass" flags are omitted on that wire.
-export function suiteTooLarge(normalized: readonly object[]) {
-  const raw = JSON.stringify(normalized,(key,value) =>
-    key === "event_payload" ? eventKey(value) :
-    (key === "max_steps" && value === 0) || ((key === "must_pass" || key === "expect_suppressed") && value === false) ? undefined : value
-  ).replace(/[<>&\u2028\u2029]/gu, "\\u0000");
+export function suiteTooLarge(normalized: readonly TestCase[]) {
+  // Restrict wire defaults to case fields. Business state keys are user-defined.
+  const raw = JSON.stringify(normalized.map(row => ({
+    ...row,event_payload:row.event_payload === undefined ? undefined : eventKey(row.event_payload),
+    max_steps:row.max_steps || undefined,must_pass:row.must_pass || undefined,expect_suppressed:row.expect_suppressed || undefined,
+  }))).replace(/[<>&\u2028\u2029]/gu, "\\u0000");
   return utf8.encode(raw).byteLength > 900 * 1024;
 }
 

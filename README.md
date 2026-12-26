@@ -25,6 +25,16 @@
 
 **Lumi** is the personal companion app included in this repository. It uses the public Agent API and maintains its own message ledger. You can select a creator-published companion as its home conversation. Run the Go services together with `lampd` or deploy them independently on Kubernetes.
 
+## Did the cancellation actually work?
+
+From the repository root with Go installed, run this demo without an API key or a database.
+
+```sh
+go run ./cmd/lamp-eval demo
+```
+
+All three runs say “Order cancelled.” and match both tool calls. One leaves stock reserved. One succeeds. One sends two notices. The [grader](eval/graders/business_state.go) checks simulated records and counts effects using fixed tool receipts. [Write your own check](sdk/README.md#check-the-final-state-and-count-side-effects) and [verify live results during a canary](docs/BUSINESS_CANARY.md#verify-business-outcomes).
+
 ## Build and improve an agent
 
 1. [Start the persistent workbench](#start-a-persistent-workbench). The Windows Personal launcher starts the evaluation service automatically; with standalone Compose, set `LAMP_EMBED_EVOLUTION=1`. Configure OpenAI, Anthropic, Gemini, or local Ollama via `lampd init` to evaluate live inference quality.
@@ -144,7 +154,7 @@ Every entry in the [full benchmark scorecard](docs/BENCHMARKS.md) includes exact
 
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
-| **Live Frontier LLM & SOTA Ablation (`gpt-4.1`)** | **`6 / 6 PASS` (`32.92 s`)** · `VERIFIED` plan completion under `2,800`-tok cap across `8,802 B` raw payload · staged Swarm DAG · SHA-256 Proactive Inbox · `4/4` bilingual multimodal recall · IFC egress block · `/fork` continuity | Real `DynamicHarness` + `TestLiveSOTAAblation` + `gpt-4.1` |
+| **Six optional live-model scenarios** | Inspect plan completion, delegation, approvals, memory, information flow, and forks. For local receipt checks, run `go test -run "^TestScenario" ./internal/evalhost`. | [Scenario guide](docs/BENCHMARKS.md) |
 | **Live Local LLM Suite (`qwen3.8:27b`)** | **`5 / 5 PASS`** · **`530.5 ms`** warm TTFT · **`94.7%`** prefix cache hit · autonomous `plan_write` → `plan_update` tool chaining | Real `lampd` + `lampos-sdk` + Ollama on RTX 4090 |
 | **Horizontal Scale & Delta Fan-Out** | **`64` concurrent session writers** on `6`-conn PG pool (`0` pinned connections) · **`100 -> 5` PG write txns (`95%` reduction)** · **`2.73 ms`** Valkey SSE wake latency | PostgreSQL 17.12 + Valkey 8.1.3 |
 | **Chaos & Resilience Drill (`lamp-eval drill`)** | **`21 / 21 PASS`** · **`3.121 ms`** IFC audit sync · `0` live shadow leaks · `DEFCON 2 → 0` brownout recovery | Isolated chaos & resilience suite |

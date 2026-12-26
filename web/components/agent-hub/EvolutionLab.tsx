@@ -3,6 +3,7 @@ import { agentPath } from "../../lib/agents";
 import { api, errorMessage, GatewayError, jsonBody, type Session } from "../../lib/gateway";
 import { fingerprint, listSuites, suiteLabel, type Suite } from "./quality";
 import { CanaryBriefings } from "./CanaryBriefings";
+import { outcomeLabels, outcomeProgress, type BusinessOutcomes } from "./businessState";
 import type { BriefingTrial } from "./eventMetrics";
 import { diagnosticOnly, diagnosisReason, distinctConversationHelp, explainOutcome, feedbackBreakdown, feedbackDiagnosis, feedbackLabel, liveFeedbackRows, type FeedbackReasons, type FeedbackTrial } from "./creatorSignals";
 
@@ -38,7 +39,8 @@ type Campaign = {
   diagnosis_summary?: string; reason?: string; candidates?: Candidate[]; created_at: string;
   trial?: {
     baseline_session_id?: string; candidate_session_id?: string; baseline_runs: number; candidate_runs: number;
-    business_traffic?: boolean; feedback?: FeedbackTrial; briefings?: BriefingTrial; archived?: boolean; deadline?: string;
+    business_traffic?: boolean; feedback?: FeedbackTrial; briefings?: BriefingTrial; outcomes?: BusinessOutcomes;
+    archived?: boolean; deadline?: string;
   };
 };
 const labels: Record<string,string> = { PROMPT: "Prompt and tool guidance", SKILL_CRYSTALLIZATION: "Skills", HARNESS_TUNING: "Run limits" };
@@ -197,8 +199,8 @@ function CampaignDiagnosis({ campaign }: { campaign: Campaign }) {
   </>;
 }
 
-function RatingRate({ count, runs }: { count: number; runs: number }) {
-  if (!runs) return <td>No runs</td>;
+function RatingRate({ count, runs, empty = "No runs" }: { count: number; runs: number; empty?: string }) {
+  if (!runs) return <td>{empty}</td>;
   const rate = count / runs;
   return <td>{count && rate < 0.001 ? "<0.1%" : count < runs && rate > 0.999 ? ">99.9%" : percent(rate)}
     {" "}<small>({count} / {runs})</small></td>;
@@ -221,6 +223,31 @@ function CanaryFeedback({ trial }: { trial: NonNullable<Campaign["trial"]> }) {
         <RatingRate count={row.candidate} runs={candidate_runs}/>
       </tr>)}</tbody>
     </table>
+  </section>;
+}
+
+function CanaryOutcomes({ trial }: { trial: BusinessOutcomes }) {
+  const summary = outcomeProgress(trial);
+  if (!summary) return <p role="status">Business outcomes unavailable. <span lang="zh-CN">暂无可核实的业务结果。</span></p>;
+  return <section className="canary-feedback">
+    <strong>Business outcomes · <span lang="zh-CN">业务执行结果</span></strong>
+    <p>Failure rate includes duplicate actions, unintended actions and human handoffs. Pending results are excluded.</p>
+    <table aria-label="Business outcomes">
+      <thead><tr><th scope="col">Outcome</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
+      <tbody>
+        <tr>
+          <th scope="row">Failure rate</th>
+          <RatingRate count={summary.baseline.failed} runs={summary.baseline.completed} empty="No final results"/>
+          <RatingRate count={summary.candidate.failed} runs={summary.candidate.completed} empty="No final results"/>
+        </tr>
+        {(Object.keys(outcomeLabels) as (keyof typeof outcomeLabels)[]).map(key =>
+          <tr key={key}><th scope="row">{outcomeLabels[key]}</th><td>{trial.baseline[key]}</td><td>{trial.candidate[key]}</td></tr>)}
+      </tbody>
+    </table>
+    {summary.rollback ? <p role="status">Duplicate or unintended candidate actions trigger rollback.
+      {" "}<span lang="zh-CN">候选版本发生重复或非预期操作，会触发回滚。</span></p> :
+      summary.paused && <p role="status">Pending results block promotion.
+        {" "}<span lang="zh-CN">有业务结果待确认，晋升暂停。</span></p>}
   </section>;
 }
 
@@ -380,6 +407,7 @@ export function EvolutionLab({ agent, installed, onSession, expectedSuite, onStu
         <small>{c.trial.business_traffic ? "Only eligible runs from real user messages count here, including failures." :
           "Counts include eligible runs across the campaign, including failures."} Promotion also depends on friction and failure rates.</small>}
         <CanaryFeedback trial={c.trial}/>
+        {c.trial.business_traffic === true && c.trial.outcomes !== undefined && <CanaryOutcomes trial={c.trial.outcomes}/>}
         {c.trial.business_traffic === true && c.trial.briefings !== undefined &&
           <CanaryBriefings trial={c.trial.briefings} minimum={c.policy.min_canary_runs || 20}
             baseline={c.baseline_version} candidate={c.winning_version}/>}

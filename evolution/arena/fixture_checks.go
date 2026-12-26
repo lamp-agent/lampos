@@ -24,6 +24,8 @@ type trialChecks struct {
 	BriefingContent checkResults         `json:"briefing_content,omitempty"`
 	Fixtures        checkResults         `json:"fixture_calls,omitempty"`
 	ToolOrder       checkResults         `json:"fixture_order,omitempty"`
+	BusinessState   checkResults         `json:"business_state,omitempty"`
+	BusinessEffects checkResults         `json:"business_effects,omitempty"`
 	Schemas         checkResults         `json:"json_schema_checks,omitempty"`
 	Turns           map[int]checkResults `json:"turn_checks,omitempty"`
 }
@@ -36,6 +38,10 @@ func requiresFullToolCatalog(rows []evo.AgentSuiteCase) bool {
 
 func checksToolStages(rows []evo.AgentSuiteCase) bool {
 	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool { return evo.HasToolStages(c.ToolCalls) })
+}
+
+func checksBusinessState(rows []evo.AgentSuiteCase) bool {
+	return slices.ContainsFunc(rows, func(c evo.AgentSuiteCase) bool { return c.StateCheck != nil })
 }
 
 // Compare by tool name. JSON object ordering can change at the database
@@ -159,7 +165,10 @@ func declaredFixtureTools(rows []evo.AgentSuiteCase, blueprint json.RawMessage) 
 // An omitted check means no measurement. An explicit zero requires tools
 // to be offered without fixtures. Reject empty lists and nulls on either
 // side rather than silently converting them into a restraint test.
-func toolCheck(fixtures, offer, expected json.RawMessage, turns int) (tools, staged bool, err error) {
+func toolCheck(fixtures, offer, expected, state json.RawMessage, turns int) (tools, staged bool, err error) {
+	if state != nil && fixtures == nil {
+		return false, false, api.ErrInvalid
+	}
 	if fixtures == nil && offer == nil && expected == nil {
 		return false, false, nil
 	}
@@ -177,6 +186,12 @@ func toolCheck(fixtures, offer, expected json.RawMessage, turns int) (tools, sta
 	if json.Unmarshal(fixtures, &calls) != nil || len(calls) == 0 || len(calls) != *count || evo.ValidateToolFixtures(calls, turns) != nil {
 		return false, false, api.ErrInvalid
 	}
+	if state != nil {
+		var check *evo.AgentStateCheck
+		if json.Unmarshal(state, &check) != nil || check == nil || !evo.HasToolStages(calls) || evo.ValidateStateCheck(check, calls) != nil {
+			return false, false, api.ErrInvalid
+		}
+	}
 	return true, evo.HasToolStages(calls), nil
 }
 
@@ -193,22 +208,24 @@ func requiredChecks(cases suite) (trialChecks, error) {
 			Followups    []string        `json:"followups"`
 			CaptureTurns bool            `json:"capture_turns"`
 			JSONSchema   json.RawMessage `json:"json_schema"`
+			StateCheck   json.RawMessage `json:"state_check"`
 		}
 		var oracle struct {
 			Invariants struct {
 				Decision   string          `json:"event_decision"`
 				Calls      json.RawMessage `json:"fixture_calls"`
+				StateCheck json.RawMessage `json:"state_check"`
 				JSONSchema json.RawMessage `json:"json_schema"`
 				Turns      []struct {
 					Turn int `json:"turn"`
 				} `json:"turn_checks"`
 			} `json:"invariants"`
 		}
-		if json.Unmarshal(item.Input, &input) != nil || input.JSONSchema != nil || json.Unmarshal(item.Expected, &oracle) != nil ||
+		if json.Unmarshal(item.Input, &input) != nil || input.JSONSchema != nil || input.StateCheck != nil || json.Unmarshal(item.Expected, &oracle) != nil ||
 			input.CaptureTurns != (len(oracle.Invariants.Turns) > 0) {
 			return trialChecks{}, api.ErrInvalid
 		}
-		tools, staged, err := toolCheck(input.Calls, input.OfferTools, oracle.Invariants.Calls, 1+len(input.Followups))
+		tools, staged, err := toolCheck(input.Calls, input.OfferTools, oracle.Invariants.Calls, oracle.Invariants.StateCheck, 1+len(input.Followups))
 		if err != nil {
 			return trialChecks{}, err
 		}
@@ -232,6 +249,13 @@ func requiredChecks(cases suite) (trialChecks, error) {
 				checks.ToolOrder = make(checkResults)
 			}
 			checks.ToolOrder[item.ID] = ""
+		}
+		if oracle.Invariants.StateCheck != nil {
+			if checks.BusinessState == nil {
+				checks.BusinessState = make(checkResults)
+				checks.BusinessEffects = make(checkResults)
+			}
+			checks.BusinessState[item.ID], checks.BusinessEffects[item.ID] = "", ""
 		}
 		// A final answer can have both tool and schema obligations. Earlier
 		// schema checks are graded separately under their turn numbers.
@@ -301,6 +325,8 @@ func (checks trialChecks) record(id string, ordinal int, status eval.TrialStatus
 	}
 	if !checks.Fixtures.record(id, ordinal, status, criteria, "fixture_calls") ||
 		!checks.ToolOrder.record(id, ordinal, status, criteria, "fixture_order") ||
+		!checks.BusinessState.record(id, ordinal, status, criteria, "business_state") ||
+		!checks.BusinessEffects.record(id, ordinal, status, criteria, "business_effects") ||
 		!checks.Schemas.record(id, ordinal, status, criteria, "json_schema") ||
 		!checks.Events.record(id, ordinal, status, criteria, "event_decision") {
 		return false
@@ -383,7 +409,23 @@ func (checks trialChecks) completeTools(required trialChecks, failed map[string]
 	return true
 }
 
+// A correct final state can still hide an extra side effect. Each checked
+// staged case needs separate verdicts for both, including on skipped writes.
+func (checks trialChecks) completeBusiness(required trialChecks, failed map[string]uint8) bool {
+	if len(checks.BusinessState) != len(checks.BusinessEffects) ||
+		!checks.BusinessState.complete(required.BusinessState, failed) ||
+		!checks.BusinessEffects.complete(required.BusinessEffects, failed) {
+		return false
+	}
+	for id := range checks.BusinessState {
+		if checks.ToolOrder[id] == "" || checks.BusinessEffects[id] == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (checks trialChecks) complete(required trialChecks, failed map[string]uint8) bool {
-	return checks.completeTools(required, failed) && checks.Events.complete(required.Events, failed) &&
+	return checks.completeTools(required, failed) && checks.completeBusiness(required, failed) && checks.Events.complete(required.Events, failed) &&
 		checks.Schemas.complete(required.Schemas, failed) && checks.completeTurns(required, failed)
 }

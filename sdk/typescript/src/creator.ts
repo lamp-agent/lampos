@@ -34,6 +34,22 @@ export interface EvalToolCall {
   result: string;
 }
 
+export interface EvalStateTransition {
+  /** One-based index in the case's tool_calls array. */
+  fixture: number;
+  when?: Record<string, string>;
+  set?: Record<string, string>;
+  effects?: string[];
+}
+
+export interface EvalStateCheck {
+  initial: Record<string, string>;
+  expected: Record<string, string>;
+  /** Unlisted effects must have zero occurrences. */
+  expected_effects: Record<string, number>;
+  transitions: EvalStateTransition[];
+}
+
 export type EvalGrader = "exact" | "contains" | "json_equal" | "json_schema";
 
 export interface EvalTurnCheck {
@@ -56,6 +72,7 @@ export interface EvalCase {
   /** Up to three additional user turns. All turns contribute to usage. */
   followups?: string[];
   tool_calls?: EvalToolCall[];
+  state_check?: EvalStateCheck;
   /** Offer the pinned remote tools and fail the tool check on any proposal. */
   expect_no_tool_calls?: true;
   turn_checks?: EvalTurnCheck[];
@@ -105,6 +122,9 @@ export interface EvalCaseResult {
   tool_calls_matched?: number;
   /** Staged trials only. A measured zero is distinct from an absent observation. */
   tool_calls_premature?: number;
+  /** Both verdicts are absent for cases without a measured state check. */
+  state_matched?: boolean;
+  effects_matched?: boolean;
   checked_turns?: number[];
   failed_turns?: number[];
   input_tokens?: number;
@@ -310,6 +330,64 @@ function checkToolCalls(item: EvalCase) {
   }
 }
 
+function stateName(name: string): boolean {
+  return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(name);
+}
+
+function stateObject(value: unknown): boolean {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+function stateFields(fields: Record<string, string>, initial?: Record<string, string>): boolean {
+  if (!stateObject(fields)) return false;
+  const entries = Object.entries(fields);
+  return entries.length >= 1 && entries.length <= 32 && entries.every(([k, v]) =>
+    stateName(k) && (!initial || Object.hasOwn(initial, k)) && typeof v === "string" &&
+    /\P{White_Space}/u.test(v) && !/[\0\uD800-\uDFFF]/u.test(v) && new TextEncoder().encode(v).length <= 256);
+}
+
+function checkState(item: EvalCase) {
+  const check = item.state_check;
+  if (check === undefined) return;
+  const calls = item.tool_calls;
+  if (!calls?.some(call => call.stage === 1)) throw new TypeError("State checks require staged tool calls");
+  if (!stateObject(check) || Object.keys(check).length !== 4 ||
+      !["initial", "expected", "expected_effects", "transitions"].every(key => Object.hasOwn(check, key))) {
+    throw new TypeError("Expected initial, expected, expected_effects and transitions");
+  }
+  const { initial, expected, expected_effects: counts, transitions } = check;
+  if (!stateFields(initial) || !stateFields(expected, initial) || Object.keys(initial).length !== Object.keys(expected).length) {
+    throw new TypeError("Initial and expected state must describe the same 1 to 32 fields");
+  }
+  if (!stateObject(counts) || Object.keys(counts).length > 32 ||
+      Object.entries(counts).some(([k, n]) => !stateName(k) || !Number.isInteger(n) || n < 1 || n > 64)) {
+    throw new TypeError("Expected positive effect counts up to 64");
+  }
+  if (!Array.isArray(transitions) || transitions.length < 1 || transitions.length > 8) {
+    throw new TypeError("Expected one to eight state transitions");
+  }
+  const seen = new Set<number>();
+  for (const change of transitions) {
+    if (!stateObject(change) || Object.keys(change).some(key => !["fixture", "when", "set", "effects"].includes(key)) ||
+        (change.set === undefined && change.effects === undefined)) {
+      throw new TypeError("A transition must set fields or record effects");
+    }
+    const { fixture, when, set, effects } = change;
+    if (!Number.isInteger(fixture) || fixture < 1 || fixture > calls.length || seen.has(fixture)) {
+      throw new TypeError("Use a distinct one-based fixture index for each transition");
+    }
+    seen.add(fixture);
+    if ((when !== undefined && !stateFields(when, initial)) || (set !== undefined && !stateFields(set, initial))) {
+      throw new TypeError("Use fields declared in the initial state");
+    }
+    if (effects !== undefined && (!Array.isArray(effects) || effects.length < 1 || effects.length > 8 ||
+        !Array.from(effects).every(stateName))) {
+      throw new TypeError("A transition can record one to eight named effects");
+    }
+  }
+}
+
 function hex(bytes: Uint8Array) {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -331,6 +409,12 @@ function validToolEvidence(row: EvalCaseResult): boolean {
   if (batches !== undefined && (mode === undefined || !Number.isSafeInteger(batches) || batches < 0 ||
       (mode === "disabled" && batches !== 0))) return false;
   const mismatch = row.error_code === "tool_calls_mismatch" || row.error_code === "tool_and_answer_mismatch";
+  const stateError = row.error_code === "business_outcome_mismatch";
+  const { state_matched: state, effects_matched: effects } = row;
+  if (state !== undefined || effects !== undefined || stateError) {
+    if (typeof state !== "boolean" || typeof effects !== "boolean" || early === undefined ||
+        stateError !== (!mismatch && !(state && effects))) return false;
+  }
   if (expected === undefined) {
     return !mismatch && early === undefined && row.tool_calls_observed === undefined && row.tool_calls_matched === undefined &&
       (mode === undefined || row.status === "ERROR");
@@ -410,6 +494,7 @@ export class CreatorAPI {
       checkCase(item);
       checkTurns(item);
       checkToolCalls(item);
+      checkState(item);
     }
     return this.request<EvalSuiteRef>(agent(agentId) + "/eval-suites", json({
       operation_id: operation(opts.operationId), expected_version: revision(opts.expectedVersion, 0), cases,

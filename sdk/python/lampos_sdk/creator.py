@@ -43,6 +43,27 @@ class EvalToolCall(_ToolCallOptions):
     result: str
 
 
+class _TransitionOptions(TypedDict, total=False):
+    when: dict[str, str]
+    set: dict[str, str]
+    effects: list[str]
+
+
+class EvalStateTransition(_TransitionOptions):
+    """Apply when the one-based tool fixture executes during offline evaluation."""
+
+    fixture: int
+
+
+class EvalStateCheck(TypedDict):
+    """Private state and exact effect counts expected at the end of a replay."""
+
+    initial: dict[str, str]
+    expected: dict[str, str]
+    expected_effects: dict[str, int]
+    transitions: list[EvalStateTransition]
+
+
 EvalGrader = Literal["exact", "contains", "json_equal", "json_schema"]
 
 
@@ -64,6 +85,7 @@ class _CaseOptions(_GradingOptions, total=False):
     expect_suppressed: bool
     followups: list[str]
     tool_calls: list[EvalToolCall]
+    state_check: EvalStateCheck
     # Offer the pinned remote tools and fail the tool check on any proposal.
     expect_no_tool_calls: Literal[True]
     turn_checks: list[EvalTurnCheck]
@@ -118,6 +140,9 @@ class _CaseDetails(TypedDict, total=False):
     tool_calls_matched: int
     # Staged trials only. A measured zero is distinct from an absent observation.
     tool_calls_premature: int
+    # Both verdicts are absent for cases without a measured state check.
+    state_matched: bool
+    effects_matched: bool
     checked_turns: list[int]
     failed_turns: list[int]
     input_tokens: int
@@ -339,6 +364,55 @@ def _check_tool_calls(case: EvalCase) -> None:
         seen.append(key)
 
 
+def _state_name(name: object) -> bool:
+    return isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) is not None
+
+
+def _state_fields(fields: object, initial: dict[str, str] | None = None) -> bool:
+    return (isinstance(fields, dict) and 1 <= len(fields) <= 32
+            and all(_state_name(k) and (initial is None or k in initial)
+                    and isinstance(v, str) and v.strip() and "\0" not in v and len(v.encode()) <= 256
+                    for k, v in fields.items()))
+
+
+def _check_state(case: EvalCase) -> None:
+    if "state_check" not in case:
+        return
+    check = case["state_check"]
+    calls = case.get("tool_calls", [])
+    if not any(c.get("stage") == 1 for c in calls):
+        raise ValueError("State checks require staged tool calls")
+    if not isinstance(check, dict) or check.keys() != EvalStateCheck.__required_keys__:
+        raise ValueError("Expected initial, expected, expected_effects and transitions")
+    initial, expected = check["initial"], check["expected"]
+    if (not _state_fields(initial) or not _state_fields(expected, initial)
+            or expected.keys() != initial.keys()):
+        raise ValueError("Initial and expected state must describe the same 1 to 32 fields")
+    counts = check["expected_effects"]
+    if (not isinstance(counts, dict) or len(counts) > 32
+            or any(not _state_name(k) or type(n) is not int or not 1 <= n <= 64 for k, n in counts.items())):
+        raise ValueError("Expected positive effect counts up to 64")
+    transitions = check["transitions"]
+    if not isinstance(transitions, list) or not 1 <= len(transitions) <= 8:
+        raise ValueError("Expected one to eight state transitions")
+    seen: set[int] = set()
+    for change in transitions:
+        if (not isinstance(change, dict) or change.keys() - {"fixture", "when", "set", "effects"}
+                or not {"set", "effects"}.intersection(change)):
+            raise ValueError("A transition must set fields or record effects")
+        index = change.get("fixture")
+        if type(index) is not int or not 1 <= index <= len(calls) or index in seen:
+            raise ValueError("Use a distinct one-based fixture index for each transition")
+        seen.add(index)
+        for key in ("when", "set"):
+            if key in change and not _state_fields(change[key], initial):
+                raise ValueError("Use fields declared in the initial state")
+        if "effects" in change:
+            effects = change["effects"]
+            if not isinstance(effects, list) or not 1 <= len(effects) <= 8 or not all(map(_state_name, effects)):
+                raise ValueError("A transition can record one to eight named effects")
+
+
 class CreatorAPI:
     def __init__(self, client: LamposClient):
         self._client = client
@@ -375,6 +449,7 @@ class CreatorAPI:
             _check_case(case)
             _check_turns(case)
             _check_tool_calls(case)
+            _check_state(case)
         return self._client._request_json(EvalSuiteRef, "POST", self._agent(agent_id) + "/eval-suites", {
             "operation_id": _operation(operation_id), "expected_version": _revision(expected_version, 0), "cases": cases,
         })

@@ -313,6 +313,10 @@ export const businessFeedbackReasons = Object.freeze([
   ...feedbackReasons, "false_positive", "false_negative", "incorrect_briefing",
 ] as const);
 export type BusinessFeedbackReason = typeof businessFeedbackReasons[number];
+export const businessOutcomes = Object.freeze([
+  "succeeded", "failed", "duplicate", "unintended", "human_handoff",
+] as const);
+export type BusinessOutcome = typeof businessOutcomes[number];
 
 export type TrialFeedbackCounts = Record<FeedbackReason | "unclassified", number>;
 
@@ -341,9 +345,17 @@ export interface TrialBriefings {
   candidate: TrialBriefingCounts;
 }
 
+export type TrialOutcomeCounts = Record<BusinessOutcome | "pending", number>;
+
+export interface TrialOutcomes {
+  baseline: TrialOutcomeCounts;
+  candidate: TrialOutcomeCounts;
+}
+
 export interface EvolutionTrial {
   feedback?: TrialFeedback;
   briefings?: TrialBriefings;
+  outcomes?: TrialOutcomes;
   business_traffic?: boolean;
   deadline?: string;
   archived?: boolean;

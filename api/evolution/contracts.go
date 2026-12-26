@@ -140,9 +140,11 @@ type TrainingSample struct {
 	ToolCallFailures *[2]int `json:"tool_call_failures,omitempty"`
 	// Subset of tool failures with a premature request for a later stage.
 	// Zero conveys no evidence that the required calls were completed.
-	ToolOrderFailures     *[2]int `json:"tool_order_failures,omitempty"`
-	FinalAnswerFailures   *[2]int `json:"final_answer_failures,omitempty"`
-	EventDecisionFailures *[2]int `json:"event_decision_failures,omitempty"`
+	ToolOrderFailures       *[2]int `json:"tool_order_failures,omitempty"`
+	BusinessStateFailures   *[2]int `json:"business_state_failures,omitempty"`
+	BusinessEffectsFailures *[2]int `json:"business_effects_failures,omitempty"`
+	FinalAnswerFailures     *[2]int `json:"final_answer_failures,omitempty"`
+	EventDecisionFailures   *[2]int `json:"event_decision_failures,omitempty"`
 	// In v4 every event has a count. Only expected and actually published
 	// messages can fail the content check. A missed publication is separate.
 	BriefingContentFailures *[2]int `json:"briefing_content_failures,omitempty"`
@@ -153,6 +155,17 @@ type TrainingSample struct {
 // A trial can contribute at most once to each of these nested measurements.
 func (s TrainingSample) ValidToolFailures() bool {
 	calls, order := s.ToolCallFailures, s.ToolOrderFailures
+	state, effects := s.BusinessStateFailures, s.BusinessEffectsFailures
+	if state != nil || effects != nil {
+		if state == nil || effects == nil || order == nil {
+			return false
+		}
+		for side, n := range [2]int{s.Before, s.After} {
+			if state[side] < 0 || state[side] > n || effects[side] < 0 || effects[side] > n {
+				return false
+			}
+		}
+	}
 	if calls == nil {
 		return order == nil
 	}
@@ -247,6 +260,7 @@ type Candidate struct {
 type CanaryTrial struct {
 	BusinessTraffic    bool                       `json:"business_traffic,omitempty"`
 	Feedback           *ConversationFeedbackTrial `json:"feedback,omitempty"`
+	Outcomes           *BusinessOutcomeTrial      `json:"outcomes,omitempty"`
 	Briefings          *BriefingTrial             `json:"briefings,omitempty"`
 	BaselineSessionID  string                     `json:"baseline_session_id,omitempty"`
 	CandidateSessionID string                     `json:"candidate_session_id,omitempty"`
@@ -254,6 +268,25 @@ type CanaryTrial struct {
 	CandidateRuns      int64                      `json:"candidate_runs"`
 	Archived           bool                       `json:"archived,omitempty"`
 	Deadline           *time.Time                 `json:"deadline,omitempty"`
+}
+
+// BusinessOutcomeTrial counts enrolled conversations when the pinned suite
+// requires business state checks. The application owns the underlying ledger.
+// Its terminal receipts may arrive before or after the chat projection.
+type BusinessOutcomeTrial struct {
+	Baseline  BusinessOutcomeCohort `json:"baseline"`
+	Candidate BusinessOutcomeCohort `json:"candidate"`
+}
+
+// Each authorized enrollment contributes to at most one bucket. Failed
+// includes terminal execution failures. Pending never enters a rate.
+type BusinessOutcomeCohort struct {
+	Succeeded    int64 `json:"succeeded"`
+	Failed       int64 `json:"failed"`
+	Duplicate    int64 `json:"duplicate"`
+	Unintended   int64 `json:"unintended"`
+	HumanHandoff int64 `json:"human_handoff"`
+	Pending      int64 `json:"pending"`
 }
 
 // ConversationFeedbackTrial contains only projected negative votes for live

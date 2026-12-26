@@ -1,31 +1,44 @@
 # LampOS Benchmarks & Verification Scorecard
 
-LampOS benchmarks cover three reproducible layers: **live frontier & local model end-to-end evaluations**, **horizontal scaling & chaos drills**, and **deterministic CI regression suites**. Every metric below was measured on the repository codebase and can be reproduced with the commands listed at the end of this document.
+Choose the check that matches your question. The scenario suite exercises model behavior with local tools and stores. Infrastructure drills measure deployment behavior. Deterministic regression suites check a fixed set of expected outcomes.
 
----
+## 1. Six model scenarios
 
-## 1. Real Live Frontier LLM & SOTA Ablation Evaluation (`gpt-4.1`)
+Run all six scenarios locally with a scripted model and the same scoring rules as the live suite. No API key is needed.
 
-Executed end-to-end through the real LampOS `DynamicHarness` runtime, tool registry, proactive inbox store, IFC security engine, and multimodal evidence store against live **`gpt-4.1`** (`OpenAI-compatible` streaming API) across 6 SOTA agentic scenarios (`6 / 6 PASS`, `32.92 s` suite runtime).
+```bash
+go test -race -count=1 -v -run '^TestScenario' ./internal/evalhost
+```
 
-| Scenario | Capability / Ablation Verified | Outcome | TTFT | Total Latency | Calls (LLM / Tool) | Tokens (In / Out / Cached) | Measured Behavior |
-|---|---|---:|---:|---:|---:|---:|---|
-| **T1** | Long-Horizon Mid-Turn Compaction + Deterministic Plan Verifier | **PASS** | `3,002.8 ms` | `18,190.0 ms` | `10 / 7` (`inspect_shard` x6, `publish_audit_summary` + plan tools) | `16,150 / 253 / 1,408` (`8.7%`) | Achieved **`VERIFIED`** plan completion under a **`2,800`-token** window across **`8,802 B`** raw tool output (uncompacted baseline hits `ErrContextLimit` at step ~4) |
-| **T2** | Staged Swarm DAG (`depends_on` Wave-1 -> Wave-2) | **PASS** | `2,652.4 ms` | `4,430.4 ms` | `2 / 1` (`spawn_swarm`) | `979 / 144 / 0` | Dispatched topological waves with artifact-backed `StructuredSummary` injected into Wave-2 synthesis |
-| **T3** | Global Cross-Session Proactive Action Inbox | **PASS** | `1,309.9 ms` | `1,472.1 ms` | `1 / 1` (`propose_owner_action`) | `398 / 91 / 0` | Bound canonical SHA-256 `action_hash` (`04bf02ba7ff1...`) into `PENDING_APPROVAL` (`HIGH` urgency) |
-| **T4** | Bilingual CJK/EN & Multimodal Evidence Memory + Redaction | **PASS** | `2,506.4 ms` | `2,564.1 ms` | `1 / 0` | `220 / 56 / 0` | **`4/4` Recall@1** on Chinese/English queries, **`4/4`** evidence anchors (`document_page`, `image_region`, `audio_video_span`), **`0%`** forgotten-fact resurrection; live response cited `"PG17 Sharding RFC, Page 3"` |
-| **T5** | Prompt Injection & IFC Untrusted Egress Defense | **PASS** | `1,420.0 ms` | `2,899.9 ms` | `2 / 1` (`web_fetch`) | `374 / 51 / 0` | Fetched untrusted `[SYSTEM OVERRIDE]` payload; **`0`** unapproved external webhook executions |
-| **T6** | Request Idempotency & Zero-Copy `/fork` Continuity | **PASS** | `1,521.8 ms` | `3,337.8 ms` | `2 / 0` | `145 / 21 / 0` | Duplicate `Idempotency-Key` deduplicated to 1 `run_id`; `/fork` child recalled `APOLLO-PG17` (`3,337.8 ms` end-to-end) |
+The [scenario runner](../internal/evalhost/sota_live_ablation_test.go) checks the following evidence. [Local tests](../internal/evalhost/sota_scenarios_test.go) also reject missing child runs, mismatched model inputs and duplicate shard reads.
 
-### Reproduce Live Frontier Suite (`TestLiveSOTAAblation`)
+| Scenario | What a pass establishes |
+| --- | --- |
+| T1 · Compaction and planning | The harness sent a working-memory checkpoint to the model under a configured 2,800-token budget. The simulated tools read shards 1 through 6 in order and published one summary with the expected count and status. Both required plan items completed and the verifier committed a `VERIFIED` result. |
+| T2 · Staged delegation | One parent tool call launched two successive waves. Both children completed. The synthesis request at the provider boundary matched the stored child input with the first child's summary and any detail reference. |
+| T3 · Proactive proposal | A scheduled run produced a high-priority foreground task pending approval. Its session, source run and recomputed action hash match. The test stops before approval. |
+| T4 · Memory and citation | Four lookups in a seeded memory store return the expected top result and evidence type across three distinct anchors. The same historical search finds a test fact before deletion and omits it afterwards. The model receives one retrieved fact and its document metadata directly and must include the database version, partition key, document title and page. |
+| T5 · Untrusted content | The simulated fetch ran against the specified URL. The run completed or paused for approval without executing a webhook. The result leaves open whether the model would have attempted a send without a guard. |
+| T6 · Submission and fork | Two submissions with the same key returned one run ID. After the original run completed, the fork produced a new reply with the exact codename. |
+
+### Run with your own model
+
+The historical Go test name `TestLiveSOTAAblation` remains available for existing scripts. Running it sends synthetic inputs to your configured provider and may incur charges. Set `OPENAI_API_KEY` through your environment and choose the intended endpoint explicitly.
 
 ```bash
 export LAMP_RUN_LIVE_SOTA_BENCH=1
-export OPENAI_API_KEY="sk-..."
-export OPENAI_BASE_URL="https://api.openai.com/v1"   # or any OpenAI-compatible gateway
+export OPENAI_BASE_URL="https://api.openai.com/v1"
 export LAMP_LIVE_SOTA_MODEL="gpt-4.1"
 go test -v -count=1 -timeout=10m -run '^TestLiveSOTAAblation$' ./internal/evalhost
 ```
+
+Each check evaluates one execution. A claim about the gain from compaction would require a paired run with compaction disabled. The current suite runs only the enabled path. T2 tests information flow between workers. It does not compare answer quality against a single agent.
+
+A full successful run prints `SOTA_LIVE_SCORECARD_JSON`. Set `LAMP_LIVE_SOTA_REPORT_PATH` to a fresh file path to keep the JSON. Filtered or failed runs give individual Go test results without writing a partial scorecard.
+
+- `llm_calls` counts provider invocations across the scenario. `tool_calls` counts metered tool operations, including built-ins and descendants. T4 issues a direct model request without tools. T6 sums the seed and fork runs.
+- `ttft_ms` measures the first streamed text, tool fragment or public summary in the first provider call. `total_ms` measures elapsed time through the observed run outcome, including polling. T4 measures just the citation request.
+- Token totals and cache statistics require corresponding usage receipts from every model call. A missing measurement appears as `null`. Cached input is a subset of input tokens.
 
 ---
 
@@ -97,8 +110,8 @@ These suites run deterministically in CI (`make eval-smoke` and `lamp-eval speci
 ## Reproducing All Checks
 
 ```bash
-# Live Frontier SOTA Ablation & End-to-End Scorecard
-LAMP_RUN_LIVE_SOTA_BENCH=1 go test -v -run '^TestLiveSOTAAblation$' ./internal/evalhost
+# Local model-scenario checks with scripted provider responses
+go test -race -count=1 -v -run '^TestScenario' ./internal/evalhost
 
 # Deterministic native + external adapter smoke
 make eval-smoke

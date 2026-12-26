@@ -14,6 +14,7 @@ import (
 const briefingRequirements = `
  SELECT c.business_app_id IS NOT NULL,
         coalesce(bool_or(NOT (item ? 'event_payload')),false),
+        coalesce(bool_or(jsonb_typeof(item->'state_check')='object'),false),
         coalesce(bool_or(item ? 'event_payload' AND NOT item @> '{"expect_suppressed":true}'),false),
         coalesce(bool_or(item ? 'event_payload' AND item @> '{"expect_suppressed":true}'),false)
  FROM evolution_campaigns c
@@ -68,6 +69,7 @@ const briefingOutcomes = `
 type trialRequirements struct {
 	business  bool
 	chat      bool
+	outcomes  *wire.BusinessOutcomeTrial
 	briefings *wire.BriefingTrial
 }
 
@@ -77,7 +79,8 @@ type trialRequirements struct {
 func trialRequirementsFor(ctx context.Context, tx *sql.Tx, c wire.Campaign) (trialRequirements, error) {
 	var req trialRequirements
 	var b wire.BriefingTrial
-	if err := tx.QueryRowContext(ctx, briefingRequirements, c.ID).Scan(&req.business, &req.chat, &b.RequiresPublish, &b.RequiresSuppress); err != nil {
+	var needsOutcomes bool
+	if err := tx.QueryRowContext(ctx, briefingRequirements, c.ID).Scan(&req.business, &req.chat, &needsOutcomes, &b.RequiresPublish, &b.RequiresSuppress); err != nil {
 		return req, err
 	}
 	if !req.business {
@@ -85,6 +88,16 @@ func trialRequirementsFor(ctx context.Context, tx *sql.Tx, c wire.Campaign) (tri
 	}
 	if c.AgentSuite == nil || !req.chat && !b.RequiresPublish && !b.RequiresSuppress {
 		return req, api.ErrConflict
+	}
+	if needsOutcomes {
+		if !req.chat {
+			return req, api.ErrConflict
+		}
+		outcomes, err := readBusinessOutcomes(ctx, tx, c)
+		if err != nil {
+			return req, err
+		}
+		req.outcomes = outcomes
 	}
 	if !b.RequiresPublish && !b.RequiresSuppress {
 		return req, nil

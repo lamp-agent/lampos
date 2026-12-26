@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: LampOS Interactive Agent API
-  version: 0.31.0
+  version: 0.32.0
   description: >
     Owner-scoped conversations, external business IM ingress, durable controls and a resumable Agent event journal.
     App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an operator application key.
@@ -11,7 +11,8 @@ info:
     Developer keys can submit messages, read their sessions, events, streams and runs, cancel a run, respond
     to a question and submit feedback. A developer_managed application
     can also create, list, read, feed and cancel EVENT_STREAM subscriptions in an existing DIRECT room
-    for its HUMAN participant. An opted-in business app can review eligible briefing decisions.
+    for its HUMAN participant. An opted-in business app can review eligible briefing decisions
+    and report verified conversation outcomes during a qualifying canary.
     The business server owns IM delivery.
     Publishing, approval, token exchange and campaign management are excluded.
     Public drills require a reserved synthetic identity, an enabled drill host and a separate signed X-Lamp-Chaos-Token. A request attaching a drill marker to a live credential receives 403 POLICY_VIOLATION.
@@ -1801,6 +1802,52 @@ paths:
         '404': {description: The run is outside the authenticated owner's scope or does not exist.}
         '409': {description: The run already has a rating with a different or absent reason.}
         default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/business-outcome':
+    parameters: [{$ref: '#/components/parameters/Run'}]
+    post:
+      operationId: reportBusinessOutcome
+      summary: Report the final business result of an enrolled conversation run
+      description: >
+        The business server checks its own records and sends one final outcome per eligible run.
+        The first report requires an active business canary with a state_check in its pinned
+        suite. Use the enrolled application, customer and original HUMAN participant.
+        Report every COMPLETED run in both arms. Only COMPLETED runs can receive succeeded.
+        A tool may have changed business records before a run stopped. Reconcile CANCELED
+        runs after a worker claimed them, and CANCELED, FAILED or QUARANTINED_POISON_PILL
+        runs with evidence of tool dispatch or intent. For these runs report failed,
+        duplicate, unintended or human_handoff. A queued cancellation before the first
+        claim with no tool activity is excluded. Failed or quarantined runs without
+        tool activity count as failed automatically.
+        An outstanding result blocks promotion. Keep customer data and transaction details
+        on the business server. The outcome is independent of user ratings and briefing reviews.
+        A report is immutable. With continuing authority the same report may be retried
+        after the trial closes.
+      security: [{appKey: [], appOwner: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AppActor'}
+        - {in: header, name: X-Lamp-Actor-Type, schema: {type: string, const: HUMAN, default: HUMAN}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [outcome]
+              properties:
+                outcome: {$ref: '#/components/schemas/BusinessOutcome'}
+            example: {outcome: succeeded}
+      responses:
+        '204': {description: The outcome was recorded or the same outcome was already recorded.}
+        '400': {description: Missing or invalid outcome or unsupported fields.}
+        '401': {description: A valid application credential is required.}
+        '403': {description: Application or participant lacks authority over this run.}
+        '404': {description: No accessible run for this principal.}
+        '409':
+          description: >
+            Conflicting report, succeeded on a run outside COMPLETED, or a first report
+            for an ineligible run or closed trial.
+        default: {$ref: '#/components/responses/Error'}
   '/runs/{run_id}/briefing-review':
     parameters: [{$ref: '#/components/parameters/Run'}]
     post:
@@ -2949,6 +2996,81 @@ components:
           maxLength: 4096
           description: Private grading reference. Uses the final answer's 4096 UTF-8 byte limit and grader-specific validation.
         grader: {type: string, enum: [exact, contains, json_equal, json_schema], default: exact}
+    AgentStateFields:
+      type: object
+      minProperties: 1
+      maxProperties: 32
+      propertyNames: {pattern: '^[A-Za-z0-9._-]{1,64}$'}
+      additionalProperties:
+        type: string
+        minLength: 1
+        maxLength: 256
+        x-max-utf8-bytes: 256
+        pattern: '\S'
+        not: {pattern: '\u0000'}
+        description: A nonblank value of up to 256 UTF-8 bytes.
+    AgentStateTransition:
+      type: object
+      additionalProperties: false
+      required: [fixture]
+      anyOf:
+        - required: [set]
+        - required: [effects]
+      properties:
+        fixture:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: One-based index in this case's tool_calls. Each index may appear only once.
+        when:
+          $ref: '#/components/schemas/AgentStateFields'
+          description: Required values of existing fields at the beginning of this model step.
+        set:
+          $ref: '#/components/schemas/AgentStateFields'
+          description: Updates to existing fields on successful execution.
+        effects:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: {type: string, pattern: '^[A-Za-z0-9._-]{1,64}$'}
+          description: Each entry adds one occurrence. Repeated names count separately.
+    AgentStateCheck:
+      type: object
+      additionalProperties: false
+      required: [initial, expected, expected_effects, transitions]
+      description: >
+        Private simulation for staged tool cases. Each matched call applies its declared
+        transition at the observed model step. Calls without a transition leave the
+        state and effect counts unchanged. Parallel calls see the same starting
+        state. Failed preconditions and competing writes to one field within a step
+        fail the state check and prevent the affected transitions from taking effect.
+        Later updates cannot erase earlier effects. Both final state and effect counts
+        must match. No request reaches a business tool destination.
+        Including a state check in a suite also requires the business server to report
+        outcomes for all eligible conversation runs when that suite is used in a business canary.
+      properties:
+        initial: {$ref: '#/components/schemas/AgentStateFields'}
+        expected:
+          $ref: '#/components/schemas/AgentStateFields'
+          description: Final values for exactly the keys listed in initial.
+        expected_effects:
+          type: object
+          maxProperties: 32
+          propertyNames: {pattern: '^[A-Za-z0-9._-]{1,64}$'}
+          additionalProperties: {type: integer, minimum: 1, maximum: 64}
+          description: Exact counts. Omitted names must occur zero times. An empty object requires no effects.
+        transitions:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/AgentStateTransition'}
+      example:
+        initial: {order: open}
+        expected: {order: cancelled}
+        expected_effects: {notify: 1}
+        transitions:
+          - {fixture: 1, when: {order: open}, set: {order: cancelled}, effects: [notify]}
     AgentSuiteCase:
       type: object
       additionalProperties: false
@@ -2964,6 +3086,14 @@ components:
                 - {required: [tool_calls]}
                 - {required: [expect_no_tool_calls]}
         - not: {required: [tool_calls, expect_no_tool_calls]}
+        - if: {required: [state_check]}
+          then:
+            required: [tool_calls]
+            properties:
+              tool_calls:
+                contains:
+                  required: [stage]
+                  properties: {stage: {const: 1}}
         - if:
             required: [expect_suppressed]
             properties: {expect_suppressed: {const: true}}
@@ -3042,6 +3172,7 @@ components:
             the business tool destination. Model inference still uses the
             configured provider. Both the trajectory and the final answer must pass.
           items: {$ref: '#/components/schemas/AgentSuiteToolCall'}
+        state_check: {$ref: '#/components/schemas/AgentStateCheck'}
         grader: {type: string, enum: [exact, contains, json_equal, json_schema], default: exact}
         max_steps: {type: integer, minimum: 0, maximum: 128}
         priority: {type: integer, minimum: 1, maximum: 5, default: 1}
@@ -3127,7 +3258,31 @@ components:
               tool_calls_observed: [tool_calls_expected]
               tool_calls_matched: [tool_calls_expected]
               tool_calls_premature: [tool_calls_expected]
+              state_matched: [effects_matched, tool_calls_premature]
+              effects_matched: [state_matched, tool_calls_premature]
             allOf:
+              - if:
+                  required: [state_matched, effects_matched]
+                  anyOf:
+                    - properties: {state_matched: {const: false}}
+                    - properties: {effects_matched: {const: false}}
+                then:
+                  required: [error_code]
+                  properties:
+                    status: {const: FAILED}
+                    error_code: {enum: [business_outcome_mismatch, tool_calls_mismatch, tool_and_answer_mismatch]}
+              - if:
+                  required: [error_code]
+                  properties: {error_code: {const: business_outcome_mismatch}}
+                then:
+                  required: [state_matched, effects_matched, tool_calls_observed, tool_calls_matched]
+                  properties:
+                    tool_calls_observed: {minimum: 1, maximum: 8}
+                    tool_calls_matched: {minimum: 1}
+                    tool_calls_premature: {const: 0}
+                  anyOf:
+                    - properties: {state_matched: {const: false}}
+                    - properties: {effects_matched: {const: false}}
               - if: {required: [tool_calls_premature]}
                 then:
                   properties:
@@ -3190,6 +3345,14 @@ components:
               status: {enum: [PASSED, FAILED, ERROR]}
               output: {type: string}
               truncated: {type: boolean}
+              state_matched:
+                type: boolean
+                readOnly: true
+                description: All observed transitions met their preconditions without conflicting writes and the final state matched. Only present for a graded state_check.
+              effects_matched:
+                type: boolean
+                readOnly: true
+                description: Exact effect counts matched, including zero unexpected effects. Always reported alongside state_matched.
               json_schema_matched:
                 type: boolean
                 readOnly: true
@@ -3206,6 +3369,8 @@ components:
                 type: string
                 description: >
                   A failed trajectory may report tool_calls_mismatch or tool_and_answer_mismatch.
+                  When calls matched, a failed state or effect check reports business_outcome_mismatch
+                  before reporting step, answer or intermediate reply errors.
                   An unavailable or incompatible tool fixture may report tool_configuration_invalid.
                   With json_schema grading, invalid_json_output indicates malformed final JSON.
                   A valid JSON value outside the required schema can produce json_schema_mismatch.
@@ -3364,6 +3529,45 @@ components:
       oneOf:
         - {$ref: '#/components/schemas/FeedbackReason'}
         - {type: string, enum: [false_positive, false_negative, incorrect_briefing]}
+    BusinessOutcome:
+      type: string
+      enum: [succeeded, failed, duplicate, unintended, human_handoff]
+      description: >
+        Use succeeded only for a COMPLETED run with verified completion and exactly the intended effects,
+        failed for an unsuccessful result, duplicate for a repeated effect,
+        unintended for an unexpected effect and human_handoff for work handed to a person.
+    BusinessOutcomeArm:
+      type: object
+      additionalProperties: false
+      required: [succeeded, failed, duplicate, unintended, human_handoff, pending]
+      properties:
+        succeeded: {type: integer, format: int64, minimum: 0}
+        failed: {type: integer, format: int64, minimum: 0, description: Reported failures plus failed or quarantined runs with no evidence of tool activity.}
+        duplicate: {type: integer, format: int64, minimum: 0}
+        unintended: {type: integer, format: int64, minimum: 0}
+        human_handoff: {type: integer, format: int64, minimum: 0}
+        pending:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >
+            Unfinished runs and runs with missing or inconsistent evidence. Includes COMPLETED
+            runs awaiting a report, cancellations after a worker claim and canceled, failed or
+            quarantined runs with possible external effects awaiting reconciliation.
+            Pending runs block promotion and stay outside the measured outcome rate.
+    BusinessOutcomeTrial:
+      type: object
+      additionalProperties: false
+      required: [baseline, candidate]
+      description: >
+        Enrolled business conversations in a canary whose pinned suite includes a state check.
+        Each eligible run counts once. Cancellations before the first claim with no tool
+        activity are excluded. Missing outcomes block promotion. A duplicate or unintended
+        effect in the candidate arm triggers rollback. Human handoffs count as unsuccessful
+        outcomes in the rate comparison. Briefing reviews and user ratings remain separate.
+      properties:
+        baseline: {$ref: '#/components/schemas/BusinessOutcomeArm'}
+        candidate: {$ref: '#/components/schemas/BusinessOutcomeArm'}
     CanaryFeedbackArm:
       type: object
       additionalProperties: false
@@ -3434,7 +3638,10 @@ components:
       if:
         required: [trial]
         properties:
-          trial: {required: [feedback]}
+          trial:
+            anyOf:
+              - required: [feedback]
+              - required: [outcomes]
       then:
         properties:
           rollout_status: {const: CANARY_ACTIVE}
@@ -3464,6 +3671,10 @@ components:
           additionalProperties: false
           required: [baseline_runs, candidate_runs]
           dependentSchemas:
+            outcomes:
+              required: [business_traffic]
+              properties:
+                business_traffic: {const: true}
             feedback:
               required: [business_traffic]
               properties:
@@ -3475,6 +3686,7 @@ components:
             candidate_runs: {type: integer, minimum: 0}
             business_traffic: {type: boolean, description: Only enrolled business traffic is counted. Personal comparison tasks are disabled.}
             feedback: {$ref: '#/components/schemas/CanaryFeedback'}
+            outcomes: {$ref: '#/components/schemas/BusinessOutcomeTrial'}
             briefings: {$ref: '#/components/schemas/CanaryBriefings'}
             archived: {type: boolean, description: At least one task was archived and the pair cannot be reopened.}
             deadline: {type: string, format: date-time}

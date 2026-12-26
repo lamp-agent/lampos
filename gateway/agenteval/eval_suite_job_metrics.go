@@ -128,6 +128,15 @@ func ValidCreatorChecks(test wire.AgentSuiteCase, r wire.AgentEvalCaseResult) bo
 	if !validToolCounts(test, r) {
 		return false
 	}
+	measured := test.StateCheck != nil && r.Status != "ERROR"
+	if measured != (r.StateMatched != nil) || measured != (r.EffectsMatched != nil) {
+		return false
+	}
+	missedOutcome := measured && (!*r.StateMatched || !*r.EffectsMatched)
+	toolsOK := r.ToolCallsExpected != nil && r.ToolCallsMatched == *r.ToolCallsExpected && r.ToolCallsObserved == *r.ToolCallsExpected
+	if missedOutcome && r.Status != "FAILED" || (r.ErrorCode == "business_outcome_mismatch") != (missedOutcome && toolsOK) {
+		return false
+	}
 	if r.Status == "ERROR" {
 		if r.JSONSchemaMatched != nil {
 			return false

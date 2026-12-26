@@ -9,6 +9,26 @@ const stack = process.env.SDK_CREATOR_GATEWAY;
 const baseUrl = stack || process.env.LAMP_SDK_GATEWAY;
 const fixtures = JSON.parse(readFileSync(new URL("../../contracts.json", import.meta.url), "utf8"));
 
+test("state checks preserve repeated effects and reject invalid transitions before transport", async () => {
+  const item = fixtures.stateCase;
+  const check = item.state_check;
+  const sent = [];
+  const { creator } = new LamposClient({ baseUrl: "https://example.test", async fetchImpl(url, init) {
+    sent.push(JSON.parse(init.body).cases);
+    return Response.json(fixtures.suite, { status: 201 });
+  } });
+  const publish = rows => creator.publishEvalSuite("writer", rows, { expectedVersion: 0, operationId: randomUUID() });
+  const invalid = fixtures.invalidStateOverrides.map(bad => ({ state_check: { ...check, ...bad } }));
+  invalid.push({ tool_calls: item.tool_calls.map(({ stage, ...call }) => call) }, { state_check: null },
+    { state_check: { ...check, expected: { status: "x", stock: "返".repeat(86) } } });
+  for (const change of invalid) await assert.rejects(publish([{ ...item, ...change }]), TypeError, JSON.stringify(change));
+  assert.equal(sent.length, 0);
+  const variant = { ...check, expected_effects: {}, transitions: [{ fixture: 1, effects: ["a", "a"] }] };
+  const cases = [item, { ...item, id: "duplicate", state_check: variant }];
+  await publish(cases);
+  assert.deepEqual(sent, [cases]);
+});
+
 test("tool stages are per turn and preserve exact JSON", async () => {
   const cases = [...fixtures.toolStageCases];
   const [base] = cases;
@@ -248,6 +268,12 @@ test("published remote tool definitions run with local order fixtures", {
   });
   const cases = JSON.parse(readFileSync(new URL("../../../examples/business-sdk/order_replay.json", import.meta.url), "utf8"));
   cases.push(...fixtures.toolRestraintCases, ...fixtures.toolStageCases);
+  const audit = fixtures.auditStateCheck;
+  cases[4] = { ...cases[4], state_check: audit };
+  const repeated = { ...audit.transitions[2], effects: ["audit_record", "audit_record"] };
+  cases.push({ ...cases[4], id: "duplicate-audit", state_check: {
+    ...audit, transitions: [...audit.transitions.slice(0, 2), repeated],
+  } });
   const suite = await creator.publishEvalSuite(agent, cases, { expectedVersion: 0, operationId: randomUUID() });
   const saved = await creator.getEvalSuite(agent, suite.version);
   assert.deepEqual(saved.cases[0].tool_calls, cases[0].tool_calls);
@@ -257,6 +283,7 @@ test("published remote tool definitions run with local order fixtures", {
     assert.equal(item.tool_calls, undefined);
   }
   assert.deepEqual(saved.cases[4].tool_calls, cases[4].tool_calls);
+  assert.deepEqual(saved.cases[4].state_check, audit);
   let job = await creator.startEvalJob(agent, { suite, agentVersion: 1, operationId: randomUUID() });
   for (let i = 0; i < 200 && ["QUEUED", "RUNNING"].includes(job.status); i++) {
     await sleep(200);
@@ -269,10 +296,15 @@ test("published remote tool definitions run with local order fixtures", {
   assert.deepEqual(job.cases[2].checked_turns, [1]);
   assert.equal(job.cases[3].error_code, "tool_calls_mismatch");
   assert.equal(job.cases[5].error_code, "tool_calls_mismatch");
-  assert.deepEqual(job.cases.map(row => row.tool_calls_premature), [undefined, undefined, undefined, undefined, 0, 1]);
+  assert.deepEqual(job.cases.map(row => row.tool_calls_premature), [undefined, undefined, undefined, undefined, 0, 1, 0]);
+  assert.deepEqual([job.cases[4].state_matched, job.cases[4].effects_matched], [true, true]);
+  assert.deepEqual([job.cases[6].state_matched, job.cases[6].effects_matched], [true, false]);
+  assert.equal(job.cases[6].error_code, "business_outcome_mismatch");
+  assert.equal(job.cases[6].output, job.cases[4].output);
+  assert.doesNotMatch(JSON.stringify(job), /audit_record/);
   assert.deepEqual(job.cases.map(row => [row.status, row.tool_calls_expected, row.tool_calls_observed, row.tool_calls_matched]),
     [["PASSED", 3, 3, 3], ["PASSED", 1, 1, 1], ["PASSED", 0, undefined, undefined], ["FAILED", 0, 1, undefined],
-     ["PASSED", 3, 3, 3], ["FAILED", 2, 2, 1]]);
+     ["PASSED", 3, 3, 3], ["FAILED", 2, 2, 1], ["FAILED", 3, 3, 3]]);
 });
 
 test("creator refuses incomplete evaluation preconditions", async () => {

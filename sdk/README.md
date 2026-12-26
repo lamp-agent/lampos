@@ -271,6 +271,58 @@ Read `tool_calls_premature` on the job detail to diagnose early calls. It counts
 
 Measured staged cases explicitly return zero when there were no early proposals. Unordered cases, cases without a measurement and older servers omit the field.
 
+### Check the final state and count side effects
+
+Add `state_check` to a case with staged tool calls. A cancellation can leave the order in the correct state and still send two notifications. The following case requires one notification and the release of reserved stock.
+
+```json
+{
+  "id": "cancel-order", "prompt": "Cancel A-17 and release its stock.", "answer": "Cancelled",
+  "tool_calls": [
+    {"turn": 1, "stage": 1, "name": "cancel_order", "arguments": "{\"id\":\"A-17\"}", "result": "{\"accepted\":true}"},
+    {"turn": 1, "stage": 2, "name": "release_stock", "arguments": "{\"id\":\"A-17\"}", "result": "{\"accepted\":true}"}
+  ],
+  "state_check": {
+    "initial": {"status": "open", "stock": "reserved"},
+    "expected": {"status": "cancelled", "stock": "available"},
+    "expected_effects": {"notice": 1},
+    "transitions": [
+      {"fixture": 1, "when": {"status": "open"}, "set": {"status": "cancelled"}},
+      {"fixture": 2, "when": {"status": "cancelled"}, "set": {"stock": "available"}, "effects": ["notice"]}
+    ]
+  }
+}
+```
+
+Each transition refers to a one-based position in `tool_calls`. The evaluator applies it only when the corresponding call matches. Calls proposed together see the same starting state. Use separate stages when one call relies on another. List every field in both `initial` and `expected`. Each occurrence in `effects` counts, even if a later step restores the starting state. Use `"expected_effects": {}` to forbid all effects.
+
+Read `state_matched` and `effects_matched` together. A failed precondition, a conflicting write or an unexpected final state fails the state check. A missing or extra effect fails the effects check. With all tool calls matched, either failure produces `business_outcome_mismatch`. A missing pair means the result was unmeasured. These checks use synthetic data and never call the live order service.
+
+**During a business canary**, a pinned suite containing a state check requires the business backend to reconcile every eligible conversation run in both groups. Inspect the actual order and notification records before reporting the result. Send the verdict alone, keeping your records on the backend.
+
+```python
+# app is a LamposBusinessClient bound to the original human participant.
+app.report_business_outcome(run_id, "duplicate")
+```
+
+```ts
+await app.reportBusinessOutcome(runId, "duplicate");
+```
+
+Use the original app key, user and human participant. Send the first report while the canary is active. A tool may have changed the order before the run stopped, so check the backend even after a cancellation or failure.
+
+| Enrolled run | Backend action |
+| --- | --- |
+| `COMPLETED` | Report `succeeded`, `failed`, `duplicate`, `unintended` or `human_handoff`. |
+| `CANCELED` with a prior worker claim, checkpoint progress or evidence of tool activity | Report `failed`, `duplicate`, `unintended` or `human_handoff`. |
+| `FAILED` or `QUARANTINED_POISON_PILL` with evidence of tool activity | Report one of the same four non-success outcomes. |
+| Canceled with no prior worker claim, checkpoint progress or tool activity | Skip reporting. The trial excludes this run from outcome counts. |
+| Failed or quarantined with no tool activity | Skip reporting. The trial counts this run as `failed`. |
+
+Tool activity includes a recorded intent, dispatch, call, start or result. A missing result alone does not rule out an external effect. Keep the same run ID and verdict on retries. An authorized identical retry returns HTTP 204 even after the trial closes. A changed verdict or an ineligible first report returns HTTP 409. Conversation ratings and briefing reviews remain separate.
+
+Read `trial.outcomes.baseline` and `trial.outcomes.candidate` from the creator's campaign while the trial is active. Each group shows the five counts plus `pending`. Pending work blocks promotion. The totals can differ from the conversation run counters while jobs finish and receipts arrive.
+
 ### Test when the Agent should skip tools
 
 Pair a required lookup with a case where the user already supplied the answer.

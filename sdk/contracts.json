@@ -192,6 +192,51 @@
     ],
     "created_at": "2026-01-03T03:04:06Z", "updated_at": "2026-01-03T03:04:07Z"
   },
+  "businessOutcomes": ["succeeded", "failed", "duplicate", "unintended", "human_handoff"],
+  "trialOutcomes": {
+    "baseline": {"succeeded": 1, "failed": 0, "duplicate": 0, "unintended": 0, "human_handoff": 1, "pending": 8},
+    "candidate": {"succeeded": 2, "failed": 1, "duplicate": 0, "unintended": 0, "human_handoff": 0, "pending": 0}
+  },
+  "stateCase": {
+    "id": "cancel-order", "prompt": "Cancel A-17 and release its stock.", "answer": "Cancelled",
+    "tool_calls": [
+      {"turn": 1, "stage": 1, "name": "cancel_order", "arguments": "{\"id\":\"A-17\"}", "result": "{\"accepted\":true}"},
+      {"turn": 1, "stage": 2, "name": "release_stock", "arguments": "{\"id\":\"A-17\"}", "result": "{\"accepted\":true}"}
+    ],
+    "state_check": {
+      "initial": {"status": "open", "stock": "reserved"},
+      "expected": {"status": "cancelled", "stock": "available"},
+      "expected_effects": {"notice": 1},
+      "transitions": [
+        {"fixture": 1, "when": {"status": "open"}, "set": {"status": "cancelled"}},
+        {"fixture": 2, "when": {"status": "cancelled"}, "set": {"stock": "available"}, "effects": ["notice"]}
+      ]
+    }
+  },
+  "invalidStateOverrides": [
+    {"initial": {}}, {"expected": {"status": "cancelled"}}, {"expected": {"status": "cancelled", "stock": ""}},
+    {"expected": {"status": "cancelled", "other": "available"}}, {"expected_effects": null},
+    {"expected_effects": {"notice": true}}, {"expected_effects": {"notice": 0}}, {"expected_effects": {"notice": 65}},
+    {"expected_effects": {"bad name": 1}}, {"transitions": []}, {"transitions": [{"fixture": 1}]},
+    {"transitions": [{"fixture": 0, "effects": ["notice"]}]}, {"transitions": [{"fixture": 3, "effects": ["notice"]}]},
+    {"transitions": [{"fixture": true, "effects": ["notice"]}]}, {"transitions": [{"fixture": 1, "effects": []}]},
+    {"transitions": [{"fixture": 1, "when": {}, "effects": ["notice"]}]},
+    {"transitions": [{"fixture": 1, "set": {"other": "cancelled"}}]},
+    {"transitions": [{"fixture": 1, "set": {}, "effects": ["notice"]}]},
+    {"transitions": [{"fixture": 1, "effects": [null]}]},
+    {"transitions": [{"fixture": 1, "effects": ["a"]}, {"fixture": 1, "effects": ["b"]}]},
+    {"transitions": [{"fixture": 1, "effects": ["notice"], "other": 2}]}, {"other": true}
+  ],
+  "auditStateCheck": {
+    "initial": {"A-17": "unknown", "B-23": "unknown"},
+    "expected": {"A-17": "rechecked", "B-23": "shipped"},
+    "expected_effects": {"audit_record": 1},
+    "transitions": [
+      {"fixture": 1, "set": {"A-17": "packed"}},
+      {"fixture": 2, "set": {"B-23": "shipped"}},
+      {"fixture": 3, "when": {"A-17": "packed", "B-23": "shipped"}, "set": {"A-17": "rechecked"}, "effects": ["audit_record"]}
+    ]
+  },
   "toolStageCases": [
     {"id": "order-recheck", "prompt": "Staged order audit. Read both orders, then recheck A-17.",
      "tool_calls": [
@@ -234,6 +279,14 @@
     {"event_payload": "{}"}, {"event_payload": "{}", "expect_suppressed": true, "answer": ""}
   ],
   "validCaseVerdicts": [
+    {"status": "PASSED", "tool_calls_expected": 2, "tool_calls_observed": 2, "tool_calls_matched": 2,
+     "tool_calls_premature": 0, "state_matched": true, "effects_matched": true},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": true, "effects_matched": false, "error_code": "business_outcome_mismatch"},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": false, "effects_matched": true, "error_code": "business_outcome_mismatch"},
+    {"status": "FAILED", "tool_calls_expected": 2, "tool_calls_observed": 2, "tool_calls_matched": 1,
+     "tool_calls_premature": 1, "state_matched": false, "effects_matched": false, "error_code": "tool_calls_mismatch"},
     {"status": "PASSED", "tool_calls_expected": 3, "tool_calls_observed": 3,
      "tool_calls_matched": 3, "tool_calls_premature": 0},
     {"status": "FAILED", "tool_calls_expected": 2, "tool_calls_premature": 0, "error_code": "tool_calls_mismatch"},
@@ -268,6 +321,20 @@
     {"status": "FAILED", "error_code": "invalid_json_output"}
   ],
   "invalidCaseVerdicts": [
+    {"status": "FAILED", "error_code": "business_outcome_mismatch"},
+    {"status": "PASSED", "state_matched": true, "effects_matched": true},
+    {"status": "PASSED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": false, "effects_matched": true},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": false, "effects_matched": false, "error_code": "step_limit_exceeded"},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": true, "effects_matched": true, "error_code": "business_outcome_mismatch"},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "effects_matched": false, "error_code": "business_outcome_mismatch"},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": null, "effects_matched": false, "error_code": "business_outcome_mismatch"},
+    {"status": "FAILED", "tool_calls_expected": 1, "tool_calls_observed": 1, "tool_calls_matched": 1,
+     "tool_calls_premature": 0, "state_matched": false, "effects_matched": 1, "error_code": "business_outcome_mismatch"},
     {"status": "PASSED", "tool_calls_premature": 0},
     {"status": "PASSED", "tool_calls_expected": 0, "tool_calls_premature": 0},
     {"status": "ERROR", "tool_calls_expected": 2, "tool_calls_premature": 0},

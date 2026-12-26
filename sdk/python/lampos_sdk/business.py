@@ -18,6 +18,8 @@ from ._events import BusinessEventReceipt, BusinessEventStatus, BusinessEventTri
 from .client import _NO_REASON, LamposClient, LamposError, StreamEvent, _body, _key
 from .creator import EvalEventDecision
 from .types import (
+    BUSINESS_OUTCOMES,
+    BusinessOutcome,
     CallAccess,
     FeedbackReason,
     HitlDecision,
@@ -782,6 +784,20 @@ class LamposBusinessClient:
 
     def negative_feedback(self, run_id: str, reason: FeedbackReason = _NO_REASON) -> None:
         self._http.negative_feedback(_segment(run_id), reason)
+
+    def report_business_outcome(self, run_id: str, outcome: BusinessOutcome) -> None:
+        """Record the backend's final verdict for an eligible terminal run.
+
+        Only COMPLETED runs accept succeeded. Check for side effects after
+        cancellation, failure or quarantine. Retry with the same run and outcome.
+        """
+        self._require_business_human()
+        if type(outcome) is not str or outcome not in BUSINESS_OUTCOMES:
+            raise ValueError("Expected a final business outcome")
+        path = self._http.api_prefix + "/runs/" + _segment(run_id) + "/business-outcome"
+        with self._http._open("POST", path, {"outcome": outcome}) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a business outcome receipt", "invalid_response")
 
     def review_briefing(self, run_id: str, *, expected_decision: EvalEventDecision,
                         content_verdict: BriefingContentVerdict = _NO_VERDICT) -> None:

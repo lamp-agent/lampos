@@ -26,6 +26,7 @@ type trialPlan struct {
 	// v3 briefing repair, tool restraint and staged calls, including manual runs.
 	recheckTraining bool
 	stagedTools     bool
+	checkBusiness   bool
 	checkContent    bool
 }
 
@@ -70,6 +71,7 @@ func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
 	}
 	plan.recheckTraining = requiresTrainingRecheck(q)
 	plan.stagedTools = checksToolStages(q.AgentSuite.Cases)
+	plan.checkBusiness = checksBusinessState(q.AgentSuite.Cases)
 	plan.checkContent = q.FeedbackGate&evo.RequireIncorrectBriefing != 0
 	if q.AgentSuite.HasToolFixtures() && !q.ToolReplayPolicy.Valid() {
 		return plan, api.ErrInvalid
@@ -284,6 +286,10 @@ func (e *Engine) TrainingFailures(ctx context.Context, q evo.ArenaRequest) ([]js
 		}
 		if results := base.targeted.ToolOrder[item.ID]; results != "" {
 			summary += fmt.Sprintf(" A later tool stage was requested too early in %d/%d trials.", strings.Count(results, "F"), trials)
+		}
+		if results := base.targeted.BusinessState[item.ID]; results != "" {
+			summary += fmt.Sprintf(" Final business state mismatched in %d/%d trials. Side effects mismatched in %d/%d trials.",
+				strings.Count(results, "F"), trials, strings.Count(base.targeted.BusinessEffects[item.ID], "F"), trials)
 		}
 		if results := base.targeted.Answers[item.ID]; results != "" {
 			summary += fmt.Sprintf(" Final answer mismatched in %d/%d trials.", strings.Count(results, "F"), trials)

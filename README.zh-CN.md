@@ -25,6 +25,16 @@
 
 **Lumi** 是随项目提供的个人伴侣应用。它通过同一套 Agent API 对话，使用自己的消息账本，并支持把创建者发布的普通伴侣设为首页。一个 `lampd` 进程可以在笔记本上组合运行服务，生产环境可以按角色独立部署。
 
+## 订单取消了，库存释放了吗？
+
+安装 Go 后，在仓库根目录运行下面的演示，无需 API 密钥和数据库。
+
+```sh
+go run ./cmd/lamp-eval demo
+```
+
+三次回答都是“订单已取消”，两次工具调用也都匹配。第一组仍占用库存，第二组正确完成，第三组重复发送通知。[评分器](eval/graders/business_state.go)根据固定的模拟回执，分别核对最终状态和副作用次数。你可以[编写自己的验收题](docs/CREATOR_EVAL.md#核对最终状态和副作用)，再让[业务后端在灰度期间上报真实结果](docs/AGENT_PLATFORM.zh-CN.md#业务灰度分别检查哪些门槛)。
+
 ## 从创建到第一次改进
 
 1. [启动持久化工作台](#启动持久化工作台)。Windows 个人启动器会自动拉起评测服务；普通 Compose 需设置 `LAMP_EMBED_EVOLUTION=1`。通过 `lampd init` 接入 OpenAI、Anthropic、Gemini 或本地 Ollama 即可开展真实推理评测。
@@ -144,7 +154,7 @@ CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 强制�
 
 | 评测维度 | 实测结果 | 测试环境 |
 |---|---|---|
-| **真实前沿云端大模型消融（`gpt-4.1`）** | **`6 / 6 PASS`（`32.92 s`）** · 2,800-token 上限下跨 8,802 B 载荷达成 **`VERIFIED`** · 分级 Swarm DAG · SHA-256 主动审批收件箱 · `4/4` 双语多模态记忆召回 · IFC 防泄漏 · `/fork` 连续性 | 真实 `DynamicHarness` + `TestLiveSOTAAblation` + `gpt-4.1` |
+| **六项可选的真实模型场景** | 检查任务计划、委派、审批、记忆、信息流和会话分支。可用 `go test -run "^TestScenario" ./internal/evalhost` 在本地核对回执。 | [场景说明](docs/BENCHMARKS.md) |
 | **真实本地大模型端到端实测（`qwen3.8:27b`）** | **`5 / 5 PASS`** · 热启动 TTFT **`530.5 ms`** · 前缀缓存命中率高达 **`94.7%`** · 真实自主多步工具链调用（`plan_write` → `plan_update`） | 真实 `lampd` + `lampos-sdk` + RTX 4090 Ollama |
 | **水平扩展与流式增量合批** | **`64` 并发会话写入**仅用 `6` 连接池（`0` 长连接固定占用）· **`100 -> 5` PG 事务写入（降低 `95%`）** · **`2.73 ms`** Valkey SSE 唤醒 | PostgreSQL 17.12 + Valkey 8.1.3 |
 | **混沌与韧性隔离演练（`lamp-eval drill`）** | **`21 / 21 PASS`** · IFC 决策与审计同步 **`3.121 ms`** · 影子流量 `0` 污染 · `DEFCON 2 → 0` 自动降级恢复 | 隔离混沌与韧性演练套件 |

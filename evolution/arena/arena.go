@@ -93,6 +93,7 @@ func targetedCases(rows []json.RawMessage) (suite, error) {
 			CaptureTurns     json.RawMessage `json:"capture_turns"`
 			TurnChecks       json.RawMessage `json:"turn_checks"`
 			JSONSchema       json.RawMessage `json:"json_schema"`
+			StateCheck       json.RawMessage `json:"state_check"`
 			EventPayload     json.RawMessage `json:"event_payload"`
 			SyntheticEvent   json.RawMessage `json:"synthetic_event"`
 			EventDecision    json.RawMessage `json:"event_decision"`
@@ -101,7 +102,7 @@ func targetedCases(rows []json.RawMessage) (suite, error) {
 		// Only the pinned creator suite may supply private replay data.
 		if json.Unmarshal(c.Input, &input) != nil || input.Scenario != "harvested" || strings.TrimSpace(input.Prompt) == "" ||
 			input.Fixtures != nil || input.OfferTools != nil || input.ExpectNoCalls != nil ||
-			input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil ||
+			input.CaptureTurns != nil || input.TurnChecks != nil || input.JSONSchema != nil || input.StateCheck != nil ||
 			input.EventPayload != nil || input.SyntheticEvent != nil || input.EventDecision != nil || input.ExpectSuppressed != nil {
 			return nil, errors.New("invalid harvested scenario")
 		}
@@ -404,6 +405,9 @@ func (ev *evidence) grade(p evo.Policy, anchorsOnly bool) (score evo.Scorecard) 
 		// Keep reporting measured cost and latency for rejected candidates.
 		if !c.completeTools(b.trialChecks, nil) || !ch.completeTools(bh.trialChecks, nil) {
 			ev.Failures = append(ev.Failures, "required tool calls not matched")
+		}
+		if !c.completeBusiness(b.trialChecks, nil) || !ch.completeBusiness(bh.trialChecks, nil) {
+			ev.Failures = append(ev.Failures, "required business state or effects not matched")
 		}
 		if !c.Schemas.allMatched(b.Schemas) || !ch.Schemas.allMatched(bh.Schemas) {
 			ev.Failures = append(ev.Failures, "required JSON schemas not matched")

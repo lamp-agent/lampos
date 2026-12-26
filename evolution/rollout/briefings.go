@@ -55,6 +55,18 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 	if err != nil {
 		return Verdict{}, err
 	}
+	if outcomes := t.Outcomes; outcomes != nil {
+		gate, err := businessGate(*outcomes)
+		if err != nil {
+			return Verdict{}, err
+		}
+		// An unsafe external effect takes priority over ordinary friction.
+		gates = append([]rateGate{gate}, gates...)
+		// A tie between two arms that never completed a task autonomously
+		// cannot establish that the candidate is suitable for release.
+		t.Pending = t.Pending || outcomes.Baseline.Pending > 0 || outcomes.Candidate.Pending > 0 ||
+			outcomes.Candidate.Succeeded == 0
+	}
 	if b == nil {
 		return decideRates(policy, gates, t.Pending)
 	}

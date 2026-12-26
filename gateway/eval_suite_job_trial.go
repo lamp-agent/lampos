@@ -310,6 +310,8 @@ func recordCreatorGrade(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, g
 		}{
 			{"outcome", true},
 			{"fixture_calls", test.ChecksTools()},
+			{"business_state", test.StateCheck != nil},
+			{"business_effects", test.StateCheck != nil},
 			{"max_steps", test.MaxSteps > 0},
 			{"event_decision", test.EventPayload != ""},
 		} {
@@ -322,6 +324,16 @@ func recordCreatorGrade(r *wire.AgentEvalCaseResult, test wire.AgentSuiteCase, g
 			}
 		}
 		if passed != grade.Passed {
+			return false
+		}
+	}
+	if test.StateCheck != nil {
+		state, effects := grade.Criteria["business_state"] == 1, grade.Criteria["business_effects"] == 1
+		next.StateMatched, next.EffectsMatched = &state, &effects
+	} else {
+		_, state := grade.Criteria["business_state"]
+		_, effects := grade.Criteria["business_effects"]
+		if state || effects {
 			return false
 		}
 	}
@@ -423,6 +435,9 @@ func creatorGradeFailure(test wire.AgentSuiteCase, grade *eval.Grade, output str
 				return "tool_and_answer_mismatch"
 			}
 			return "tool_calls_mismatch"
+		}
+		if test.StateCheck != nil && (grade.Criteria["business_state"] == 0 || grade.Criteria["business_effects"] == 0) {
+			return "business_outcome_mismatch"
 		}
 	}
 	if test.MaxSteps > 0 {

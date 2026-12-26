@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "LampOS Gateway"
-  version: "0.29.0"
+  version: "0.30.0"
   description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
 security: [{"bearer":[]}]
 paths:
@@ -498,6 +498,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1runs~1{run_id}~1trace-tree'
   '/v1/agent-api/runs/{run_id}/feedback':
     $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1feedback'
+  '/v1/agent-api/runs/{run_id}/business-outcome':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1business-outcome'
   '/v1/agent-api/runs/{run_id}/briefing-review':
     $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1briefing-review'
   '/v1/agent-api/canvases/{canvas_id}':

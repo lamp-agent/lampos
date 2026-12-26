@@ -44,6 +44,8 @@ from .types import (
     TrialBriefingCounts,
     TrialFeedback,
     TrialFeedbackCounts,
+    TrialOutcomeCounts,
+    TrialOutcomes,
 )
 
 _TERMINAL = {"COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"}
@@ -98,6 +100,12 @@ def _valid_tool_evidence(row: dict[str, Any]) -> bool:
         if type(batches) is not int or batches < 0 or mode is None or (mode == "disabled" and batches != 0):
             return False
     mismatch = row.get("error_code") in ("tool_calls_mismatch", "tool_and_answer_mismatch")
+    state_error = row.get("error_code") == "business_outcome_mismatch"
+    if "state_matched" in row or "effects_matched" in row or state_error:
+        state, effects = row.get("state_matched"), row.get("effects_matched")
+        if (type(state) is not bool or type(effects) is not bool or "tool_calls_premature" not in row
+                or state_error != (not mismatch and not (state and effects))):
+            return False
     if "tool_calls_expected" not in row:
         return (not mismatch and (mode is None or row["status"] == "ERROR")
                 and not {"tool_calls_observed", "tool_calls_matched", "tool_calls_premature"}.intersection(row))
@@ -163,6 +171,16 @@ def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
             or sum(reasons.values()) > total):
         raise LamposError(502, "Invalid campaign feedback counts", "invalid_response")
     trial = campaign.get("trial")
+    if isinstance(trial, dict) and "outcomes" in trial:
+        outcomes = trial["outcomes"]
+        if (campaign["rollout_status"] != "CANARY_ACTIVE" or trial.get("business_traffic") is not True
+                or not isinstance(outcomes, dict) or outcomes.keys() != TrialOutcomes.__required_keys__):
+            raise LamposError(502, "Invalid business trial outcomes", "invalid_response")
+        # Pending runs and final receipts can arrive ahead of the trial's run counters.
+        for counts in outcomes.values():
+            if (not isinstance(counts, dict) or counts.keys() != TrialOutcomeCounts.__required_keys__
+                    or any(type(n) is not int or n < 0 for n in counts.values())):
+                raise LamposError(502, "Invalid trial outcome counts", "invalid_response")
     if isinstance(trial, dict) and "feedback" in trial:
         feedback = trial["feedback"]
         if (campaign["rollout_status"] != "CANARY_ACTIVE" or trial.get("business_traffic") is not True

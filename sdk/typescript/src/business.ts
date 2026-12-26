@@ -2,6 +2,7 @@ import * as events from "./business-events.js";
 import type { BusinessEventPayload, BusinessEventReceipt, BusinessEventStatus, BusinessEventTrigger } from "./business-events.js";
 import { LamposClient, LamposError, readJSON } from "./client.js";
 import type { EvalEventDecision } from "./creator.js";
+import { businessOutcomes, type BusinessOutcome } from "./types.js";
 import type {
   CallAccess,
   FeedbackReason,
@@ -263,12 +264,12 @@ class AppTransport extends LamposClient {
     this.#origin = origin;
   }
 
-  async review(runId: string, decision: EvalEventDecision, contentVerdict?: BriefingContentVerdict): Promise<void> {
-    const response = await this.rawFetch(api + "/runs/" + segment(runId) + "/briefing-review", {
+  async report(runId: string, kind: "briefing-review" | "business-outcome", body: object): Promise<void> {
+    const response = await this.rawFetch(api + "/runs/" + segment(runId) + "/" + kind, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_decision: decision, content_verdict: contentVerdict }),
+      body: JSON.stringify(body),
     });
-    if (response.status !== 204) throw new LamposError(502, "Expected a briefing review receipt", "invalid_response");
+    if (response.status !== 204) throw new LamposError(502, "Expected a business report receipt", "invalid_response");
   }
 
   async eventRequest(suffix: string, init: RequestInit, status: number): Promise<unknown> {
@@ -881,6 +882,17 @@ export class LamposBusinessClient {
     await this.#http.negativeFeedback(segment(runId), reason);
   }
 
+  /**
+   * Record the backend's final verdict for an eligible terminal run.
+   * Only COMPLETED runs accept succeeded. Check for side effects after
+   * cancellation, failure or quarantine. Retry with the same run and outcome.
+   */
+  async reportBusinessOutcome(runId: string, outcome: BusinessOutcome): Promise<void> {
+    this.#requireBusinessHuman();
+    if (!businessOutcomes.includes(outcome)) throw new TypeError("Expected a final business outcome");
+    await this.#http.report(runId, "business-outcome", { outcome });
+  }
+
   /** Record a decision and optionally assess an expected, published brief. */
   async reviewBriefing(runId: string, expectedDecision: EvalEventDecision, contentVerdict?: BriefingContentVerdict): Promise<void> {
     this.#requireBusinessHuman();
@@ -889,7 +901,9 @@ export class LamposBusinessClient {
         (expectedDecision !== "publish" || (contentVerdict !== "correct" && contentVerdict !== "incorrect"))) {
       throw new TypeError("Only an expected publication accepts a correct or incorrect content verdict");
     }
-    await this.#http.review(runId, expectedDecision, contentVerdict);
+    await this.#http.report(runId, "briefing-review", {
+      expected_decision: expectedDecision, content_verdict: contentVerdict,
+    });
   }
 
   async cancelRun(runId: string): Promise<RunRecord> {

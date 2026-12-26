@@ -304,7 +304,7 @@ event-only suite needs no tool replay setting. In a mixed suite, the
 
 The creator report records the observed `event_decision`. A decision
 failure can produce `event_decision_mismatch`. A missing output alone
-cannot establish suppression. The [trial driver](../gateway/eval_briefing.go)
+cannot establish suppression. The [trial driver](../gateway/agenteval/eval_briefing.go)
 requires a suppressed terminal state and an empty history, or a completed
 run with one committed assistant text message. Any wrong candidate decision
 in a training or holdout trial blocks rollout. Correct decisions still
@@ -412,6 +412,26 @@ when it drops `expect_no_tool_calls`. Either error
 Before a downgrade, stop new submissions for these suites and let
 upgraded workers drain queued and running jobs. Keep older Runtime
 replicas out of the worker pool until the drain completes.
+
+### State and side effects
+
+Run `go run ./cmd/lamp-eval demo` to compare three traces with the same
+answer and matched calls. [Add a private state check](../sdk/README.md#check-the-final-state-and-count-side-effects)
+to model the expected records and count each effect. Proposals in a
+single step see the same starting state. The grader applies only matched
+receipts. Conflicting writes and failed preconditions fail the state check.
+Repeated notifications can fail the effects check even when all records
+end in the expected state.
+
+The Arena verifies both checks on training and holdout trials, including
+restored measurements. A candidate cannot advance with a failed check.
+The next iteration can receive paired training failure counts in
+`business_state_failures` and `business_effects_failures`. The ledger stays
+out of model input. In a business canary, a pinned state check also
+[requires live application receipts](BUSINESS_CANARY.md#verify-business-outcomes).
+Upgrade Gateway, Runtime, evolution workers and clients together before
+using this field. Keep upgraded workers in place until all affected
+campaigns and evaluation jobs finish.
 
 ### Tool replay policy
 

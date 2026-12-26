@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  businessFeedbackReasons, compareEventMetrics, feedbackReasons, LamposBusinessClient, LamposClient,
+  businessFeedbackReasons, businessOutcomes, compareEventMetrics, feedbackReasons, LamposBusinessClient, LamposClient,
 } from "../dist/index.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../contracts.json", import.meta.url), "utf8"));
@@ -81,6 +81,51 @@ test("legacy, unknown, pending and errored observations do not yield rate change
   const quiet = { ...base, total: 1, completed: 1, passed: 1, failed: 0, cases: [base.cases[2]],
     event_metrics: { ...queued.event_metrics, total: 1, pending: 0, true_negatives: 1, false_positive_rate: 0 } };
   assert.deepEqual(compareEventMetrics(quiet, { ...quiet, ...next }).delta, { recall: null, miss_rate: null, false_positive_rate: 0 });
+});
+
+test("business outcome binds the actor and accepts only final verdicts", async () => {
+  assert.deepEqual(businessOutcomes, fixture.businessOutcomes);
+  const auth = { baseUrl, appKey: "fixture-key-".repeat(3), userId: "owner" };
+  const replies = [204, 204, 409, 200];
+  const sent = [];
+  const app = new LamposBusinessClient({ ...auth, async fetchImpl(url, init) {
+    assert.equal(url, baseUrl + "/v1/agent-api/runs/" + fixture.run + "/business-outcome");
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers.get("X-Lamp-Actor-ID"), "owner");
+    sent.push(JSON.parse(init.body));
+    return new Response(null, { status: replies.shift() });
+  } });
+  for (const value of ["", null, "pending", "incorrect_answer", "PASSED", {}, false]) {
+    await assert.rejects(app.reportBusinessOutcome(fixture.run, value), TypeError);
+  }
+  for (const opts of [{ baseUrl, accessToken: "fixture" }, { ...auth, actorType: "AGENT" }]) {
+    const actor = new LamposBusinessClient({ ...opts, fetchImpl() { assert.fail(); } });
+    await assert.rejects(actor.reportBusinessOutcome(fixture.run, "failed"), TypeError);
+  }
+  assert.equal(sent.length, 0);
+  await app.reportBusinessOutcome(fixture.run, "duplicate");
+  await app.reportBusinessOutcome(fixture.run, "duplicate");
+  await assert.rejects(app.reportBusinessOutcome(fixture.run, "succeeded"), { status: 409 });
+  await assert.rejects(app.reportBusinessOutcome(fixture.run, "succeeded"), malformed);
+  assert.deepEqual(sent, ["duplicate", "duplicate", "succeeded", "succeeded"].map(outcome => ({ outcome })));
+});
+
+test("business outcome counts require both arms and distinguish pending work", async () => {
+  const [campaign] = fixture.campaigns;
+  const outcomes = fixture.trialOutcomes;
+  const trial = { ...campaign.trial, outcomes };
+  const row = { ...campaign, trial };
+  assert.deepEqual(await clientFor([row]).listEvolutionCampaigns("writer"), [row]);
+  const invalid = [null, { baseline: outcomes.baseline }, { ...outcomes, extra: {} }];
+  for (const side of ["baseline", "candidate"]) {
+    for (const pending of [-1, 0.5, true, null]) invalid.push({ ...outcomes, [side]: { ...outcomes[side], pending } });
+    const { succeeded, ...rest } = outcomes[side];
+    invalid.push({ ...outcomes, [side]: rest });
+  }
+  for (const bad of [{ ...row, rollout_status: "PROMOTED" }, { ...row, trial: { ...trial, business_traffic: false } },
+      ...invalid.map(value => ({ ...row, trial: { ...trial, outcomes: value } }))]) {
+    await assert.rejects(clientFor([bad]).listEvolutionCampaigns("writer"), malformed);
+  }
 });
 
 test("one reviewed decision per authorized human run, distinct from feedback labels", async () => {

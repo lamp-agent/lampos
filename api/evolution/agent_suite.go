@@ -29,6 +29,7 @@ type AgentSuiteCase struct {
 	ExpectSuppressed  bool               `json:"expect_suppressed,omitempty"`
 	Followups         []string           `json:"followups,omitempty"`
 	ToolCalls         []AgentToolFixture `json:"tool_calls,omitempty"`
+	StateCheck        *AgentStateCheck   `json:"state_check,omitempty"`
 	ExpectNoToolCalls bool               `json:"expect_no_tool_calls,omitempty"`
 	TurnChecks        []AgentTurnCheck   `json:"turn_checks,omitempty"`
 	Answer            string             `json:"answer"`
@@ -143,6 +144,7 @@ func (in AgentSuiteInput) Normalized() (AgentSuite, error) {
 			return AgentSuite{}, api.ErrInvalid
 		}
 		if len(c.Followups) > 3 || ValidateToolFixtures(c.ToolCalls, len(c.Followups)+1) != nil ||
+			ValidateStateCheck(c.StateCheck, c.ToolCalls) != nil ||
 			c.ExpectNoToolCalls && c.ToolCalls != nil ||
 			c.TurnChecks != nil && (len(c.TurnChecks) == 0 || len(c.TurnChecks) > len(c.Followups)) {
 			return AgentSuite{}, api.ErrInvalid
@@ -164,6 +166,7 @@ func (in AgentSuiteInput) Normalized() (AgentSuite, error) {
 		}
 		c.Followups = slices.Clone(c.Followups)
 		c.ToolCalls = slices.Clone(c.ToolCalls)
+		c.StateCheck = c.StateCheck.clone()
 		c.TurnChecks = slices.Clone(c.TurnChecks)
 		ids[c.ID] = true
 		if c.Priority == 0 {
@@ -268,6 +271,9 @@ func (s AgentSuite) TargetedCases() ([]json.RawMessage, error) {
 					input["tool_fixtures"] = c.ToolCalls
 				}
 				invariants["fixture_calls"] = len(c.ToolCalls)
+				if c.StateCheck != nil {
+					invariants["state_check"] = c.StateCheck
+				}
 			}
 			oracle["invariants"] = invariants
 		}

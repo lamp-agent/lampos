@@ -170,6 +170,7 @@ func (s Service) Synthesize(ctx context.Context, q evo.SynthesisRequest) (evo.Sy
 	}
 	priorSlots := (max(q.Generation, 1) - 1) * policy.CandidateCount
 	checkContent := q.BusinessFeedbackReasons["incorrect_briefing"] > 0
+	hasBusinessChecks := false
 	iteration := slices.Clone(q.Iteration[:min(len(q.Iteration), priorSlots)])
 	for i := range iteration {
 		iteration[i].Change = scrub(iteration[i].Change, 512)
@@ -184,6 +185,7 @@ func (s Service) Synthesize(ctx context.Context, q evo.SynthesisRequest) (evo.Sy
 					return out, api.ErrInvalid
 				}
 				event := samples[index].SyntheticEvent != ""
+				hasBusinessChecks = hasBusinessChecks || row.BusinessStateFailures != nil
 				if !row.ValidToolFailures() || !row.ValidBriefingFailures() || row.ToolCallFailures != nil && event ||
 					row.EventDecisionFailures != nil && !event || (row.BriefingContentFailures != nil) != (checkContent && event) {
 					return out, api.ErrInvalid
@@ -220,6 +222,9 @@ func (s Service) Synthesize(ctx context.Context, q evo.SynthesisRequest) (evo.Sy
 	}
 	if checkContent {
 		system += "\nbriefing_content_failures counts [baseline, candidate] trials where an expected notification was published with incorrect content. These counts exclude decision errors. Zero does not establish that a notification was sent. Improve the message while preserving correct notification decisions."
+	}
+	if hasBusinessChecks {
+		system += "\nbusiness_state_failures and business_effects_failures count [baseline, candidate] trials with an incorrect final state and mismatched side effects respectively. Both can fail on the same trial even when every tool call matched. Check whether a dependent action needs to wait for a prior result."
 	}
 	if q.BusinessFeedbackCount > 0 {
 		system += businessInstruction

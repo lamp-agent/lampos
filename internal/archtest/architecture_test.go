@@ -31,7 +31,7 @@ var commands = map[string][]string{
 	"lamp-guest-relay": {"computer/security/egress", "pkg/lifecycle", "pkg/telemetry"},
 	"lamp-edge":        {"api", "api/edge", "pkg/identity", "computer/edge/exec", "computer/edge/transport", "computer/edge/workspace", "pkg/telemetry", "pkg/lifecycle"},
 	"lamp-mcp-worker":  {"pkg/lifecycle", "pkg/telemetry", "pkg/fault"},
-	"lamp-eval":        {"api", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "internal/evalhost", "providers", "pkg/lifecycle", "pkg/telemetry"},
+	"lamp-eval":        {"api", "api/evolution", "api/specialists", "benchmarks/specialists", "api/hands", "benchmarks/adapters/gaia", "benchmarks/adapters/longmemeval", "benchmarks/adapters/osworld", "benchmarks/adapters/swebench", "benchmarks/adapters/taubench", "benchmarks/lamp-personal-bench", "computer/hands", "eval", "eval/graders", "eval/replay", "eval/runner", "eval/storage", "internal/evalhost", "providers", "pkg/lifecycle", "pkg/telemetry"},
 	"lampd":            {"gateway", "app", "computer/hands", "internal/evolved"},
 }
 

@@ -199,6 +199,12 @@ export function feedbackBreakdown(total: number, raw: unknown) {
 export function explainOutcome(reason: string, decision?: EventDecision, expectNoCalls = false) {
   switch (reason) {
     case diagnosisReason: return distinctConversationHelp;
+    case "canary business outcome regression: duplicate":
+      return "The app reported a duplicate action on the candidate. 业务方确认候选版本重复执行了操作。";
+    case "canary business outcome regression: unintended":
+      return "The app reported an unintended action on the candidate. 业务方确认候选版本执行了非预期操作。";
+    case "canary business outcome regression: failure_rate":
+      return "The candidate exceeded the allowed business failure rate. 候选版本的业务失败率增幅超过策略上限。";
     case "canary briefing content regression exceeded policy: incorrect_briefing":
       return "The candidate’s briefing content error rate increased beyond the allowed margin. 候选版本的简报正文错误率增幅超过策略上限。";
     case "step_limit_exceeded": return "The run exceeded the step limit.";
@@ -208,6 +214,7 @@ export function explainOutcome(reason: string, decision?: EventDecision, expectN
     case "json_schema_mismatch": return "The reply did not match the JSON Schema. 回答不符合预期结构。";
     case "required_text_missing": return "The reply was missing the required phrase.";
     case "incomplete_trajectory": return "The run did not record enough steps to verify the result.";
+    case "business_outcome_mismatch": return "Check the simulated final state and effect counts. 业务终态或副作用次数未达到预期。";
     case "tool_calls_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected." :
       "The tool calls did not match the expected turns, names, arguments or stage order.";
     case "tool_and_answer_mismatch": return expectNoCalls ? "The agent proposed a tool call when none was expected and the final answer failed its check." :

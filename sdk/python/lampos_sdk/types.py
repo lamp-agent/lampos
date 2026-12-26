@@ -11,6 +11,8 @@ FeedbackReason = Literal["incorrect_answer", "wrong_tool", "missed_context", "in
 FEEDBACK_REASONS: tuple[FeedbackReason, ...] = get_args(FeedbackReason)
 BusinessFeedbackReason = Literal[FeedbackReason, "false_positive", "false_negative", "incorrect_briefing"]
 BUSINESS_FEEDBACK_REASONS: tuple[BusinessFeedbackReason, ...] = get_args(BusinessFeedbackReason)
+BusinessOutcome = Literal["succeeded", "failed", "duplicate", "unintended", "human_handoff"]
+BUSINESS_OUTCOMES: tuple[BusinessOutcome, ...] = get_args(BusinessOutcome)
 
 
 class AccessTokens(TypedDict):
@@ -327,9 +329,24 @@ class TrialBriefings(TypedDict):
     candidate: TrialBriefingCounts
 
 
+class TrialOutcomeCounts(TypedDict):
+    succeeded: int
+    failed: int
+    duplicate: int
+    unintended: int
+    human_handoff: int
+    pending: int
+
+
+class TrialOutcomes(TypedDict):
+    baseline: TrialOutcomeCounts
+    candidate: TrialOutcomeCounts
+
+
 class _TrialSessions(TypedDict, total=False):
     feedback: TrialFeedback
     briefings: TrialBriefings
+    outcomes: TrialOutcomes
     business_traffic: bool
     deadline: str
     archived: bool

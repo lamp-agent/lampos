@@ -3,6 +3,8 @@ import { ArrowDownRight, ArrowUpRight, Check, ChevronDown, X, CircleAlert } from
 import { api } from "../../lib/gateway";
 import { EventEvidence } from "./EventEvidence";
 import { SchemaFields } from "./SchemaFields";
+import { ExpectedState } from "./StateFields";
+import { stateChanged, validStateReceipt } from "./businessState";
 import { continuationLabel, eventDecisionChanged, eventDecisionLabel, explainOutcome, modelDifference, modelLabel, pairedGrades, schemaChanged, schemaGrade } from "./creatorSignals";
 import { changedTurns, graderLabels, turnOutcome, validTurnReceipt, type TurnCheck } from "./followups";
 import { toolCountsChanged, toolReceipt, validToolReceipt, type ToolCall } from "./offlineTools";
@@ -29,7 +31,7 @@ function Receipt({ row }: { row: Result }) {
 function ExpectedCalls({ rows }: { rows: ToolCall[] }) {
   return <ol className="studio-expected" aria-label="Expected tool calls">
     {rows.map((call,i) => <li key={i}>
-      <strong>Turn {call.turn}{call.stage !== undefined && " · Stage " + call.stage} · <code>{call.name}</code></strong>
+      <strong>Call {i+1} · Turn {call.turn}{call.stage !== undefined && " · Stage " + call.stage} · <code>{call.name}</code></strong>
       <div className="studio-grid">
         <div><small>Expected arguments</small><pre>{call.arguments}</pre></div>
         <div><small>Simulated result</small><pre>{call.result}</pre></div>
@@ -80,6 +82,14 @@ function CaseOutput({ label, row, expectedCalls, event, schema }: { label: strin
         {calls.premature !== undefined && <span>Premature proposals · {calls.premature}</span>}
       </>}
     </div> : expectedCalls !== undefined && <small>Tool counts unavailable</small>}
+    {row.state_matched !== undefined && <div className="studio-turn-outcomes" aria-label={label+" business outcome"}>
+      <span data-outcome={row.state_matched ? "PASSED" : "FAILED"}>
+        Final state · {row.state_matched ? "Matched" : "Failed"}
+      </span>
+      <span data-outcome={row.effects_matched ? "PASSED" : "FAILED"}>
+        Effects · {row.effects_matched ? "Matched" : "Failed"}
+      </span>
+    </div>}
     {continuation && <small className="studio-receipt">{continuation}</small>}
     {row.error_code && <p className="studio-failure">{explainOutcome(row.error_code,row.event_decision,expectedCalls === 0)}</p>}
     <Receipt row={row}/>
@@ -133,6 +143,7 @@ function CaseDelta({ current, previous }: { current: Result; previous?: Result }
   if (current.status === previous.status) return <>
     {!!changedTurns(current,previous) && <span>Reply checks changed</span>}
     {toolCountsChanged(current,previous) && <span>Tool counts changed</span>}
+    {stateChanged(current,previous) && <span>Business outcome changed</span>}
     {eventDecisionChanged(current,previous) && <span>Briefing decision changed</span>}
     {schemaChanged(current,previous) && <span>Schema result changed</span>}
   </>;
@@ -179,6 +190,9 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
               !validTurnReceipt(row,test.turn_checks) || (row.status === "PASSED" && row.failed_turns?.length)) {
             throw new Error("The case results do not match this test set.");
           }
+          if (!validStateReceipt(row,test.state_check !== undefined)) {
+            throw new Error("Business outcome scores are missing or inconsistent. Refresh before comparing versions.");
+          }
           if (!validToolReceipt(row,test)) {
             throw new Error("Tool counts unavailable or inconsistent. This report cannot be scored or compared.");
           }
@@ -200,13 +214,14 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
     return previous && !modelDifference(row,previous);
   });
   const changedCalls = comparable?.filter(row => toolCountsChanged(row,compare(row))).length;
+  const changedOutcomes = comparable?.filter(row => stateChanged(row,compare(row))).length;
   const changedDecisions = comparable?.filter(row => eventDecisionChanged(row,compare(row))).length;
   const changedSchemas = comparable?.filter(row => schemaChanged(row,compare(row))).length;
   const changedReplies = comparable?.reduce((count,row) => count + changedTurns(row,compare(row)),0);
   const displayed = rows.filter(row => filter === "failures" ? row.status !== "PASSED" :
     filter === "changes" && baseline ? compare(row)?.status !== row.status ||
       toolCountsChanged(row,compare(row)) || eventDecisionChanged(row,compare(row)) || schemaChanged(row,compare(row)) ||
-      changedTurns(row,compare(row)) > 0 : true);
+      stateChanged(row,compare(row)) || changedTurns(row,compare(row)) > 0 : true);
   return <section aria-label="Run evidence" className="studio-report">
     <div className="studio-grid">
       <label>Evaluation run<select aria-label="Evaluation run" value={job.job_id} onChange={e => select(e.target.value)}>
@@ -224,6 +239,7 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
       {changes.uncertain < rows.length && <p>Matching settings · {changes.fixed} fixed · {changes.regressed} regressed · {changes.unchanged} unchanged</p>}
       {!!changedReplies && <p>Reply checks changed on {changedReplies} {changedReplies === 1 ? "turn" : "turns"}.</p>}
       {!!changedCalls && <p>Tool call counts changed in {changedCalls} {changedCalls === 1 ? "case" : "cases"}.</p>}
+      {!!changedOutcomes && <p>Business outcomes changed in {changedOutcomes} {changedOutcomes === 1 ? "case" : "cases"}.</p>}
       {!!changedDecisions && <p>Briefing decisions changed in {changedDecisions} {changedDecisions === 1 ? "case" : "cases"}.</p>}
       {!!changedSchemas && <p>Final schema checks changed in {changedSchemas} {changedSchemas === 1 ? "case" : "cases"}.</p>}
       {!!changes.uncertain && <p className="studio-uncertain">The model, reasoning effort or continuation mode differs or is unavailable in {changes.uncertain} of {rows.length} cases.
@@ -256,6 +272,8 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
             <strong>{row.id}</strong>
             {event && <span>{eventDecisionLabel(row.event_decision)}</span>}
             {!!row.failed_turns?.length && <span className="studio-regressed">{row.failed_turns.length === 1 ? "Turn " : "Turns "}{row.failed_turns.join(", ")} failed</span>}
+            {row.state_matched === false && <span className="studio-regressed">State mismatch</span>}
+            {row.effects_matched === false && <span className="studio-regressed">Effect count mismatch</span>}
             <CaseDelta current={row} previous={previous}/><ChevronDown size={15}/></summary>
           <div className="studio-case-body">
             <small>Scoring · {test?.expect_suppressed ? "Decision only" : graderLabels[test?.grader || "exact"]}{test?.must_pass && " · Required"} · Priority {test?.priority ?? 1}
@@ -279,6 +297,7 @@ export function RunEvidence({ path, jobs, job, select, onProgress }: {
             {expectedCalls !== undefined && <>
               {test?.expect_no_tool_calls ? <strong>Expected no tool calls on any turn · <span lang="zh-CN">全程不调用工具</span></strong>
                 : test?.tool_calls && <ExpectedCalls rows={test.tool_calls}/>}
+              {test?.state_check && <ExpectedState check={test.state_check}/>}
               {test?.tool_calls?.some(call => call.stage !== undefined) && <small>
                 Premature proposals are unexpected calls that exactly matched a later stage before it opened.
                 {" "}<span lang="zh-CN">提前提案指精确匹配尚未开放的后续阶段的调用，已计入意外调用。</span>

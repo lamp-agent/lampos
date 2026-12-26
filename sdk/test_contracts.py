@@ -216,6 +216,36 @@ def verify_trial_feedback(agent, fixtures):
             raise AssertionError(f"Invalid trial feedback accepted by the Agent API schema: {invalid}")
 
 
+def verify_business_outcomes(agent, fixtures):
+    def validator(schema):
+        return jsonschema.Draft202012Validator({"components": agent["components"], "allOf": [schema]})
+
+    suite = validator({"$ref": "#/components/schemas/AgentSuiteCase"})
+    case = fixtures["stateCase"]
+    suite.validate(case)
+    suite.validate({**fixtures["toolStageCases"][0], "state_check": fixtures["auditStateCheck"]})
+    unstaged = [{k: v for k, v in call.items() if k != "stage"} for call in case["tool_calls"]]
+    if suite.is_valid({**case, "tool_calls": unstaged}) or suite.is_valid({k: v for k, v in case.items() if k != "tool_calls"}):
+        raise AssertionError("A state check requires staged tool calls")
+    op = agent["paths"]["/runs/{run_id}/business-outcome"]["post"]
+    if op["security"] != [{"appKey": [], "appOwner": []}] or not {"204", "409"} <= op["responses"].keys():
+        raise AssertionError("Business outcome requires app credentials and an idempotent receipt")
+    body = validator(op["requestBody"]["content"]["application/json"]["schema"])
+    if set(agent["components"]["schemas"]["BusinessOutcome"]["enum"]) != set(fixtures["businessOutcomes"]):
+        raise AssertionError("Update both SDKs to support the published business outcomes")
+    for value in fixtures["businessOutcomes"]:
+        body.validate({"outcome": value})
+    if any(body.is_valid(bad) for bad in ({}, {"outcome": "pending"}, {"outcome": "failed", "text": "private"})):
+        raise AssertionError("Invalid business outcome accepted")
+    campaign = fixtures["campaigns"][0]
+    trial = {**campaign["trial"], "outcomes": fixtures["trialOutcomes"]}
+    check = validator({"$ref": "#/components/schemas/EvolutionCampaign"})
+    check.validate({**campaign, "trial": trial})
+    for bad in ({**trial, "outcomes": {}}, {**trial, "business_traffic": False}):
+        if check.is_valid({**campaign, "trial": bad}):
+            raise AssertionError("Invalid outcome counts accepted")
+
+
 def verify_event_assessments(agent, fixtures):
     """Check the distinction between missing reports, null rates and measured zeros."""
     paths = agent["paths"]
@@ -337,6 +367,7 @@ def verify_contracts():
     verify_tool_restraint(agent, fixtures)
     verify_tool_stages(agent, fixtures)
     verify_trial_feedback(agent, fixtures)
+    verify_business_outcomes(agent, fixtures)
     verify_event_assessments(agent, fixtures)
     verify_schema_grading(agent, fixtures)
     statuses = docs["gateway.yaml"]["components"]["schemas"]["Run"]["properties"]["status"]["enum"]

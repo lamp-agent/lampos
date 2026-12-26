@@ -98,7 +98,7 @@ func (p trialPlan) observedFailures(id string, r receipt) (got evo.FeedbackGate)
 	if strings.Contains(r.Fixtures[id], "F") {
 		got |= evo.RequireWrongTool | evo.RequireIncompleteTask
 	}
-	if strings.Contains(r.Schemas[id], "F") {
+	if strings.Contains(r.Schemas[id], "F") || strings.Contains(r.BusinessState[id], "F") || strings.Contains(r.BusinessEffects[id], "F") {
 		got |= evo.RequireIncompleteTask
 	}
 	if strings.Contains(r.Answers[id], "F") {

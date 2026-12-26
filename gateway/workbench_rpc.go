@@ -39,6 +39,7 @@ type workbenchRequest struct {
 	ClearQueue              bool                      `json:",omitempty"`
 	FeedbackReason          api.FeedbackReason        `json:",omitempty"`
 	BriefingReview          api.BriefingReview        `json:",omitzero"`
+	BusinessOutcome         api.BusinessOutcome       `json:",omitzero"`
 	InboxStatus             string                    `json:",omitempty"`
 	ExpectedActionHash      string                    `json:",omitempty"`
 	ItemID                  string                    `json:",omitempty"`
@@ -114,10 +115,10 @@ func (s *service) workbench(ctx context.Context, q workbenchRequest) (workbenchR
 }
 
 // Neither the legacy stream nor the neutral Agent API can expose a room
-// participant's vote, its reason, or which run it concerned. Preserve cursors.
+// participant's vote, the backend's outcome, or their run. Preserve cursors.
 func hideFeedback(events []store.RunEvent) {
 	for i, event := range events {
-		if event.Type == "agent.feedback.negative" {
+		if event.Type == "agent.feedback.negative" || event.Type == api.BusinessOutcomeEvent {
 			events[i] = store.RunEvent{Seq: event.Seq, Type: "agent.stream.cursor"}
 		}
 	}
@@ -151,7 +152,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	if strings.HasPrefix(q.Owner.TenantID, "app.") {
 		var runID string
 		switch q.Action {
-		case "interactive.hitl", "interactive.respond", "interactive.feedback", "interactive.briefing-review", "cancel":
+		case "interactive.hitl", "interactive.respond", "interactive.feedback", "interactive.briefing-review", "interactive.business-outcome", "cancel":
 			runID = q.ID
 		case "interactive.edit", "interactive.delete", "interactive.promote":
 			runID = q.ItemID
@@ -166,12 +167,15 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 			}
 			ctx = api.WithInitiatingParticipant(ctx, participant)
 			if runID != "" {
-				if q.Action == "interactive.briefing-review" {
-					// The writer checks current room membership and the original
-					// subscriber in the same transaction as the immutable review.
+				if q.Action == "interactive.briefing-review" || q.Action == "interactive.business-outcome" {
+					// The writer checks the room, initiating actor and enrollment
+					// in the same transaction as the immutable receipt.
 					db, ok := s.runs.(*store.Postgres)
 					if !ok {
 						return out, api.ErrForbidden
+					}
+					if q.Action == "interactive.business-outcome" {
+						return out, db.RecordBusinessOutcome(ctx, q.Owner, runID, q.BusinessOutcome)
 					}
 					return out, db.ReviewBriefing(ctx, q.Owner, runID, q.BriefingReview)
 				}

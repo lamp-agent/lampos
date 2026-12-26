@@ -348,6 +348,7 @@ func (s *service) guardAppRoute(r *http.Request, p *appPrincipal) error {
 			"GET " + agentAPIPrefix + "/triggers/{trigger_id}", "DELETE " + agentAPIPrefix + "/triggers/{trigger_id}",
 			"POST " + agentAPIPrefix + "/triggers/{trigger_id}/events", eventStatusRoute,
 			"POST " + agentAPIPrefix + "/runs/{run_id}/briefing-review",
+			"POST " + agentAPIPrefix + "/runs/{run_id}/business-outcome",
 			"GET " + memoryStudioPrefix + "/core", "PUT " + memoryStudioPrefix + "/core",
 			"GET " + memoryStudioPrefix + "/items", "POST " + memoryStudioPrefix + "/items",
 			"DELETE " + memoryStudioPrefix + "/items/{memory_id}",

@@ -355,6 +355,11 @@ func (p *Postgres) ListRunEvents(ctx context.Context, o api.Scope, session strin
 			return nil, pgError(err)
 		}
 		e.Data = json.RawMessage(data)
+		// Only the rollout aggregate reads the backend attestation. Journal
+		// consumers (including replay and harvest) see an opaque cursor.
+		if e.Type == api.BusinessOutcomeEvent {
+			e = contracts.RunEvent{Seq: e.Seq, Type: "agent.stream.cursor"}
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()

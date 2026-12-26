@@ -166,7 +166,7 @@ Content-Type: application/json
 | 逐事件查询并核验复核资格 | `client.get_event_status(trigger_id, external_event_id=event_id, include_review=True)` | `await client.getEventStatus(triggerId, eventId, {includeReview: true})` |
 | 按批次复核 | `client.review_briefing(run_id, expected_decision=expected)` | `await client.reviewBriefing(runId, expected)` |
 
-[平台](../harness/store/briefing_review.go)核对原参与者和实际提交的运行结果。首次复核要求基线仍是当前发布版本，或原业务灰度仍在进行。首次成功与授权有效时的同值重试均返回 204。并发重试只记一次。改选、运行尚未完成或试验结束后首次提交可能返回 409。其他参与者和机器人不能代评。
+[平台](../harness/store/pgstore/briefing_review.go)核对原参与者和实际提交的运行结果。首次复核要求基线仍是当前发布版本，或原业务灰度仍在进行。首次成功与授权有效时的同值重试均返回 204。并发重试只记一次。改选、运行尚未完成或试验结束后首次提交可能返回 409。其他参与者和机器人不能代评。
 
 | 人工期望 | 实际发布 | 实际静默 |
 | --- | --- | --- |
@@ -195,7 +195,7 @@ Content-Type: application/json
 | `incomplete_task` | 任务未完成 | 工具调用、末轮 JSON Schema 或任一中间检查失败 |
 | `slow_response` | 响应太慢 | 只作诊断提示，离线耗时不能证明客户当时的等待原因 |
 
-[首次受理的反馈](../harness/store/friction_feedback.go)确定分类。相同原因重试或省略原因重试均返回 204，原分类不变。改成另一个原因，或给原本未分类的票补填原因，会返回 409。204 只说明平台接受了该票或识别了重试。用户可以在运行结束前投票，调度器等到有合格的终态结果才计入，取消的运行不计。
+[首次受理的反馈](../harness/store/contracts/friction_feedback.go)确定分类。相同原因重试或省略原因重试均返回 204，原分类不变。改成另一个原因，或给原本未分类的票补填原因，会返回 409。204 只说明平台接受了该票或识别了重试。用户可以在运行结束前投票，调度器等到有合格的终态结果才计入，取消的运行不计。
 
 ### 哪些反馈可以自动建案
 
@@ -233,6 +233,15 @@ Content-Type: application/json
 [多代演化](RSI_ITERATION.md)使用失败训练样本、可选纠正与往代修复和回退统计。标准答案与保留样本用于独立验收。相同候选不应反复占用评分预算。达到门槛后按授权进入审批或自动灰度。
 
 ### 业务灰度分别检查哪些门槛
+
+**业务结果验收**以活动锁定的题集为准。只要有一道题配置了 [`state_check`](CREATOR_EVAL.md#核对最终状态和副作用)，基线和候选两组所有入组的真人对话任务都要核对，包括普通问答。个人会话和没有这类题的活动沿用原规则。先升级 Gateway、Runtime、演化服务及其余读写端，再发布新题集。已有 0041 数据库无需新增迁移。
+
+业务后端用原应用、用户和真人参与者身份，在活动进行中调用 `POST /v1/agent-api/runs/{run_id}/business-outcome`，只传 `{"outcome":"succeeded"}` 这样的最终结论。以订单、库存和通知记录为准，等结果确定再提交。首次写入和同值重试返回 204，改报其他结果返回 409。详见[双 SDK 示例](../sdk/README.md#check-the-final-state-and-count-side-effects)。
+
+- `COMPLETED` 可以上报自主完成 `succeeded`、失败 `failed`、重复执行 `duplicate`、非预期动作 `unintended` 或人工接手 `human_handoff`。只有自主完成计为成功。
+- 执行器领取后取消，或留下工具意图、派发或调用记录后中断，仍要核对，且只能报非成功结果。纯排队取消排除，无工具活动的失败和隔离自动计失败。
+- 从 `trial.outcomes.baseline` 和 `trial.outcomes.candidate` 查看五类结果及 `pending`。任一组有待核对任务或候选未取得一次自主成功，都不能晋升。候选出现重复或非预期动作，下次灰度判定直接回滚，即使样本数尚不足。回滚版本无法撤销已发出的通知或已完成的交易。
+- 持续进流量可能使 `pending` 长期无法归零。先用小范围业务应用试用，在截止前暂停向该试验应用提交新任务，结清存量回执，保留有限的 `max_canary_days`。撤销应用授权会终止活动。
 
 [个人灰度](../evolution/storage/trial.go)生效且未过期时，创建者可以调用 `POST /agents/{agent_id}/evolution/{campaign_id}/start-trial` 创建或复用两个独立任务，分别试用基线和候选。该操作保留主会话，不自动发起推理。业务灰度拒绝这个入口，个人试用不能补足业务样本。业务新房间按稳定分桶分配，已有未分配房间在首次合格运行时固定到基线，仍有效的旧分配继续生效。设置 `max_canary_days` 后，到期仍无法作出决定会回滚。
 

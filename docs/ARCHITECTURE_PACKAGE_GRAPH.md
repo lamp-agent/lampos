@@ -13,7 +13,7 @@ The closure includes the entry point itself and the union of dependencies across
 | `lamp-app` | 6 | 31 |
 | `lamp-computerd` | 6 | 41 |
 | `lamp-edge` | 8 | 23 |
-| `lamp-eval` | 20 | 126 |
+| `lamp-eval` | 21 | 126 |
 | `lamp-evolved` | 5 | 120 |
 | `lamp-gateway` | 1 | 109 |
 | `lamp-guest-relay` | 3 | 16 |
@@ -43,7 +43,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 
 ## Direct production edges
 
-166 production packages and 897 distinct internal edges. A dash denotes an empty dependency set.
+166 production packages and 898 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `cmd/lamp-app` | yes | `app`, `pkg/identity`, `pkg/lifecycle`, `pkg/resilience/defcon`, `pkg/resilience/host`, `pkg/telemetry` |
 | `cmd/lamp-computerd` | yes | `computer/cluster`, `computer/hands`, `pkg/lifecycle`, `pkg/resilience/defcon`, `pkg/resilience/host`, `pkg/telemetry` |
 | `cmd/lamp-edge` | yes | `api`, `api/edge`, `computer/edge/exec`, `computer/edge/transport`, `computer/edge/workspace`, `pkg/identity`, `pkg/lifecycle`, `pkg/telemetry` |
-| `cmd/lamp-eval` | yes | `api`, `api/hands`, `api/specialists`, `benchmarks/adapters/gaia`, `benchmarks/adapters/longmemeval`, `benchmarks/adapters/osworld`, `benchmarks/adapters/swebench`, `benchmarks/adapters/taubench`, `benchmarks/lamp-personal-bench`, `benchmarks/specialists`, `computer/hands`, `eval`, `eval/graders`, `eval/replay`, `eval/runner`, `eval/storage`, `internal/evalhost`, `pkg/lifecycle`, `pkg/telemetry`, `providers` |
+| `cmd/lamp-eval` | yes | `api`, `api/evolution`, `api/hands`, `api/specialists`, `benchmarks/adapters/gaia`, `benchmarks/adapters/longmemeval`, `benchmarks/adapters/osworld`, `benchmarks/adapters/swebench`, `benchmarks/adapters/taubench`, `benchmarks/lamp-personal-bench`, `benchmarks/specialists`, `computer/hands`, `eval`, `eval/graders`, `eval/replay`, `eval/runner`, `eval/storage`, `internal/evalhost`, `pkg/lifecycle`, `pkg/telemetry`, `providers` |
 | `cmd/lamp-evolved` | no | `api/evolution/controlrpc`, `internal/evolved`, `pkg/identity`, `pkg/lifecycle`, `pkg/telemetry` |
 | `cmd/lamp-gateway` | no | `gateway` |
 | `cmd/lamp-guest-relay` | no | `computer/security/egress`, `pkg/lifecycle`, `pkg/telemetry` |

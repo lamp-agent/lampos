@@ -31,8 +31,13 @@ type businessFixture struct {
 
 func newBusinessFixture(t *testing.T) businessFixture {
 	t.Helper()
+	return newBusinessFixtureWithTools(t, []api.RemoteToolSpec{})
+}
+
+func newBusinessFixtureWithTools(t *testing.T, tools []api.RemoteToolSpec) businessFixture {
+	t.Helper()
 	ctx, db := t.Context(), privateDatabase(t)
-	s, a := NewPostgres(db), seedAgent(t, db)
+	s, a := NewPostgres(db), seedAgentWithTools(t, db, tools)
 	repo := store.NewPostgres(db)
 	catalog := repo.AgentRegistry()
 	policy := wire.Policy{Enabled: true, Mode: wire.SuggestOnly, AllowedTargets: []string{wire.Prompt}, CanaryTrafficPct: 50, MinCanaryRuns: 1, MaxTokenGrowthPct: 1000, MaxLatencyGrowthPct: 1000, SignalThreshold: 1}
@@ -158,7 +163,8 @@ func TestBusinessCanaryBoundRoomsAndRevocation(t *testing.T) {
 	rows, err := s.List(ctx, a.scope, a.agent)
 	if err != nil || len(rows) != 1 || rows[0].Trial == nil || !rows[0].Trial.BusinessTraffic ||
 		rows[0].Trial.Feedback == nil || *rows[0].Trial.Feedback != (wire.ConversationFeedbackTrial{}) ||
-		rows[0].Trial.BaselineRuns != 1 || rows[0].Trial.CandidateRuns != 1 || rows[0].Trial.BaselineSessionID != "" || rows[0].Trial.Briefings != nil {
+		rows[0].Trial.BaselineRuns != 1 || rows[0].Trial.CandidateRuns != 1 || rows[0].Trial.BaselineSessionID != "" ||
+		rows[0].Trial.Briefings != nil || rows[0].Trial.Outcomes != nil {
 		t.Fatalf("incorrect cohort totals: %+v, %v", rows, err)
 	}
 	var receipts int

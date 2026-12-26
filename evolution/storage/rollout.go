@@ -392,6 +392,7 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	conversations.Outcomes = req.outcomes
 	verdict, err := conversations.Decide(c.Policy, req.briefings, req.chat)
 	if err != nil {
 		return false, err
@@ -430,6 +431,9 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 	}
 	if verdict.Regression != "" {
 		reason = "canary feedback rate exceeded policy: " + string(verdict.Regression)
+	}
+	if verdict.BusinessRegression != "" {
+		reason = "canary business outcome regression: " + verdict.BusinessRegression
 	}
 	if _, err = s.switchRollout(ctx, tx, c, action); errors.Is(err, errPromotionEvidence) {
 		reason = "promotion evidence could not be verified"

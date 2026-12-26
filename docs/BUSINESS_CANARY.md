@@ -91,7 +91,7 @@ The [feedback contract](../api/feedback.go) accepts one optional reason.
 
 Send `{"rating":"negative"}` if the participant gives no category. Omit
 `reason` entirely. Empty strings, JSON null, free text and extra fields
-are invalid. The [first accepted vote](../harness/store/friction_feedback.go)
+are invalid. The [first accepted vote](../harness/store/contracts/friction_feedback.go)
 fixes the category, including an unclassified vote. HTTP 204 covers the
 first submission, a retry with the same reason and a retry without a
 reason. HTTP 409 means the caller tried to change or add a reason. The
@@ -176,7 +176,7 @@ server. Pass the expectation the human selected.
 | Send a briefing | `{"expected_decision":"publish"}` | `false_negative` |
 | Stay silent | `{"expected_decision":"suppress"}` | `false_positive` |
 
-The [first review](../harness/store/briefing_review.go) requires the
+The [first review](../harness/store/pgstore/briefing_review.go) requires the
 current baseline or the original active canary. It and identical retries
 return 204 while access remains authorized. A changed decision, unfinished
 run or first review after the trial closes can return 409. The service
@@ -303,6 +303,48 @@ publish new synthetic cases. The original votes stay consumed.
 
 Use the [0041 maintenance window](UPGRADE_0041.md). Upgrade all campaign
 readers, workers and rollout verifiers before restarting the scheduler. Existing campaigns keep their original rules.
+
+## Verify business outcomes
+
+One [state check](../sdk/README.md#check-the-final-state-and-count-side-effects)
+in the pinned suite enables this gate for **every enrolled human conversation
+run in both arms** of a business canary. This includes ordinary questions
+in mixed suites. Personal trials and suites without a state check keep the
+previous rules. Deploy compatible readers and workers before publishing
+these cases. The existing 0041 schema supports the new receipts.
+
+Reconcile the order, inventory and notification records on the application
+server. Use the same app key, user and initiating human actor to send
+`POST /v1/agent-api/runs/{run_id}/business-outcome` during the active trial.
+Send only the disposition, for example `{"outcome":"duplicate"}`. Keep the
+underlying records in your own service. The application attests to a result.
+LampOS has no direct access to the application's records.
+
+| Run | Required handling |
+| --- | --- |
+| Completed | Report `succeeded`, `failed`, `duplicate`, `unintended` or `human_handoff`. |
+| Canceled after claim, or interrupted with tool intent, dispatch or call evidence | Reconcile even if the run produced no reply. Only the four non-success values are accepted. |
+| Failed or quarantined without tool evidence | Counted as failed automatically. |
+| Canceled before the first claim without tool activity | Excluded. |
+
+Wait for a definitive result. A new receipt or an authorized identical
+retry returns 204. A conflicting disposition or a first report outside
+the eligible trial returns 409. An authorized identical retry can still
+succeed after the campaign closes. [See the HTTP contract](../api/openapi/v1/agent-api.yaml).
+
+`trial.outcomes.baseline` and `trial.outcomes.candidate` each contain
+the five counts plus `pending`. Only `succeeded` counts as autonomous success.
+Compare the non-success rate over settled runs under the normal sample
+and regression rules. Pending results in either arm and zero confirmed
+candidate successes prevent promotion. A candidate `duplicate` or
+`unintended` triggers rollback on the next watchdog decision regardless of
+sample size or outstanding results. Rollback cannot reverse external effects.
+
+Use a bounded trial audience. Continuous admissions can keep `pending`
+positive indefinitely. Before the deadline, pause new submissions through
+the trial app and reconcile outstanding runs. Keep the app authorized and
+set a finite `max_canary_days`. [The end-to-end exercise](../deploy/tests/creator_outcomes.py)
+checks both promotion and rollback after a deliberate delay in reporting.
 
 ## Compare negative ratings during a trial
 

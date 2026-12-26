@@ -117,7 +117,7 @@ func strictDocument(raw string) bool {
 	return scanDocument(raw, nil)
 }
 
-func scanDocument(raw string, validKey func(string) bool) bool {
+func scanDocument(raw string, validKey func(string, int) bool) bool {
 	if !utf8.ValidString(raw) || !json.Valid([]byte(raw)) || !validSurrogates(raw) {
 		return false
 	}
@@ -154,7 +154,7 @@ func scanDocument(raw string, validKey func(string) bool) bool {
 			if keys[depth-1] == nil {
 				keys[depth-1] = make(map[string]bool)
 			}
-			if keys[depth-1][name] || validKey != nil && !validKey(name) {
+			if keys[depth-1][name] || validKey != nil && !validKey(name, depth) {
 				return false
 			}
 			keys[depth-1][name] = true

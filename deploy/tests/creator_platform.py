@@ -18,6 +18,7 @@ import creator_briefings
 import creator_event_cases
 import creator_events
 import creator_feedback
+import creator_outcomes
 import creator_restraint
 import creator_schema
 import creator_stages
@@ -315,7 +316,7 @@ def category_regression(turn, campaign, runs, observed, winner, minimum):
 
 
 def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=None, compare_categories=False,
-             order_repair=None):
+             order_repair=None, duplicate=False):
     agent = env.agent_id
     schema = agent == creator_schema.AGENT
     studio = env.bff + "/agents/" + agent
@@ -389,6 +390,9 @@ def scenario(env, model, orders=None, *, turns=False, events=False, order_gap=No
     if order_repair:
         policy.update(signal_threshold=1, min_canary_runs=2)
         set_policy()
+        if order_repair is creator_outcomes:
+            creator_outcomes.verify(env, model, orders, business, evolution, ref, cases, run_job, duplicate)
+            return
         creator_feedback.verify_order_repair(order_repair, env, model, orders, business, evolution, ref, cases,
                                              run_job, compare_jobs)
         return
@@ -661,6 +665,9 @@ if __name__ == "__main__":
     for repair in (creator_restraint, creator_stages):
         with creator_tools.tool_stack(repair.OrderFixture) as (env, model, orders):
             scenario(env, model, orders, order_repair=repair)
+    for duplicate in (False, True):
+        with creator_tools.tool_stack(creator_outcomes.OrderFixture) as (env, model, orders):
+            scenario(env, model, orders, order_repair=creator_outcomes, duplicate=duplicate)
     # Each automatic campaign consumes its feedback and starts a 24-hour cooldown.
     for gap in creator_feedback.ORDER_GAPS:
         with creator_tools.tool_stack() as (env, model, orders):
