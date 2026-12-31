@@ -111,6 +111,37 @@ func TestPersonalTriggerSnapshots(t *testing.T) {
 	if err != nil || tr.Snapshot != nil || tr.Revision != 3 {
 		t.Fatalf("detach: %+v %v", tr, err)
 	}
+
+	// A disabled Gmail grant cannot degrade to an ordinary scheduled model
+	// request, nor can a suspended template silently switch to a new source.
+	spec.Snapshot = &pulse.Snapshot{Kind: pulse.SnapshotGmail, ConnectionID: account}
+	tr, err = s.Update(ctx, caller, tr.ID, tr.Revision, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE user_oauth_connections SET id=gen_random_uuid() WHERE id=$1`, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE triggers SET next_fire_at=clock_timestamp()-interval '1 second' WHERE id=$1`, tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := (Pulse{DB: db}).Tick(ctx); err != nil || stats.Fired != 0 {
+		t.Fatalf("queued a disabled read: %+v %v", stats, err)
+	}
+	list, err = s.List(ctx, caller, pulse.Filter{})
+	if err != nil || len(list) != 1 || list[0].PauseReason != pulse.PauseConnectionUnavailable || list[0].NextFireAt != nil || list[0].Revision != tr.Revision+1 {
+		t.Fatalf("wrong pause projection: %+v %v", list, err)
+	}
+	newTemplate := spec
+	newTemplate.Snapshot = &pulse.Snapshot{Kind: pulse.SnapshotCalendar, ConnectionID: newAccount(sid, "different", "google", events)}
+	if _, err := s.Update(ctx, caller, tr.ID, list[0].Revision, newTemplate); !errors.Is(err, api.ErrConflict) {
+		t.Fatalf("changed template on resume: %v", err)
+	}
+	spec.Snapshot.ConnectionID = newAccount(sid, "reconnected", "google", gmail)
+	tr, err = s.Update(ctx, caller, tr.ID, list[0].Revision, spec)
+	if err != nil || tr.PauseReason != "" || tr.NextFireAt == nil {
+		t.Fatalf("resume: %+v %v", tr, err)
+	}
 }
 
 func TestSnapshotMigrationRoundTrip(t *testing.T) {

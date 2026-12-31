@@ -263,6 +263,9 @@ func scan(r scanner) (t pulse.Trigger, err error) {
 	err = r.Scan(&t.ID, &t.SessionID, &t.AgentID, &t.Kind, &t.Instruction, &t.Cron, &t.Timezone, &t.MisfirePolicy, &t.MaxCatchupSeconds, &t.FireAt, &t.CoalesceWindowMS, &t.MaxBatchSize, &t.HMACSecretRef, &t.OperationID, &t.Status, &t.Revision, &t.NextFireAt, &t.CreatedAt, &t.UpdatedAt, &snapshot, &contextMode)
 	if err == nil && snapshot != nil {
 		err = json.Unmarshal(snapshot, &t.Snapshot)
+		if err == nil && t.Kind == pulse.Cron && t.Status == "ACTIVE" && t.NextFireAt == nil {
+			t.PauseReason = pulse.PauseConnectionUnavailable
+		}
 	}
 	if err == nil && t.Kind == pulse.EventStream && contextMode == pulse.ContextSessionMemory {
 		t.ContextMode = pulse.ContextSessionMemory
@@ -470,6 +473,11 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 		return t, pulse.ErrRevisionConflict
 	}
 	if t.Status != "ACTIVE" || spec.Kind != t.Kind || spec.AgentID != t.AgentID || spec.SessionID != t.SessionID || spec.OperationID != "" && spec.OperationID != t.OperationID {
+		return t, api.ErrConflict
+	}
+	// A client that omitted the snapshot must not accidentally resume a
+	// suspended read as an ordinary scheduled prompt with different tools.
+	if t.PauseReason != "" && (spec.Snapshot == nil || spec.Snapshot.Kind != t.Snapshot.Kind) {
 		return t, api.ErrConflict
 	}
 	snapshot, err := bindSnapshot(ctx, tx, c, spec)

@@ -50,7 +50,7 @@ func readPrepGrant(ctx context.Context, q calendarQuery, owner api.Scope, actor 
       AND i.target_account_label=w.account_label AND w.provider='google' AND w.status='ACTIVE' AND o.provider='google' AND o.status='ACTIVE'
       AND u.tenant_id=sha256(convert_to(i.tenant_id,'UTF8')) AND u.subject=i.user_id
       AND t.tenant_id=i.tenant_id AND t.user_id=i.user_id AND t.agent_id=i.agent_id AND t.actor_type='HUMAN' AND t.actor_id=t.user_id
-      AND t.status='ACTIVE' AND t.kind='CRON' AND t.snapshot->>'kind'='google_calendar_prep'
+      AND t.status='ACTIVE' AND t.next_fire_at IS NOT NULL AND t.kind='CRON' AND t.snapshot->>'kind'='google_calendar_prep'
       AND t.revision::text=i.draft_payload#>>'{calendar,revision}'
     FOR SHARE OF r,t,o,w,s,u FOR UPDATE OF i`,
 		owner.TenantID, owner.UserID, item.ItemID, actor.RunID, actor.LeaseEpoch, actor.SessionID, actor.DotID, actor.AgentVersion, actor.AgentID, item.ActionHash).Scan(&raw, &g.connection, &scopes, &g.expired)

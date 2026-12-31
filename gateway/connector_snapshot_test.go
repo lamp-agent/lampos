@@ -31,8 +31,9 @@ func (f snapshotTransport) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 type snapshotModel struct {
 	providers.Loopback
-	requests chan providers.ChatRequest
-	propose  *atomic.Bool
+	requests     chan providers.ChatRequest
+	propose      *atomic.Bool
+	beforeAnswer func(context.Context) error
 }
 
 func (m snapshotModel) Stream(ctx context.Context, req providers.ChatRequest, emit func(providers.ChatDelta) error) error {
@@ -40,6 +41,11 @@ func (m snapshotModel) Stream(ctx context.Context, req providers.ChatRequest, em
 	case m.requests <- req:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if m.beforeAnswer != nil {
+		if err := m.beforeAnswer(ctx); err != nil {
+			return err
+		}
 	}
 	if m.propose.Swap(false) {
 		return emit(providers.ChatDelta{ToolCalls: []providers.ToolCall{{
@@ -116,7 +122,7 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	var revoke, edit atomic.Bool
+	var revoke, edit, editDuringInference atomic.Bool
 	var activeTrigger atomic.Pointer[pulse.Trigger]
 	v.Client.Transport = snapshotTransport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -157,7 +163,19 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
-	model := snapshotModel{requests: make(chan providers.ChatRequest, 8), propose: new(atomic.Bool)}
+	model := snapshotModel{requests: make(chan providers.ChatRequest, 8), propose: new(atomic.Bool), beforeAnswer: func(ctx context.Context) error {
+		if !editDuringInference.Swap(false) {
+			return nil
+		}
+		tr := activeTrigger.Load()
+		spec := tr.Spec
+		spec.Instruction = "Edited while generating a briefing."
+		_, err := s.pulse.Update(ctx, pulse.Caller{Owner: studioOwner}, tr.ID, tr.Revision, spec)
+		if err != nil {
+			t.Error(err)
+		}
+		return err
+	}}
 	cfg := engine.Config{Store: repo, Durable: repo, Agents: s.agents, Primary: engine.DefaultPrimaryProfile(), Worker: engine.DefaultWorkerProfile(),
 		Tools: operationalTools{connectors: connectors.NewTools(v)}, RunPollInterval: 15 * time.Millisecond,
 		Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) { return model, nil },
@@ -277,10 +295,24 @@ func TestConnectorPulseSnapshot(t *testing.T) {
 	if len(model.requests) != 0 || calls.Load() != 4 {
 		t.Fatal("stale snapshot released after trigger edit")
 	}
+	// An account and instruction were valid when evidence reached inference,
+	// but the owner edited the subscription before the report was published.
+	editDuringInference.Store(true)
+	stale := fire(pulse.SnapshotCalendar)
+	wait(stale, store.RunFailed)
+	if len(model.requests) != 1 || calls.Load() != 5 {
+		t.Fatal("did not exercise the publication fence")
+	}
+	<-model.requests
+	var reports struct{ Items []api.ProactiveInboxItem }
+	client.request("GET", "/inbox?status=INFO_ONLY", "", nil, &reports, 200)
+	if len(reports.Items) != 2 {
+		t.Fatal("published a stale briefing")
+	}
 	// Revocation after the provider request fences the data before release.
 	revoke.Store(true)
 	wait(fire(pulse.SnapshotGmail), store.RunFailed)
-	if len(model.requests) != 0 || calls.Load() != 5 {
+	if len(model.requests) != 0 || calls.Load() != 6 {
 		t.Fatal("revoked snapshot reached model or was retried")
 	}
 }

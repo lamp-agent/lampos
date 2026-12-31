@@ -402,6 +402,11 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim contracts.Run, step 
 		}
 	}
 	if step.InboxItem != nil {
+		if locked.Origin == contracts.OriginProactiveCron {
+			if err := pgLockSnapshotPublication(ctx, tx, locked); err != nil {
+				return contracts.Run{}, err
+			}
+		}
 		item, err := contracts.PrepareInboxItem(locked, session, step)
 		if err != nil {
 			return contracts.Run{}, err

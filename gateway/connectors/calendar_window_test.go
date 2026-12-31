@@ -72,11 +72,35 @@ type prepTransport func(*http.Request) (*http.Response, error)
 
 func (f prepTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestCalendarPrepAllDayBoundaries(t *testing.T) {
+	const response = `{"timeZone":"America/New_York","items":[
+		{"id":"busy","status":"confirmed","start":{"date":"2026-03-08"},"end":{"date":"2026-03-09"}},
+		{"id":"too-soon","status":"confirmed","start":{"dateTime":"2026-03-09T04:10:00Z"},"end":{"dateTime":"2026-03-09T04:15:00Z"}},
+		{"id":"clear","status":"confirmed","start":{"dateTime":"2026-03-09T04:30:00Z"},"end":{"dateTime":"2026-03-09T05:00:00Z"}}
+	]}`
+	sender := Tools{providers: map[string]connectorProvider{"google": {ConnectorOAuthConfig: ConnectorOAuthConfig{Provider: "google", BaseURL: "https://www.googleapis.com"}}}}
+	sender.client = &http.Client{Transport: prepTransport(func(r *http.Request) (*http.Response, error) {
+		if !strings.Contains(r.URL.Query().Get("fields"), "timeZone") {
+			t.Fatal("missing calendar zone")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Request: r}, nil
+	})}
+	from := time.Date(2026, 3, 8, 6, 0, 0, 0, time.UTC)
+	slots, err := sender.calendarWindow(t.Context(), []byte("fixture-token"), "one", from, from.Add(24*time.Hour), func() error { return nil })
+	if err != nil || len(slots) != 3 {
+		t.Fatalf("calendar window: %v", err)
+	}
+	if slots[0].end.Sub(slots[0].start) != 23*time.Hour || slots[1].available(slots) || !slots[2].available(slots) {
+		t.Fatal("all-day conflict used a UTC date or a fixed 24-hour day")
+	}
+}
+
 func TestCalendarPrepIncompleteEvidence(t *testing.T) {
 	sender := Tools{providers: map[string]connectorProvider{"google": {ConnectorOAuthConfig: ConnectorOAuthConfig{Provider: "google", BaseURL: "https://www.googleapis.com"}}}}
 	for _, bad := range []string{
 		`{"items":[],"nextPageToken":"repeat"}`,
 		`{"items":null}`,
+		`{"items":[{"id":"unknown-zone","status":"confirmed","start":{"date":"2027-04-19"},"end":{"date":"2027-04-20"}}]}`,
 		`{"items":[{"id":"event","status":"confirmed","start":{"dateTime":"invalid"}}]}`,
 		`{"items":[{"status":"unknown"}]}`,
 	} {

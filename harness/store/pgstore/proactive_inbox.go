@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness/store/contracts"
@@ -11,6 +12,28 @@ import (
 )
 
 var _ contracts.ProactiveInboxStore = (*Postgres)(nil)
+
+// A scheduled account can be disconnected or rebound during inference.
+// Serialize publication with those changes, including the canonical assistant
+// event that shares this transaction. Regular cron runs have no snapshot.
+func pgLockSnapshotPublication(ctx context.Context, tx *sql.Tx, r contracts.Run) error {
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT r.input->>'snapshot_revision' IS NULL OR EXISTS (
+		SELECT FROM trigger_firings f JOIN triggers t ON t.id=f.trigger_id
+		JOIN user_oauth_connections c ON c.id=(t.snapshot->>'connection_id')::uuid
+		WHERE f.run_id=r.id AND t.tenant_id=$2 AND t.user_id=$3 AND t.session_id=r.session_id
+		 AND t.actor_type='HUMAN' AND t.actor_id=t.user_id AND t.kind='CRON'
+		 AND t.status='ACTIVE' AND t.next_fire_at IS NOT NULL
+		 AND t.revision::text=r.input->>'snapshot_revision'
+		 AND t.snapshot->>'kind' IN ('gmail_unread_counts','google_calendar_next_24h')
+		 AND c.user_id=r.user_id AND c.status='ACTIVE' AND c.provider='google'
+		FOR SHARE OF t,c
+	) FROM agent_runs r WHERE r.id=$1`, r.ID, r.Owner.TenantID, r.Owner.UserID).Scan(&allowed)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !allowed {
+		return api.ErrForbidden
+	}
+	return pgError(err)
+}
 
 func pgInsertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.ProactiveInboxItem) error {
 	return insertInbox(ctx, tx, owner, i, nil)
@@ -63,7 +86,7 @@ const pgInboxStatus = `CASE
     SELECT FROM triggers t
     JOIN user_oauth_connections o ON o.id=(t.snapshot->>'connection_id')::uuid AND o.status='ACTIVE'
     JOIN user_oauth_connections w ON w.id=(t.snapshot->>'prep_connection_id')::uuid AND w.status='ACTIVE'
-    WHERE t.id=(draft_payload#>>'{calendar,trigger_id}')::uuid AND t.status='ACTIVE'
+    WHERE t.id=(draft_payload#>>'{calendar,trigger_id}')::uuid AND t.status='ACTIVE' AND t.next_fire_at IS NOT NULL
       AND t.revision::text=draft_payload#>>'{calendar,revision}'
       AND t.snapshot->>'kind'='google_calendar_prep'
  ) THEN 'EXPIRED'
@@ -138,7 +161,8 @@ func (p *Postgres) DismissInboxItem(ctx context.Context, owner api.Scope, id str
 	}
 	i, err := scanInboxItem(p.db.QueryRowContext(ctx, `UPDATE proactive_inbox_items
 		SET status='DISMISSED', decided_at=clock_timestamp() WHERE `+pgInboxOwner+` AND item_id=$4
-		AND (status='INFO_ONLY' OR (status='PENDING_APPROVAL' AND expires_at > clock_timestamp())) RETURNING `+pgInboxCols,
+		AND (status='INFO_ONLY' OR (status='PENDING_APPROVAL' AND expires_at > clock_timestamp()
+		AND (`+pgInboxStatus+`)='PENDING_APPROVAL')) RETURNING `+pgInboxCols,
 		owner.TenantID, owner.UserID, contracts.TenantDigest(owner.TenantID), id))
 	if err == contracts.ErrNotFound {
 		if _, err := p.GetInboxItem(ctx, owner, id); err != nil {

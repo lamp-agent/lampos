@@ -107,13 +107,14 @@ func (c *Tools) calendarIdentity(ctx context.Context, token []byte, owner api.Sc
 func (c *Tools) calendarWindow(ctx context.Context, token []byte, id string, from, until time.Time, guard func() error) ([]calendarSlot, error) {
 	q := url.Values{"timeMin": {from.UTC().Format(time.RFC3339)}, "timeMax": {until.UTC().Format(time.RFC3339)},
 		"singleEvents": {"true"}, "maxResults": {"100"}, "orderBy": {"startTime"},
-		"fields": {"nextPageToken,items(id,status,eventType,transparency,recurringEventId,originalStartTime(date,dateTime),start(date,dateTime),end(date,dateTime),extendedProperties/private)"}}
+		"fields": {"timeZone,nextPageToken,items(id,status,eventType,transparency,recurringEventId,originalStartTime(date,dateTime),start(date,dateTime),end(date,dateTime),extendedProperties/private)"}}
 	var slots []calendarSlot
 	seen, pages := map[string]bool{}, map[string]bool{}
 	for page := 0; page < 5; page++ {
 		var data struct {
-			Items []calendarEvent `json:"items"`
-			Next  string          `json:"nextPageToken"`
+			Items    []calendarEvent `json:"items"`
+			Next     string          `json:"nextPageToken"`
+			TimeZone string          `json:"timeZone"`
 		}
 		if err := c.calendarRead(ctx, token, calendarEvents, q, guard, &data); err != nil {
 			return nil, err
@@ -121,6 +122,7 @@ func (c *Tools) calendarWindow(ctx context.Context, token []byte, id string, fro
 		if data.Items == nil || len(data.Items) > 100 {
 			return nil, api.ErrInvalid
 		}
+		var zone *time.Location
 		for _, event := range data.Items {
 			slot, err := event.slot(id)
 			if err != nil || seen[slot.key] {
@@ -128,6 +130,17 @@ func (c *Tools) calendarWindow(ctx context.Context, token []byte, id string, fro
 			}
 			if slot.key == "" {
 				continue
+			}
+			if slot.busy && slot.allDay {
+				// An all-day event can fall on the *next* local day of a
+				// rolling scan. Never infer midnight from the server's zone.
+				if zone == nil {
+					zone, err = calendarZone(data.TimeZone)
+					if err != nil {
+						return nil, err
+					}
+				}
+				slot.start, slot.end = localDay(slot.start, zone), localDay(slot.end, zone)
 			}
 			seen[slot.key] = true
 			slots = append(slots, slot)
@@ -144,6 +157,28 @@ func (c *Tools) calendarWindow(ctx context.Context, token []byte, id string, fro
 	return nil, api.ErrInvalid
 }
 
+func calendarZone(name string) (*time.Location, error) {
+	if name == "" || name == "Local" || len(name) > 128 {
+		return nil, api.ErrInvalid
+	}
+	zone, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, api.ErrInvalid
+	}
+	return zone, nil
+}
+
+func localDay(date time.Time, zone *time.Location) time.Time {
+	year, month, day := date.Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, zone).UTC()
+}
+
+// The window is capped at 500 events. Reuse the exact same overlap check
+// before proposing and immediately before a separately approved write.
+func (s calendarSlot) available(slots []calendarSlot) bool {
+	return freePreparation(api.CalendarPrepDraft{Start: s.start, PrepStart: s.start.Add(-api.PrepDuration), PrepEnd: s.start}, s.key, slots)
+}
+
 func freePreparation(d api.CalendarPrepDraft, key string, slots []calendarSlot) bool {
 	found := false
 	for _, s := range slots {
@@ -151,9 +186,7 @@ func freePreparation(d api.CalendarPrepDraft, key string, slots []calendarSlot) 
 			found = s.eligible && s.start.Equal(d.Start)
 			continue
 		}
-		// Calendar returns only overlapping all-day events, whose local date
-		// cannot be converted to UTC without the account's time zone.
-		if s.busy && (s.allDay || s.start.Before(d.PrepEnd) && s.end.After(d.PrepStart)) {
+		if s.busy && (s.allDay && !s.end.After(s.start) || s.start.Before(d.PrepEnd) && s.end.After(d.PrepStart)) {
 			return false
 		}
 	}

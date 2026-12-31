@@ -69,6 +69,7 @@ type Trigger struct {
 	Spec
 	ID           string     `json:"id"`
 	Status       string     `json:"status"`
+	PauseReason  string     `json:"pause_reason,omitempty"`
 	Revision     int64      `json:"revision"`
 	SignedEvents bool       `json:"signed_events"`
 	NextFireAt   *time.Time `json:"next_fire_at,omitempty"`

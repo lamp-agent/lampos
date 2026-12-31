@@ -1056,6 +1056,13 @@ func (s *runStep) commit(ctx context.Context, delta store.RunStep, stream []Runt
 		if err == nil {
 			break
 		}
+		// A snapshot can lose its grant while the read or inference is
+		// in flight. Its publication transaction has rolled back. Finish
+		// the run with a sanitized failure instead of retrying stale work.
+		if s.run.Origin == store.OriginProactiveCron && s.in.SnapshotRevision > 0 &&
+			(delta.InboxItem != nil || delta.CalendarObservation != nil) && errors.Is(err, api.ErrForbidden) {
+			return err
+		}
 		if !errors.Is(err, api.ErrConflict) {
 			return fmt.Errorf("%w: %w", errCheckpointIO, err)
 		}

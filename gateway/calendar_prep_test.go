@@ -82,7 +82,7 @@ func (f *fixtureCalendar) roundTrip(r *http.Request) (*http.Response, error) {
 		meeting["recurringEventId"] = "weekly"
 		meeting["originalStartTime"] = timed(f.original)
 		events := []any{meeting}
-		if writer && f.mode == "conflict" {
+		if writer && f.mode == "conflict" || !writer && f.mode == "busy" {
 			events = append(events, slot("busy", f.start.Add(-time.Minute), f.start))
 		}
 		if f.mode == "cancel" {
@@ -159,7 +159,21 @@ func TestCalendarPrepThroughAgentAPI(t *testing.T) {
 	}
 	original := time.Now().UTC().Truncate(time.Minute).Add(3 * time.Hour)
 	fake := &fixtureCalendar{original: original, start: original}
-	v.Client.Transport = snapshotTransport(fake.roundTrip)
+	writeCheck, resumeCheck := make(chan struct{}), make(chan struct{})
+	var pauseWrite atomic.Bool
+	v.Client.Transport = snapshotTransport(func(r *http.Request) (*http.Response, error) {
+		resp, err := fake.roundTrip(r)
+		if err == nil && r.Method == "GET" && r.URL.Query().Get("pageToken") == "page-2" && r.Header.Get("Authorization") == "Bearer prep-write-token" && pauseWrite.Swap(false) {
+			close(writeCheck)
+			select {
+			case <-resumeCheck:
+			case <-r.Context().Done():
+				resp.Body.Close()
+				return nil, r.Context().Err()
+			}
+		}
+		return resp, err
+	})
 	model := snapshotModel{requests: make(chan providers.ChatRequest, 12), propose: new(atomic.Bool)}
 	cfg := engine.Config{Store: repo, Durable: repo, Agents: s.agents, Primary: engine.DefaultPrimaryProfile(), Worker: engine.DefaultWorkerProfile(),
 		Tools: operationalTools{connectors: connectors.NewTools(v)}, RunPollInterval: 15 * time.Millisecond,
@@ -220,9 +234,9 @@ func TestCalendarPrepThroughAgentAPI(t *testing.T) {
 		}
 		return page.Items
 	}
-	fire := func(minutes, count int) []api.ProactiveInboxItem {
+	scan := func(minutes, count int, mode string) []api.ProactiveInboxItem {
 		t.Helper()
-		fake.change(original.Add(time.Duration(minutes)*time.Minute), "")
+		fake.change(original.Add(time.Duration(minutes)*time.Minute), mode)
 		_, err := db.ExecContext(ctx, "UPDATE triggers SET next_fire_at=clock_timestamp()-interval '1 second' WHERE id=$1", tr.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -242,6 +256,10 @@ func TestCalendarPrepThroughAgentAPI(t *testing.T) {
 			t.Fatalf("at shift=%d expected %d pending got %d", minutes, count, len(pending))
 		}
 		return pending
+	}
+	fire := func(minutes, count int) []api.ProactiveInboxItem {
+		t.Helper()
+		return scan(minutes, count, "")
 	}
 	fire(0, 0)
 	fire(14, 0)
@@ -298,14 +316,131 @@ func TestCalendarPrepThroughAgentAPI(t *testing.T) {
 	check(fire(-100, 1)[0], "unknown", api.PrepUncertain, 2)
 	check(fire(-120, 1)[0], "wrong-time", api.PrepUncertain, 3)
 	revoked := fire(-140, 1)[0]
-	if _, err := v.Apply(ctx, connectors.Request{Action: "revoke", Owner: studioOwner, ID: rw.ID}); err != nil {
-		t.Fatal(err)
-	}
+	accounts := splitAgentClient{t, h.URL + connectors.Path, "owner"}
+	accounts.request("DELETE", "/"+rw.ID, "", nil, nil, 204)
 	if len(list(api.InboxPendingApproval)) != 0 {
 		t.Fatal("revoked connection left an actionable proposal")
 	}
 	owner.request("POST", approvePath(revoked), "revoked", approveRequest(revoked), nil, 409)
+	owner.request("POST", "/inbox/"+revoked.ItemID+"/dismiss", "", nil, nil, 409)
 	if len(list(api.InboxApproved)) != 6 {
 		t.Fatal("lost approved outcomes")
+	}
+
+	// A disabled subscription remains editable. No task, model request
+	// or reminder may be emitted while either account is unavailable.
+	pause := func(current pulse.Trigger) pulse.Trigger {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "UPDATE triggers SET next_fire_at=clock_timestamp()-interval '1 second' WHERE id=$1", current.ID); err != nil {
+			t.Fatal(err)
+		}
+		var paused pulse.Trigger
+		for range 2 {
+			if stats, err := (scheduler.Pulse{DB: db}).Tick(ctx); err != nil || stats.Fired != 0 {
+				t.Fatalf("fired without account: %+v %v", stats, err)
+			}
+			paused = pulse.Trigger{}
+			owner.request("GET", "/triggers/"+current.ID, "", nil, &paused, 200)
+			if paused.Status != "ACTIVE" || paused.PauseReason != pulse.PauseConnectionUnavailable || paused.NextFireAt != nil || paused.Revision != current.Revision+1 {
+				t.Fatalf("wrong suspension: %+v", paused)
+			}
+		}
+		return paused
+	}
+	mutate := func(method string, revision int64, body *pulse.Spec, want int) pulse.Trigger {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(method, agentAPIPrefix+"/triggers/"+tr.ID, strings.NewReader(string(b)))
+		r.Header.Set("Authorization", "Bearer owner")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("If-Match", fmt.Sprintf(`"%d"`, revision))
+		w := httptest.NewRecorder()
+		h.Config.Handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: status %d, want %d", method, w.Code, want)
+		}
+		var after pulse.Trigger
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &after); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return after
+	}
+	paused := pause(tr)
+	mutate("PUT", tr.Revision, &spec, 412)
+	mutate("PUT", paused.Revision, &spec, 403)
+	without := spec
+	without.Snapshot = nil
+	mutate("PUT", paused.Revision, &without, 409)
+	replacement, err := seedConnector(t, v, "google", "New preparation", "", scopes, "prep-write-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Snapshot.PrepConnectionID = replacement.ID
+	tr = mutate("PUT", paused.Revision, &spec, 200)
+	if tr.PauseReason != "" || tr.NextFireAt == nil || tr.Revision != paused.Revision+1 || tr.Snapshot == nil || tr.Snapshot.PrepConnectionID != replacement.ID {
+		t.Fatal("explicit rebind did not resume")
+	}
+
+	fire(40, 0) // A different grant cannot inherit the prior baseline.
+	scan(60, 0, "busy")
+	busyLater := fire(80, 1)[0]
+	scan(80, 0, "busy")
+	owner.request("POST", approvePath(busyLater), "busy", approveRequest(busyLater), nil, 409)
+	dismissed := fire(100, 1)[0]
+	owner.request("POST", "/inbox/"+dismissed.ItemID+"/dismiss", "", nil, nil, 200)
+	fire(120, 0)
+	fire(140, 0)
+	fake.mu.Lock()
+	fake.original = original.Add(7 * 24 * time.Hour)
+	fake.mu.Unlock()
+	fire(145, 0)
+	next := fire(170, 1)[0]
+	if next.ItemID == dismissed.ItemID || len(list(api.InboxDismissed)) != 1 {
+		t.Fatal("a dismissal affected another occurrence")
+	}
+	freshRead, err := seedConnector(t, v, "google", "Watch", ro.ID, readonly, "prep-read-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.request("POST", approvePath(next), "rotated", approveRequest(next), nil, 409)
+	paused = pause(tr)
+	mutate("DELETE", paused.Revision, nil, 204)
+	var canceled pulse.Trigger
+	owner.request("GET", "/triggers/"+tr.ID, "", nil, &canceled, 200)
+	if canceled.PauseReason != "" || canceled.Status != "CANCELED" || len(model.requests) != 1 {
+		t.Fatal("cancellation or background model policy mismatch")
+	}
+
+	// Disconnect the read grant while an approved run is checking the slot
+	// with the separate foreground grant. A successful Google response
+	// cannot authorize the POST after the owner has disconnected.
+	spec.Snapshot.ConnectionID = freshRead.ID
+	tr = pulse.Trigger{}
+	owner.request("POST", "/triggers", "", spec, &tr, 201)
+	fire(185, 0)
+	pending := fire(205, 1)[0]
+	pauseWrite.Store(true)
+	var inFlight api.InboxActionResponse
+	func() {
+		defer close(resumeCheck)
+		owner.request("POST", approvePath(pending), "in-flight", approveRequest(pending), &inFlight, 202)
+		select {
+		case <-writeCheck:
+		case <-time.After(10 * time.Second):
+			t.Fatal("calendar check never started")
+		}
+		accounts.request("DELETE", "/"+freshRead.ID, "", nil, nil, 204)
+	}()
+	wait(inFlight.ExecutionRunID, store.RunFailed)
+	owner.request("POST", approvePath(pending), "in-flight", approveRequest(pending), &inFlight, 202)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if inFlight.Item.ExecutionStatus != api.PrepFailed || fake.writes != 3 || fake.verified != 3 {
+		t.Fatal("approval outlived account revocation")
 	}
 }

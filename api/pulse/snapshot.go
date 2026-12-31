@@ -1,9 +1,10 @@
 package pulse
 
 const (
-	SnapshotCalendarPrep = "google_calendar_prep"
-	SnapshotCalendar     = "google_calendar_next_24h"
-	SnapshotGmail        = "gmail_unread_counts"
+	SnapshotCalendarPrep       = "google_calendar_prep"
+	SnapshotCalendar           = "google_calendar_next_24h"
+	SnapshotGmail              = "gmail_unread_counts"
+	PauseConnectionUnavailable = "CONNECTION_UNAVAILABLE"
 )
 
 // Snapshot binds a fixed read to a read-only credential. Calendar prep may

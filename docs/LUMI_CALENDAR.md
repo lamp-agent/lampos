@@ -41,8 +41,16 @@ The instruction labels the task. Fixed code controls the threshold, calendar, wr
 
 - Each successful scan covers the next 24 hours, with up to five pages of 100 events. A failed or incomplete scan leaves the previous baseline intact.
 - Lumi compares the start times in consecutive complete scans. It distinguishes recurring instances by series and original start. It proposes a block for a confirmed, busy, timed meeting that moves by at least 15 minutes and still has time for preparation. A newly visible event initializes its own baseline. All-day and tentative events do not produce proposals.
-- The owner sees a proposal in the inbox only. Repeated delivery of the same target time for the same calendar occurrence cannot add another proposal. A later move or disappearance expires the old pending proposal at the next successful scan. Preparation must begin in the future.
+- A busy slot suppresses a proposal and invalidates an outstanding one on the next complete scan. All-day conflicts use the primary calendar’s local dates. The owner sees a proposal in the inbox only. Repeated delivery of the same target time for the same calendar occurrence cannot add another proposal. A later move or disappearance expires the old pending proposal at the next successful scan. Preparation must begin in the future.
 - The scan stores opaque identifiers and times. It excludes meeting titles, notes and attendees from the proposal and from model input. Neither the scan nor the approved action calls a model. No invitation is sent.
+
+## Resume after a connection change
+
+A revoked or replaced grant immediately invalidates pending proposals. At the next due check, Scheduler suspends the subscription before creating a run and increments its revision. A suspended trigger remains editable with `status: ACTIVE`, `pause_reason: CONNECTION_UNAVAILABLE` and no `next_fire_at`. Network failures during a calendar read leave the account binding unchanged.
+
+1. Read `GET /v1/agent-api/triggers/{trigger_id}` and the current connection IDs.
+2. Send the complete subscription spec with `PUT /v1/agent-api/triggers/{trigger_id}` and the new quoted `If-Match` revision. Keep the same snapshot kind and select a valid pair of connections. Omitting the snapshot or changing templates while suspended returns HTTP 409. A stale revision returns 412.
+3. Confirm that `next_fire_at` is present and `pause_reason` has cleared. The first successful read establishes a fresh baseline. To stop instead, use `DELETE` with the current `If-Match`.
 
 ## Approve and verify
 
@@ -58,7 +66,7 @@ Read `GET /v1/agent-api/inbox?status=PENDING_APPROVAL` and look for `action_kind
 }
 ```
 
-After the owner accepts the preview, send `POST /v1/agent-api/inbox/{item_id}/approve` with an `Idempotency-Key` and `{"expected_action_hash":"<action_hash>"}`. Reuse the same key and hash after a lost response. HTTP 202 returns `execution_run_id`. An expired proposal or a changed hash returns 409. To decline, send `POST /v1/agent-api/inbox/{item_id}/dismiss`.
+After the owner accepts the preview, send `POST /v1/agent-api/inbox/{item_id}/approve` with an `Idempotency-Key` and `{"expected_action_hash":"<action_hash>"}`. Reuse the same key and hash after a lost response. HTTP 202 returns `execution_run_id`. An expired proposal or a changed hash returns 409. To decline, send `POST /v1/agent-api/inbox/{item_id}/dismiss`. This also mutes later moves of that same occurrence for the owner. It does not silence other occurrences in a recurring series.
 
 Read the matching item from `GET /v1/agent-api/inbox?status=APPROVED`. Check `execution_status` even when the run completed.
 

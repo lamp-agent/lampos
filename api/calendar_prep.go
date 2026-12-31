@@ -19,6 +19,9 @@ type CalendarObservation struct {
 	FiredAt  time.Time            `json:"fired_at"`
 	Calendar string               `json:"calendar"`
 	Starts   map[string]time.Time `json:"starts"`
+	// Only needed while committing. A busy prep slot must not erase the
+	// baseline for detecting a later move to a free slot.
+	Blocked map[string]bool `json:"-"`
 }
 
 // CalendarPrepDraft is the exact time range approved by the owner.

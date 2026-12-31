@@ -35,7 +35,7 @@ func pgCalendarObservation(ctx context.Context, tx *sql.Tx, r contracts.Run, s h
      JOIN user_oauth_connections o ON o.user_id=r.user_id AND o.id=(t.snapshot->>'connection_id')::uuid
      JOIN user_oauth_connections w ON w.user_id=r.user_id AND w.id=(t.snapshot->>'prep_connection_id')::uuid
      WHERE r.id=$1 AND f.fired_at=$2 AND t.tenant_id=$3 AND t.user_id=$4 AND t.agent_id=$5
-       AND t.actor_id=t.user_id AND t.actor_type='HUMAN' AND t.kind='CRON' AND t.status='ACTIVE'
+       AND t.actor_id=t.user_id AND t.actor_type='HUMAN' AND t.kind='CRON' AND t.status='ACTIVE' AND t.next_fire_at IS NOT NULL
        AND t.revision=$6 AND r.input->>'snapshot_revision'=t.revision::text
        AND t.snapshot->>'kind'='google_calendar_prep' AND r.traffic_class='LIVE'
        AND w.status='ACTIVE' AND o.status='ACTIVE' AND w.provider='google' AND o.provider='google'
@@ -62,14 +62,22 @@ func pgCalendarObservation(ctx context.Context, tx *sql.Tx, r contracts.Run, s h
 	if _, err = tx.ExecContext(ctx, `UPDATE triggers SET calendar_observation=$2 WHERE id=$1`, id, string(data)); err != nil {
 		return pgError(err)
 	}
+	available := maps.Clone(scan.Starts)
+	for k := range scan.Blocked {
+		delete(available, k)
+	}
+	free, err := json.Marshal(available)
+	if err != nil {
+		return err
+	}
 	// Expire a pending approval when the event disappears, moves again, the
 	// source changes or the trigger gets rebound. The worker checks it again.
 	_, err = tx.ExecContext(ctx, `UPDATE proactive_inbox_items SET status='EXPIRED',decided_at=clock_timestamp()
      WHERE tenant_id=$1 AND user_id=$2 AND session_id=$3 AND action_kind='calendar_prep' AND status='PENDING_APPROVAL'
        AND draft_payload#>>'{calendar,trigger_id}'=$4
        AND (draft_payload#>>'{calendar,revision}'<>$5::text OR draft_payload#>>'{calendar,calendar}'<>$6
-       OR ($7::jsonb->'starts'->>(draft_payload#>>'{calendar,instance}')) IS DISTINCT FROM draft_payload#>>'{preview,start}')`,
-		r.Owner.TenantID, r.Owner.UserID, s.ID, id, fmt.Sprint(scan.Revision), scan.Calendar, string(data))
+       OR ($7::jsonb->>(draft_payload#>>'{calendar,instance}')) IS DISTINCT FROM draft_payload#>>'{preview,start}')`,
+		r.Owner.TenantID, r.Owner.UserID, s.ID, id, fmt.Sprint(scan.Revision), scan.Calendar, string(free))
 	if err != nil {
 		return pgError(err)
 	}
@@ -77,11 +85,23 @@ func pgCalendarObservation(ctx context.Context, tx *sql.Tx, r contracts.Run, s h
 		return nil
 	}
 
-	for _, key := range slices.Sorted(maps.Keys(scan.Starts)) {
+	var dismissed map[string]bool
+	for _, key := range slices.Sorted(maps.Keys(available)) {
 		start, was := scan.Starts[key], old.Starts[key]
 		shift := start.Sub(was)
 		prep := start.Add(-api.PrepDuration)
 		if was.IsZero() || shift.Abs() < api.PrepDuration || !prep.After(now) {
+			continue
+		}
+		// Dismissing one occurrence suppresses later nudges even if its
+		// organizer keeps moving it. Other instances of the series remain eligible.
+		if dismissed == nil {
+			dismissed, err = dismissedInstances(ctx, tx, r.Owner, scan.Calendar, string(free))
+			if err != nil {
+				return err
+			}
+		}
+		if dismissed[key] {
 			continue
 		}
 		draft := api.CalendarPrepDraft{PreviousStart: was, Start: start, PrepStart: prep, PrepEnd: start, ShiftMinutes: int(shift / time.Minute)}
@@ -108,6 +128,26 @@ func pgCalendarObservation(ctx context.Context, tx *sql.Tx, r contracts.Run, s h
 		}
 	}
 	return nil
+}
+
+func dismissedInstances(ctx context.Context, tx *sql.Tx, owner api.Scope, calendar, candidates string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT draft_payload#>>'{calendar,instance}'
+		FROM proactive_inbox_items WHERE tenant_id=$1 AND user_id=$2 AND status='DISMISSED'
+		AND action_kind='calendar_prep' AND draft_payload#>>'{calendar,calendar}'=$3
+		AND $4::jsonb ? (draft_payload#>>'{calendar,instance}')`, owner.TenantID, owner.UserID, calendar, candidates)
+	if err != nil {
+		return nil, pgError(err)
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, pgError(err)
+		}
+		out[key] = true
+	}
+	return out, pgError(rows.Err())
 }
 
 func pgCalendarResult(ctx context.Context, tx *sql.Tx, r contracts.Run, outcome string) error {

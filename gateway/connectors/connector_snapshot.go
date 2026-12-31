@@ -75,7 +75,7 @@ func (s *Vault) snapshotGrant(ctx context.Context, revision int64, owner api.Sco
 		LEFT JOIN user_oauth_connections w ON w.user_id=u.id AND w.provider='google' AND w.status='ACTIVE'
             AND w.id=(t.snapshot->>'prep_connection_id')::uuid
         WHERE f.run_id=$1 AND t.session_id=$2 AND t.agent_id=$3 AND t.tenant_id=$4 AND t.user_id=$5
-		AND t.actor_id=t.user_id AND t.actor_type='HUMAN' AND t.kind='CRON' AND t.status='ACTIVE'
+		AND t.actor_id=t.user_id AND t.actor_type='HUMAN' AND t.kind='CRON' AND t.status='ACTIVE' AND t.next_fire_at IS NOT NULL
 		AND t.revision=$6 AND (r.input->>'snapshot_revision')=t.revision::text
 		AND r.origin='PROACTIVE_CRON' AND r.status='RUNNING' AND r.traffic_class='LIVE'
 		AND r.lease_epoch=$7 AND r.lease_expires_at>clock_timestamp() AND r.dot_id=$8
@@ -189,10 +189,13 @@ func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed [
 			if err = guard(); err != nil {
 				return err
 			}
-			scan := &api.CalendarObservation{Revision: revision, FiredAt: grant.firedAt, Calendar: calendar, Starts: make(map[string]time.Time)}
+			scan := &api.CalendarObservation{Revision: revision, FiredAt: grant.firedAt, Calendar: calendar, Starts: make(map[string]time.Time), Blocked: make(map[string]bool)}
 			for _, event := range events {
 				if event.eligible {
 					scan.Starts[event.key] = event.start
+					if !event.available(events) {
+						scan.Blocked[event.key] = true
+					}
 				}
 			}
 			observed = scan
