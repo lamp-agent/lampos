@@ -52,6 +52,8 @@ node tests/pwa-browser.cjs
 node tests/interactive-browser.cjs
 node --experimental-strip-types --test tests/calendar-prep.mjs
 node tests/calendar-prep-browser.cjs
+node --experimental-strip-types --test tests/inbox-metrics.mjs
+node tests/inbox-activity-browser.cjs
 node tests/call-browser.cjs
 node tests/agent-hub-browser.cjs
 node tests/specialists-browser.cjs
@@ -78,4 +80,6 @@ The memory suite checks profile scope, search, local calendar days across a dayl
 
 For the calendar preparation test, run `npm run build` first. It serves the built page inside Playwright, so it needs no running server or Google account. The test covers permission selection, schedule changes, paused connections and the difference between accepting a proposal and verifying a calendar block.
 
-Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the same local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.
+The inbox activity test uses the same built page and verifies the 30-day report, including empty decision windows, queued checks and lost access. Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.
+
+Run `node tests/automations-live-browser.cjs --built-page --metrics` against a disposable local BFF to check that anonymous reads fail and a new personal workspace has no measured rates.

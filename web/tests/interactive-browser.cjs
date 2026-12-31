@@ -66,6 +66,7 @@ async function installFixture(page) {
     if (p === "/media/specialist.txt") return route.fulfill({ contentType: "text/plain", body: "Complete specialist evidence\n" + "source\n".repeat(600) });
     if (p === "/media/clip.webm") return route.fulfill({ contentType: "video/webm", body: video });
     assert.equal(request.headers().authorization, "Bearer fixture");
+    if (p === "/system/Capabilities") return json({ available: [] });
     if (p === "/inbox") {
       assert.equal(method, "GET");
       return json({ items: inbox.filter(item => item.status === url.searchParams.get("status")) });

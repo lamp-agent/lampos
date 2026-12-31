@@ -257,6 +257,7 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"GET", "/memory/evidence?memory_id=m1", agent, false},
 		{"GET", "/memory/m1/evidence", agent, false},
 		{"GET", "/inbox?status=PENDING_APPROVAL&limit=20", agent, false},
+		{"GET", "/inbox/metrics", agent, false},
 		{"POST", "/inbox/act/approve", agent, false},
 		{"POST", "/inbox/act/dismiss", agent, false},
 		{"GET", "/triggers", agent, false},
@@ -336,6 +337,60 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 	}
 	if got := int(calls.Load()); got != len(routes) {
 		t.Fatalf("got %d upstream calls, want %d", got, len(routes))
+	}
+}
+
+func TestInboxMetricsOwnerProjection(t *testing.T) {
+	const body = `{"proposed":1,"pending":1,"adoption_rate":null,"verified_rate":null}`
+	const path = "/bff/v1/inbox/metrics"
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/agent-api/inbox/metrics" {
+			t.Errorf("unexpected metrics request %s %s", r.Method, r.URL.RequestURI())
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Authorization") {
+		case "Bearer owner":
+			_, _ = io.WriteString(w, body)
+		case "Bearer revoked":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"code":"forbidden","detail":"private detail"}`)
+		default:
+			t.Error("unexpected credential at gateway")
+		}
+	}))
+	defer up.Close()
+	server, err := Open(t.Context(), Config{GatewayURL: up.URL, ViewDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	for _, tc := range []struct {
+		method, auth string
+		status       int
+	}{
+		{"GET", "", http.StatusUnauthorized},
+		{"POST", "Bearer owner", http.StatusMethodNotAllowed},
+		{"GET", "Bearer owner", http.StatusOK},
+		{"GET", "Bearer revoked", http.StatusForbidden},
+	} {
+		request := httptest.NewRequest(tc.method, path, nil)
+		if tc.auth != "" {
+			request.Header.Set("Authorization", tc.auth)
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != tc.status || strings.Contains(response.Body.String(), "private detail") {
+			t.Fatalf("%s: status %d, expected %d and a sanitized response", tc.method, response.Code, tc.status)
+		}
+		if tc.status == http.StatusOK && (response.Body.String() != body || !strings.Contains(response.Header().Get("Cache-Control"), "no-store")) {
+			t.Fatal("owner counts, null rates or cache policy changed at the BFF")
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("got %d gateway requests", calls.Load())
 	}
 }
 

@@ -312,6 +312,24 @@ dialog.pulse-inbox[open] {
 .pulse-filter svg { position: absolute; left: 14px; }
 .pulse-filter input[type=search]:not([type=file]) { width: 100%; padding-left: 40px; background: var(--bg-subtle); }
 .pulse-results { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.pulse-activity { padding: 0 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.pulse-activity summary {
+  display: flex; align-items: center; gap: 7px; min-height: 40px; cursor: pointer;
+  color: var(--sub); font-weight: 600; list-style: none;
+}
+.pulse-activity summary::-webkit-details-marker { display: none; }
+.pulse-activity summary svg:last-child { margin-left: auto; }
+.pulse-activity[open] summary svg:last-child { transform: rotate(180deg); }
+.pulse-activity[open] summary, .pulse-activity summary:hover { color: var(--ink); }
+.pulse-report {
+  display: grid; gap: 12px; padding: 12px; margin-bottom: 12px;
+  background: var(--bg-subtle); border-radius: 12px; line-height: 1.5;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.pulse-report section { border-top: 1px solid var(--line); padding-top: 10px; }
+.pulse-report h4 { display: flex; gap: 2px 8px; flex-wrap: wrap; justify-content: space-between; font-weight: 650; margin: 0 0 5px; }
+.pulse-report strong { color: var(--accent-text); }
+.pulse-report small { color: var(--sub); font-size: 12px; }
 .pulse-empty { display: grid; justify-items: center; text-align: center; padding: 40px 12px; gap: 8px; }
 .pulse-empty h3 { font-size: 17px; font-weight: 650; }
 .pulse-results article { padding: 16px 4px; border-bottom: 1px solid var(--line); }

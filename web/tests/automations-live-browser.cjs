@@ -39,6 +39,26 @@ async function main() {
     await page.goto(origin.href);
     await page.getByLabel("Workspace handle").fill("pulse-" + randomUUID());
     await button("Enter workspace").click();
+    if (process.argv.includes("--metrics")) {
+      const metrics = "/bff/v1/inbox/metrics";
+      const upstream = loopback(process.env.LAMP_AUTOMATIONS_BFF_URL || origin.href);
+      assert.equal((await page.request.get(upstream.origin + metrics)).status(), 401);
+      await button("Pulse inbox").click();
+      await editor.getByRole("tab", { name: "Global Inbox & Approvals" }).click();
+      const report = page.waitForResponse(response => new URL(response.url()).pathname === metrics);
+      await editor.locator("summary").filter({ hasText: "Inbox activity" }).click();
+      const response = await report;
+      assert.equal(response.status(), 200);
+      assert.match(response.headers()["cache-control"], /no-store/);
+      const result = await response.json();
+      assert.equal(result.proposed + result.info_only, 0);
+      assert.equal(result.adoption_rate, null);
+      assert.equal(result.verified_rate, null);
+      await editor.getByText("No decisions").waitFor();
+      await editor.getByText("No finished checks").waitFor();
+      await button("Close inbox").click();
+      console.log("Live BFF rejected an anonymous metrics read and returned an empty report for a fresh owner.");
+    }
     await button("Automations").click();
     await page.getByText(/Configuration only. These triggers never run/).waitFor();
     await button("Create trigger").click();

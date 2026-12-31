@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { ArrowUpRight, Bell, BellRing, Check, Clock3, RefreshCw, Search, X } from "lucide-react";
 import { agentName } from "../../lib/agents";
 import { calendarChange, isCalendarItem, matchingApproval, matchingCalendarResult } from "../../lib/calendarPrep";
 import { CalendarProposal } from "./CalendarProposal";
+import { InboxActivity } from "./InboxActivity";
 import {
   api, approveInboxItem, dismissInboxItem, GatewayError, listInbox,
   type HistoryEvent, type ProactiveInboxItem, type Session,
@@ -29,6 +30,10 @@ function formatted(value: string) {
 
 function expired(item: ProactiveInboxItem) {
   return item.status === "PENDING_APPROVAL" && !!item.expires_at && !(Date.parse(item.expires_at) > Date.now());
+}
+
+function accessChanged(error: unknown) {
+  return error instanceof GatewayError && [401, 403].includes(error.status);
 }
 
 // Render the exact prompt and draft as text, including any markup in the source.
@@ -95,6 +100,7 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
   const [pending, setPending] = useState(0);
   const [rows, setRows] = useState<ProactiveInboxItem[]>([]);
   const [revision, setRevision] = useState(0);
+  const [activityRevision, refreshActivity] = useReducer((value: number) => value + 1, 0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [resultError, setResultError] = useState(false);
@@ -113,7 +119,10 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
         const [actions, reports, approved] = await Promise.all([
           listInbox("PENDING_APPROVAL", 100, c.signal),
           open ? listInbox("INFO_ONLY", 100, c.signal) : { items: [] },
-          open ? listInbox("APPROVED", 100, c.signal).catch(() => null) : { items: [] },
+          open ? listInbox("APPROVED", 100, c.signal).catch(error => {
+            if (accessChanged(error)) throw error;
+            return null;
+          }) : { items: [] },
         ]);
         if (c.signal.aborted) return;
         // Approval may commit between these reads. Show it only once and
@@ -173,8 +182,17 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
             else if (result.execution_status !== "QUEUED") updated.set(item.item_id, result);
           }
           setResultError(missing);
-          if (updated.size) setRows(current => current.map(item => updated.get(item.item_id) ?? item));
-        } catch {
+          if (updated.size) {
+            setRows(current => current.map(item => updated.get(item.item_id) ?? item));
+            refreshActivity();
+          }
+        } catch (error) {
+          if (!c.signal.aborted && accessChanged(error)) {
+            setRows([]);
+            setPending(0);
+            setLoadError(true);
+            return;
+          }
           if (!c.signal.aborted) setResultError(true);
         }
         delay = Math.min(30_000, delay * 2);
@@ -217,6 +235,7 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
         if (!matchingApproval(item, result)) throw new Error("Invalid approval receipt.");
         approvalKeys.current.delete(proposal);
         setRows(previous => previous.map(row => row.item_id === item.item_id ? result.item : row));
+        refreshActivity();
         setPending(n => Math.max(0, n - 1));
         onApproved(result.session_id);
       } else if (action === "dismiss") {
@@ -225,6 +244,7 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
         if (result.item.status !== "DISMISSED" || result.item.item_id !== item.item_id ||
           result.session_id !== item.session_id || result.item.session_id !== item.session_id) throw new Error("Invalid dismissal.");
         setRows(previous => previous.filter(row => row.item_id !== item.item_id));
+        refreshActivity();
         if (item.status === "PENDING_APPROVAL") setPending(n => Math.max(0, n - 1));
         setNotice("Item dismissed.");
       }
@@ -304,6 +324,7 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
           {global && notice && <p className="pulse-message" role="status">{notice}</p>}
           {global && ready && resultError && <p className="pulse-message" role="alert">Calendar results may be out of date. Refresh your inbox to check again.</p>}
           <section aria-label="Automation updates" className="pulse-results">
+            {global && ready && <InboxActivity revision={activityRevision} />}
             {global && loading && <p role="status">Loading inbox…</p>}
             {global && !loading && loadError && <p role="alert">Couldn’t load your inbox. Refresh to try again.</p>}
             {ready && count === 0 && <div className="pulse-empty">
