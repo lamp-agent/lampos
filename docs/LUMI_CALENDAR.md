@@ -17,6 +17,28 @@ The foreground grant also accepts `https://www.googleapis.com/auth/calendar.even
 
 The Agent and deployment must allow `gcal_list_events` and `gcal_create_event`, and the Agent's Google connector scopes must cover the two grants. An explicit additional tool approval policy for either operation disables this workflow. The [Lumi registration example](../examples/lumi/register.py) uses synthetic cases and grants no calendar access. Publish an appropriately scoped personal Agent version before using the live workflow.
 
+## Check access before saving
+
+Open **Automations → Create trigger**, select the installed Agent and its
+personal session, then choose **Calendar · Meeting changes**. When two Agents
+share the name Lumi, use the ID beside the name to distinguish them.
+
+- If the option is missing, ask the workspace administrator to verify
+  `pulse_calendar_prep`, the Google integration and the approval inbox.
+- If an account is missing, open **Connections** and check the labels,
+  exact scopes and connection status above. Refresh the account list after
+  reconnecting. LampOS checks the primary calendar identity during execution.
+- If the selected Agent lacks a tool or Google scope, choose a compatible
+  Agent or ask its creator to review `tool_policy.allowed_tools`,
+  `tool_policy.always_loaded_tools` and `tool_policy.connector_scopes.google`
+  on the published Agent version. Saving a schedule never grants a tool
+  or a new OAuth scope. For example,
+  an Agent limited to `calendar.events.owned` needs a **Calendar · Preparation
+  (owned)** connection. Selecting a broader grant does not enable it.
+- If the published policy cannot be read, the editor reports an unverified
+  check. A creator account is not required to use an installed Agent.
+  Runtime checks the effective session policy on every run.
+
 ## Subscribe
 
 Using the owner's authenticated Gateway connection, send `POST /v1/agent-api/triggers`. Replace the sample session, Agent and connection IDs. This example checks every five minutes.

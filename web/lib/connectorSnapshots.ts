@@ -54,6 +54,60 @@ export function emptySnapshot(kind: SnapshotKind): Snapshot {
     : { kind, connection_id: "" };
 }
 
+// The Agent detail response is scoped to the authenticated viewer. Keep only these
+// five facts, never the prompt, remote tools or the complete policy.
+interface CalendarAgentSnapshot {
+  definition?: { agent_id?: string; latest_version?: number; status?: string };
+  version?: {
+    agent_id?: string;
+    version?: number;
+    tool_policy?: {
+      always_loaded_tools?: string[] | null;
+      allowed_tools?: string[] | null;
+      connector_scopes?: { google?: string[] | null };
+    };
+  };
+}
+
+export function calendarAccess(agent: string, snapshot?: CalendarAgentSnapshot) {
+  const definition = snapshot?.definition, version = snapshot?.version;
+  const policy = version?.tool_policy;
+  if (!agent || definition?.agent_id !== agent || definition.status !== "ACTIVE" ||
+      version?.agent_id !== agent || version.version !== definition.latest_version ||
+      !Number.isSafeInteger(version.version) || !version.version || version.version < 1 ||
+      !policy || typeof policy !== "object") return;
+  const validList = (list: unknown) => list === null || (Array.isArray(list) && list.every(item => typeof item === "string"));
+  // A partial response cannot prove that a grant is missing. Both tool
+  // lists are present (possibly null) on the full Agent detail response.
+  if (!validList(policy.allowed_tools) || !validList(policy.always_loaded_tools)) return;
+  const tools = [...(policy.allowed_tools ?? []), ...(policy.always_loaded_tools ?? [])];
+  const scopes = policy.connector_scopes?.google;
+  if (policy.connector_scopes != null &&
+      (typeof policy.connector_scopes !== "object" || Array.isArray(policy.connector_scopes))) return;
+  if (scopes !== undefined && !validList(scopes)) return;
+  return {
+    list: tools.includes("gcal_list_events"),
+    create: tools.includes("gcal_create_event"),
+    read: !!scopes?.includes(googleRead.calendar),
+    owned: !!scopes?.includes(googleOwnedEvents),
+    editable: !!scopes?.includes(googleEvents),
+  };
+}
+
+export function missingCalendarAccess(access: ReturnType<typeof calendarAccess>, writer?: OAuthConnection) {
+  if (!access) return [];
+  const missing: string[] = [];
+  if (!access.list) missing.push("gcal_list_events");
+  if (!access.create) missing.push("gcal_create_event");
+  if (!access.read) missing.push("calendar.readonly");
+  if (writer?.scopes.includes(googleEvents)) {
+    if (!access.editable) missing.push("calendar.events");
+  } else if (!access.owned && (writer || !access.editable)) {
+    missing.push("calendar.events.owned");
+  }
+  return missing;
+}
+
 const permitted = new Set(Object.values(googleRead));
 const connectionID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 

@@ -40,6 +40,7 @@ async function main() {
   const ui = await installFixture(page);
   const errors = [], grants = [], approvals = [];
   let trigger, behavior = "queued", unavailable = false, readback;
+  let agentAccess = "missing";
   page.on("pageerror", error => errors.push(error.message));
   const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
   const capture = async label => {
@@ -53,6 +54,18 @@ async function main() {
     const endpoint = url.pathname.slice("/bff/v1".length), method = request.method();
     const json = (data, status = 200) => route.fulfill({ json: data, status });
     try {
+      if (endpoint === "/agents/dot-default" && menu.includes("pulse_calendar_prep")) {
+        assert.equal(method, "GET");
+        assert.equal(request.headers().authorization, "Bearer fixture");
+        if (agentAccess === "unknown") return json({ code: "forbidden" }, 403);
+        const tools = agentAccess === "missing" ? [] : ["gcal_create_event"];
+        const scopes = agentAccess === "owned" ? [read, owned] : [read, events, owned];
+        return json({
+          definition: { agent_id: "dot-default", latest_version: 2, status: "ACTIVE", owner_user_id: "another-user" },
+          version: { agent_id: "dot-default", version: 2, system_prompt: "PRIVATE", tool_policy: {
+            always_loaded_tools: ["gcal_list_events"], allowed_tools: tools, connector_scopes: { google: scopes } } },
+        });
+      }
       if (!/^\/(system|connectors|triggers|inbox)\b/.test(endpoint)) return route.fallback();
       assert.equal(request.headers().authorization, "Bearer fixture");
       if (endpoint === "/system/Capabilities") return json({ available: menu });
@@ -121,6 +134,7 @@ async function main() {
     const create = button("Create trigger", editor), save = button("Save changes", editor);
     await button("Create trigger").click();
     assert(!(await values(snapshot)).includes(kind));
+    await editor.getByText(/Meeting changes are unavailable/).waitFor();
     await button("Cancel", editor).click();
     menu.push("pulse_calendar_prep");
     const refreshed = page.waitForResponse(r => r.url().endsWith("/system/Capabilities"));
@@ -137,7 +151,25 @@ async function main() {
     await watch.selectOption(reader.id);
     assert(await create.isDisabled());
     await prepare.selectOption(writer.id);
+    await editor.getByText("gcal_create_event", { exact: true }).waitFor();
+    assert(!(await editor.innerText()).includes("PRIVATE"));
+    assert(await create.isDisabled());
+    const retry = button("Refresh accounts and calendar permissions", editor);
+    agentAccess = "unknown";
+    await retry.click();
+    await editor.getByText(/Couldn’t verify this agent/).waitFor();
+    await prepare.locator('option[value="' + writer.id + '"]').waitFor({ state: "attached" });
     assert(await create.isEnabled());
+    assert(!(await editor.innerText()).includes("gcal_create_event"));
+    agentAccess = "owned";
+    await retry.click();
+    await prepare.selectOption(other.id);
+    await editor.getByText(/Choose a Calendar · Preparation \(owned\) connection/).waitFor();
+    assert(await create.isDisabled());
+    await prepare.selectOption(writer.id);
+    assert(await create.isEnabled());
+    assert.equal(trigger, undefined);
+    agentAccess = "both";
     await capture("schedule");
     await create.click();
     await page.getByText("Trigger created.", { exact: true }).waitFor();

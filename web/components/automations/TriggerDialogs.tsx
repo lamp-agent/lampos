@@ -150,11 +150,14 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
   const prep = draft.snapshot?.kind === "google_calendar_prep";
   const paused = trigger?.pause_reason === "CONNECTION_UNAVAILABLE";
   const enabled = allowSnapshot && draft.kind === "CRON" && (!prep || allowPrep);
-  const accounts = useSnapshotAccounts(enabled ? draft.snapshot : undefined);
+  const bound = draft.agent_id === defaultAgent || bindings.some(binding => binding.agent_id === draft.agent_id);
+  const accounts = useSnapshotAccounts(enabled ? draft.snapshot : undefined, bound ? draft.agent_id : undefined);
   const blocked = mode === "unverified" || (!!draft.snapshot && (!enabled || !accounts.valid)) ||
     (paused && (!draft.snapshot || draft.snapshot.kind !== trigger.snapshot?.kind));
   const operation = useRef({ content: "", id: "" });
   const installed = Array.from(new Set([defaultAgent, draft.agent_id, ...bindings.map((binding) => binding.agent_id)]));
+  const names = new Map<string, number>();
+  for (const id of installed) names.set(agentName(id), (names.get(agentName(id)) ?? 0) + 1);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((old) => ({ ...old, [key]: value }));
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -180,7 +183,9 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
       onSave(saved);
     } catch (cause) {
       if (draft.snapshot && cause instanceof GatewayError && cause.status === 403) {
-        setError("Snapshot denied. Check the account's permissions and the target agent's tool and connector policy.");
+        setError(prep
+          ? "Meeting checks were denied. Confirm this agent’s personal session and both Google grants. Refresh permissions before retrying."
+          : "Snapshot denied. Check the account's permissions and the target agent's tool and connector policy.");
         accounts.refresh();
       } else {
         setError(pulseError(cause));
@@ -219,7 +224,9 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
               const session = id === defaultAgent ? primary : bindings.find((binding) => binding.agent_id === id)?.primary_session_id;
               setDraft((old) => ({ ...old, agent_id: id, session_id: session ?? "", snapshot: undefined }));
             }}>
-              {installed.map((id) => <option key={id} value={id}>{agentName(id)}</option>)}
+              {installed.map(id => <option key={id} value={id}>
+                {(names.get(agentName(id)) ?? 0) > 1 ? agentName(id) + " · " + id : agentName(id)}
+              </option>)}
             </select>
           </label>
           <label className="studio-field">
@@ -267,6 +274,12 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
                   set("snapshot", snapshot);
                   setError("");
                 }} />
+              )}
+              {personal && mode !== "unverified" && (!allowSnapshot || !allowPrep) && !draft.snapshot && (
+                <small className="pulse-form-wide" role="status">
+                  {mode === "configuration" ? "Meeting changes require a PostgreSQL workspace with scheduling enabled."
+                    : "Meeting changes are unavailable. Ask your administrator to check Google Calendar scopes, the approval inbox and worker support."}
+                </small>
               )}
               {!enabled && draft.snapshot && (
                 <div className="pulse-form-wide pulse-snapshot">

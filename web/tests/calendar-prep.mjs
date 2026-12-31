@@ -2,7 +2,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { calendarChange, matchingApproval, matchingCalendarResult } from "../lib/calendarPrep.ts";
-import { eligibleAccounts, emptySnapshot, googleEvents, googleOwnedEvents, googleRead, prepAccounts } from "../lib/connectorSnapshots.ts";
+import { calendarAccess, missingCalendarAccess, eligibleAccounts, emptySnapshot, googleEvents, googleOwnedEvents, googleRead, prepAccounts } from "../lib/connectorSnapshots.ts";
+
+test("Only the current installed agent's complete policy can prove an access gap", () => {
+  const id = "lumi";
+  const profile = {
+    definition: { agent_id: id, latest_version: 3, status: "ACTIVE", owner_user_id: "another-member" },
+    version: { agent_id: id, version: 3, system_prompt: "PRIVATE", tool_policy: {
+      always_loaded_tools: ["gcal_list_events"], allowed_tools: ["gcal_create_event", "PRIVATE"],
+      connector_scopes: { google: [googleRead.calendar, googleOwnedEvents, "PRIVATE"] },
+    } },
+  };
+  const access = calendarAccess(id, profile);
+  assert.deepEqual(access, { list: true, create: true, read: true, owned: true, editable: false });
+  assert.deepEqual(missingCalendarAccess(access, { scopes: [googleRead.calendar, googleOwnedEvents] }), []);
+  assert.deepEqual(missingCalendarAccess(access, { scopes: [googleEvents, googleRead.calendar] }), ["calendar.events"]);
+  const inspect = policy => calendarAccess(id, { ...profile, version: { ...profile.version, tool_policy: policy } });
+  assert.deepEqual(missingCalendarAccess(inspect({ ...profile.version.tool_policy, connector_scopes: { google: [googleEvents] } })),
+    ["calendar.readonly"]);
+  assert.deepEqual(missingCalendarAccess(inspect({ allowed_tools: null, always_loaded_tools: [] })),
+    ["gcal_list_events", "gcal_create_event", "calendar.readonly", "calendar.events.owned"]);
+  assert.deepEqual(missingCalendarAccess(inspect({ ...profile.version.tool_policy, allowed_tools: [] })), ["gcal_create_event"]);
+  assert.equal(inspect({}), undefined);
+  assert.equal(inspect({ allowed_tools: "gcal_list_events", always_loaded_tools: [] }), undefined);
+  assert.equal(inspect({ ...profile.version.tool_policy, connector_scopes: { google: "PRIVATE" } }), undefined);
+  for (const change of [{ definition: { ...profile.definition, agent_id: "someone-else" } },
+    { version: { ...profile.version, agent_id: "other" } }, { version: { ...profile.version, version: 2 } },
+    { definition: { ...profile.definition, status: "INACTIVE" } }, { version: undefined }]) {
+    assert.equal(calendarAccess(id, { ...profile, ...change }), undefined);
+  }
+  assert.equal(calendarAccess(id, undefined), undefined);
+  assert.deepEqual(missingCalendarAccess(undefined), []);
+});
 
 test("Separate, active, exact Google grants only", () => {
   const read = googleRead.calendar, kind = "google_calendar_prep";
