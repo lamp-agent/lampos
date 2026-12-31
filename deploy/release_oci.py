@@ -11,6 +11,7 @@ import tempfile
 
 REGISTRY = "ghcr.io/lamp-agent"
 REPO = "lamp-agent/lampos"
+IMAGES = {"lampos", "lampos-app", "lampos-evolved", "lampos-scheduler", "lampos-web"}
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 BLOBS = "blobs/sha256/"
@@ -38,7 +39,16 @@ def entrypoint(digest, size, version):
 
 def pack(layout, target, digest, version):
     """Normalize only the tar headers and layout entry point for byte-identical retries."""
-    index = entrypoint(digest, (layout / blob(digest)).stat().st_size, version)
+    size = (layout / blob(digest)).stat().st_size
+    source = json.loads((layout / "index.json").read_bytes())
+    # Buildx includes annotations on the root. ORAS may also list each
+    # platform and attestation separately alongside the same root.
+    roots = [d for d in source["manifests"] if d["mediaType"] == INDEX]
+    if (json.loads((layout / "oci-layout").read_bytes()) != json.loads(LAYOUT) or
+            source["schemaVersion"] != 2 or len(roots) != 1 or
+            roots[0]["digest"] != digest or roots[0]["size"] != size):
+        raise ValueError("OCI layout does not match the reported index")
+    index = entrypoint(digest, size, version)
     with tarfile.open(target, "x:", format=tarfile.USTAR_FORMAT) as archive:
         for name, raw in (("oci-layout", LAYOUT), ("index.json", index)):
             info = tarfile.TarInfo(name)
@@ -96,22 +106,24 @@ def verify(path, name, digest, version, commit):
             if metadata:
                 return json.loads(content)
 
+        transport = read("index.json")
+        if digest is None:
+            digest = json.loads(transport)["manifests"][0]["digest"]
         root = blob(digest)
         if (root not in entries or read("oci-layout") != LAYOUT or
-                read("index.json") != entrypoint(digest, entries[root].size, version)):
+                transport != entrypoint(digest, entries[root].size, version)):
             raise ValueError("OCI archive does not reference the staged index")
         index = check({"digest": digest, "size": entries[root].size})
         if index["schemaVersion"] != 2 or index["mediaType"] != INDEX:
             raise ValueError("Expected an OCI image index")
         platforms = []
+        proven = set()
         image_sizes = {d["digest"]: d["size"] for d in index["manifests"] if d["platform"]["os"] == "linux"}
         for desc in index["manifests"]:
             manifest = check(desc)
             if desc["mediaType"] != MANIFEST or manifest["schemaVersion"] != 2:
                 raise ValueError("Expected an OCI image manifest")
             config = check(manifest["config"])
-            for layer in manifest["layers"]:
-                check(layer, metadata=False)
             platform = desc["platform"]
             pair = platform["os"], platform["architecture"]
             if pair == ("unknown", "unknown") and desc.get("annotations", {}).get(
@@ -119,9 +131,21 @@ def verify(path, name, digest, version, commit):
                 reference = desc["annotations"].get("vnd.docker.reference.digest")
                 subject = manifest.get("subject")
                 if reference not in image_sizes or (subject is not None and
-                        (subject["digest"] != reference or subject["size"] != image_sizes[reference])):
+                        (subject["mediaType"] != MANIFEST or subject["digest"] != reference or
+                         subject["size"] != image_sizes[reference])):
                     raise ValueError("OCI attestation does not refer to a packaged image")
+                for layer in manifest["layers"]:
+                    statement = check(layer)
+                    if (layer["mediaType"] != "application/vnd.in-toto+json" or
+                            statement.get("_type") not in ("https://in-toto.io/Statement/v0.1", "https://in-toto.io/Statement/v1") or
+                            not statement.get("subject") or any(
+                                s["digest"].get("sha256") != reference[7:] for s in statement["subject"])):
+                        raise ValueError("Invalid OCI attestation subject")
+                    if statement.get("predicateType") in ("https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"):
+                        proven.add(reference)
                 continue
+            for layer in manifest["layers"]:
+                check(layer, metadata=False)
             labels = config["config"]["Labels"]
             if (pair != (config["os"], config["architecture"]) or
                     labels.get("org.opencontainers.image.source") != "https://github.com/" + REPO or
@@ -132,3 +156,6 @@ def verify(path, name, digest, version, commit):
             platforms.append(pair)
         if sorted(platforms) != [("linux", "amd64"), ("linux", "arm64")] or seen != entries.keys():
             raise ValueError("Expected exactly the two Linux images and their referenced OCI blobs")
+        if proven != image_sizes.keys():
+            raise ValueError("Missing build provenance for a Linux platform")
+        return digest

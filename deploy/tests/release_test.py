@@ -63,12 +63,34 @@ class ReleaseTest(unittest.TestCase):
         build, = [s["with"] for s in jobs["containers"]["steps"] if s.get("id") == "build"]
         self.assertEqual(build["platforms"], "linux/amd64,linux/arm64")
         self.assertFalse({"tags", "push"} & build.keys())
-        self.assertIn("push-by-digest=true", build["outputs"])
+        self.assertEqual(jobs["containers"]["permissions"], {"contents": "read"})
+        self.assertNotIn("docker/login-action", str(jobs["containers"]))
+        self.assertTrue(build["outputs"].startswith("type=oci,tar=false,"))
+        self.assertNotIn("push", build["outputs"])
+        self.assertIn("name=", build["outputs"])
+        self.assertIn("mode=", build["provenance"])
         self.assertIn("oci-mediatypes=true", build["outputs"])
         self.assertIn("org.opencontainers.image.revision=${{ needs.metadata.outputs.commit }}", build["labels"])
         self.assertIn("org.opencontainers.image.title=${{ matrix.image }}", build["labels"])
         job = jobs["github-release"]
-        self.assertEqual(set(job["needs"]), {"metadata", "containers", "binaries", "chart"})
+        stage = jobs["stage-images"]
+        self.assertEqual(set(job["needs"]), {"metadata", "containers", "stage-images", "binaries", "chart"})
+        self.assertEqual(set(stage["needs"]), {"metadata", "containers"})
+        self.assertEqual(stage["permissions"], {"contents": "read", "packages": "write"})
+        self.assertNotIn("publish_release.py", str(stage))
+        self.assertIn("stage_images.py", str(stage))
+        upload, = [s["with"] for s in jobs["containers"]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual(upload["name"], "lampos-oci-${{ matrix.image }}")
+        self.assertEqual(upload["retention-days"], 7)
+        self.assertEqual(upload["compression-level"], 0)
+        self.assertTrue(upload.get("archive", True))
+        for consumer, directory in ((stage, "release-oci"), (job, "release-dist")):
+            self.assertIn("github.event_name == 'push'", consumer["if"])
+            self.assertIn("refs/tags/v", consumer["if"])
+            download, = [s["with"] for s in consumer["steps"] if s.get("with", {}).get("pattern") == "lampos-oci-*"]
+            self.assertEqual(download["path"], directory)
+            self.assertTrue(download["merge-multiple"])
+            self.assertFalse(download.get("skip-decompress", False))
         self.assertIn("refs/tags/v", job["if"])
         self.assertFalse(job["concurrency"]["cancel-in-progress"])
         self.assertNotIn("github.ref", job["concurrency"]["group"])
@@ -78,9 +100,12 @@ class ReleaseTest(unittest.TestCase):
         self.assertRegex(installer["with"]["checksum"], r"^[0-9a-f]{64}$")
         delivery = yaml.safe_load(release.read(".github/workflows/ci.yml"))["jobs"]["delivery"]["steps"]
         self.assertIn(installer, delivery)
+        self.assertIn(installer, stage["steps"])
+        self.assertTrue(any("deploy/tests/stage_images_test.py" in s.get("run", "") for s in delivery))
         self.assertTrue(any("deploy/tests/release_oci_test.py" in s.get("run", "") for s in delivery))
         login, = [s for s in job["steps"] if s.get("uses", "").startswith("docker/login-action@")]
-        assemble, = [s for s in job["steps"] if "release.py assemble --export-images" in s.get("run", "")]
+        assemble, = [s for s in job["steps"] if "release.py assemble" in s.get("run", "")]
+        self.assertNotIn("--export-images", assemble["run"])
         self.assertLess(job["steps"].index(login), job["steps"].index(assemble))
         steps = "\n".join(step.get("run", "") for step in job["steps"])
         self.assertLess(steps.index("release.py assemble"), steps.index("sha256sum --check"))

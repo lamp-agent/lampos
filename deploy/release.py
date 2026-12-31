@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 VERSION = rf"{STABLE}(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?"
-IMAGES = {"lampos", "lampos-app", "lampos-evolved", "lampos-scheduler", "lampos-web"}
+IMAGES = oci.IMAGES
 CHECKSUMS = "SHA256SUMS.txt"
 
 

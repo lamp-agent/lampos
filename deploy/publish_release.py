@@ -178,6 +178,7 @@ def publish(dist, tag, commit):
 
 if __name__ == "__main__":
     if (os.environ.get("GITHUB_REPOSITORY", "").lower() != REPO or
+            os.environ.get("GITHUB_EVENT_NAME") != "push" or
             not os.environ.get("GITHUB_REF", "").startswith("refs/tags/v")):
         raise SystemExit("Expected a LampOS release tag")
     publish(Path("release-dist"), os.environ["GITHUB_REF_NAME"], run("git", "rev-parse", "HEAD"))

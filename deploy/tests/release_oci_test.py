@@ -17,7 +17,7 @@ sys.path.insert(0, str(DEPLOY))
 import release_oci as oci
 
 
-def image(layout, name, version, commit, arches=("amd64", "arm64")):
+def image(layout, name, version, commit, arches=("amd64", "arm64"), proof_mode="valid"):
     blobs = layout / oci.BLOBS
     blobs.mkdir(parents=True)
 
@@ -49,11 +49,20 @@ def image(layout, name, version, commit, arches=("amd64", "arm64")):
                   "rootfs": {"type": "layers", "diff_ids": ["sha256:" + hashlib.sha256(layer.getvalue()).hexdigest()]}}
         compressed = put("application/vnd.oci.image.layer.v1.tar+gzip", gzip.compress(layer.getvalue(), mtime=0))
         manifests.append(manifest(config, compressed, arch))
-    proof = manifest({"os": "unknown", "architecture": "unknown"},
-                     put("application/vnd.in-toto+json", {"_type": "https://in-toto.io/Statement/v0.1"}), "unknown")
-    proof["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
-                            "vnd.docker.reference.digest": manifests[0]["digest"]}
-    root = put(oci.INDEX, {"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": manifests + [proof]})
+    proofs = []
+    for platform in manifests:
+        if proof_mode == "missing" and proofs:
+            break
+        digest = platform["digest"]
+        subject = "0" * 64 if proof_mode == "wrong" else digest[7:]
+        statement = {"_type": "https://in-toto.io/Statement/v0.1", "predicateType": "https://slsa.dev/provenance/v0.2",
+                     "subject": [{"digest": {"sha256": subject}}]}
+        proof = manifest({"os": "unknown", "architecture": "unknown"},
+                         put("application/vnd.in-toto+json", statement), "unknown")
+        proof["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
+                                "vnd.docker.reference.digest": digest}
+        proofs.append(proof)
+    root = put(oci.INDEX, {"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": manifests + proofs})
     (layout / "oci-layout").write_bytes(oci.LAYOUT)
     (layout / "index.json").write_bytes(oci.entrypoint(root["digest"], root["size"], version))
     return root["digest"]
@@ -91,6 +100,23 @@ class ArchiveTest(unittest.TestCase):
             oci.pack(directory, archive, digest, self.version)
             with self.assertRaises(ValueError):
                 self.verify(archive, digest)
+
+    def test_rejects_partial_or_unrelated_build_provenance(self):
+        for mode in ("missing", "wrong"):
+            layout, archive = self.root / mode, self.root / (mode + ".tar")
+            digest = image(layout, "lampos", self.version, self.commit, proof_mode=mode)
+            oci.pack(layout, archive, digest, self.version)
+            with self.assertRaisesRegex(ValueError, "provenance|subject"):
+                self.verify(archive, digest)
+
+    def test_rejects_layout_claiming_a_different_buildx_digest(self):
+        path = self.layout / "index.json"
+        index = json.loads(path.read_bytes())
+        index["manifests"][0]["digest"] = "sha256:" + "0" * 64
+        path.write_text(json.dumps(index))
+        with self.assertRaisesRegex(ValueError, "reported index"):
+            oci.pack(self.layout, self.archive, self.digest, self.version)
+        self.assertFalse(self.archive.exists())
 
     def test_rejects_unreferenced_blobs_and_wrong_commit(self):
         oci.pack(self.layout, self.archive, self.digest, self.version)

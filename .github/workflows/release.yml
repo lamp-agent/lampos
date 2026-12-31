@@ -82,11 +82,10 @@ jobs:
           compression-level: 0
 
   containers:
-    name: Stage ${{ matrix.image }} by digest
+    name: Build and verify ${{ matrix.image }} offline
     needs: [metadata]
     permissions:
       contents: read
-      packages: write
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -102,12 +101,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         id: build
         with:
@@ -116,7 +109,10 @@ jobs:
           target: ${{ matrix.target || 'runner' }}
           build-args: ${{ matrix.service && format('SERVICE={0}', matrix.service) || '' }}
           platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }},oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=${{ startsWith(github.ref, 'refs/tags/v') }}
+          # A local name binds each provenance subject to a platform digest.
+          # This exporter performs no registry writes.
+          outputs: type=oci,tar=false,oci-mediatypes=true,name=${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }}:${{ needs.metadata.outputs.version }},dest=${{ runner.temp }}/image-layout
+          provenance: mode=max
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.title=${{ matrix.image }}
@@ -124,19 +120,58 @@ jobs:
             org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
-      - name: Record the immutable multi-platform index
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Bind the archive to this checkout and the Buildx index
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          mkdir -p release-images
-          printf '%s\n' "$DIGEST" > "release-images/${{ matrix.image }}"
+          python3 deploy/stage_images.py --commit "$(git rev-parse HEAD)" --version "$VERSION" pack \
+            --image "$IMAGE" --layout "$RUNNER_TEMP/image-layout" --digest "$DIGEST"
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
-          name: lampos-digest-${{ matrix.image }}
+          name: lampos-oci-${{ matrix.image }}
+          path: release-oci/${{ matrix.image }}.oci.tar
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  stage-images:
+    name: Stage verified OCI indexes without tags
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [metadata, containers]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lampos-oci-*
+          path: release-oci
+          merge-multiple: true
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+          token: ''
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage the exact archives and read back each index
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: python3 deploy/stage_images.py --commit "$(git rev-parse HEAD)" --version "$VERSION" stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lampos-digests
           path: release-images/*
+          retention-days: 7
           if-no-files-found: error
 
   chart:
@@ -166,8 +201,8 @@ jobs:
 
   github-release:
     name: Verify assets and promote images
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [metadata, binaries, containers, chart]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [metadata, binaries, containers, stage-images, chart]
     timeout-minutes: 35
     permissions:
       contents: write
@@ -196,9 +231,13 @@ jobs:
           path: release-dist
       - uses: actions/download-artifact@v4
         with:
-          pattern: lampos-digest-*
-          path: release-images
+          pattern: lampos-oci-*
+          path: release-dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: lampos-digests
+          path: release-images
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
@@ -210,9 +249,9 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Export staged OCI indexes and verify every release asset
+      - name: Verify staged receipts and the original archives
         run: |
-          GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py assemble --export-images --tag "$GITHUB_REF_NAME"
+          GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py assemble --tag "$GITHUB_REF_NAME"
           (cd release-dist && sha256sum --check --strict SHA256SUMS.txt)
       # Re-run failed jobs to keep the original archives and image digests.
       - name: Resume the exact release and advance eligible aliases

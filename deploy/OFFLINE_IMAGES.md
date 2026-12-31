@@ -99,3 +99,21 @@ or `podman load -i "./$image-$arch.docker.tar"`. For the combined daemon, run
 `docker run --rm --pull=never "localhost/lampos:$version" --version` or the
 equivalent Podman command. This conversion selects a single image. Keep the
 original OCI archives for multi-platform deployments and digest pinning.
+
+## Resume an interrupted release
+
+The [release workflow](../.github/workflows/release.yml) keeps the exact
+Buildx archives for seven days. Each archive is bound to one commit, image
+name and version. A manual workflow dispatch checks the build locally.
+Only a version tag push can stage images or publish a release.
+
+If staging reports a missing registry blob, the uploader tries the same
+archive again after 5 seconds and then 15 seconds. It checks every remote
+index before issuing the five receipts. Staging creates no registry tags.
+The publisher verifies those receipts against the original archives and
+checks the complete GitHub release before promoting any fixed image tags.
+
+Use **Re-run failed jobs** within the retention period to reuse the build.
+If an archive, commit or existing fixed tag differs, inspect the mismatch
+before continuing. A new build can have different provenance and bytes even
+when the source is unchanged. Never replace an existing release with it.
