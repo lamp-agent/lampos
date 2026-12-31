@@ -1,5 +1,5 @@
 import type { ToolCall } from "./offlineTools";
-import { objectKey } from "./fixtureJSON.mjs";
+import { objectKey, valueKey } from "./fixtureJSON.mjs";
 
 export const maxFollowups = 3;
 export const maxFollowupBytes = 1024;
@@ -100,7 +100,8 @@ export function answerIssue(answer: string, grader: Grader = "exact") {
   }
   if (grader === "json_schema") return schemaIssue(answer);
   if (grader === "json_equal") {
-    try { JSON.parse(answer); } catch { return "Enter valid JSON for the expected answer."; }
+    try { valueKey(answer); }
+    catch { return "Enter valid JSON with unique keys, valid Unicode and at most 32 levels."; }
   } else if (grader === "contains") {
     if (byteLength(answer.replace(/[\\.+*?()|[\]{}^$]/g, "\\$&")) > 4096) return "Shorten the phrase to fit the literal match limit.";
   } else if (grader !== "exact") return "Choose a valid scoring rule.";

@@ -264,6 +264,64 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["candidate"]["tool_calls_premature"], 5)
         self.assertNotIn("private-", json.dumps(report))
 
+    def test_state_and_effects_can_change_in_opposite_directions_under_the_same_grade(self):
+        baseline, candidate = job(1, [0, 0, 1]), job(2, [0, 0, 1])
+        for value, state, effects in ((baseline, True, False), (candidate, False, True)):
+            # The cancellation can notify twice or leave stock reserved.
+            value["cases"][0].update(tool_calls_expected=2, tool_calls_observed=2, tool_calls_matched=2,
+                                     tool_calls_premature=0, state_matched=state, effects_matched=effects,
+                                     error_code="business_outcome_mismatch")
+            # A failed tool check takes precedence but both verdicts still count.
+            value["cases"][1].update(tool_calls_expected=2, tool_calls_observed=2, tool_calls_matched=1,
+                                     tool_calls_premature=1, state_matched=False, effects_matched=False,
+                                     error_code="tool_calls_mismatch")
+            value["cases"][2].update(tool_calls_expected=1, tool_calls_observed=1, tool_calls_matched=1,
+                                     tool_calls_premature=0)
+        candidate["cases"].reverse()
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertEqual(report["unchanged"], 3)
+        self.assertEqual(report["business_state"], {"total": 2, "fixed": 0, "regressed": 1, "unchanged": 1})
+        self.assertEqual(report["business_effects"], {"total": 2, "fixed": 1, "regressed": 0, "unchanged": 1})
+        self.assertEqual((report["baseline"]["state_matched"], report["candidate"]["state_matched"]), (1, 0))
+        self.assertEqual((report["baseline"]["effects_matched"], report["candidate"]["effects_matched"]), (0, 1))
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_business_verdicts_require_the_same_measured_cases(self):
+        baseline, candidate = paired_tool_jobs()
+        for value in (baseline, candidate):
+            for row in value["cases"][:2]:
+                row["tool_calls_premature"] = 0
+        report = cli.compare(AGENT, baseline, candidate)
+        self.assertNotIn("business_state", report)
+        self.assertNotIn("business_effects", report)
+        self.assertNotIn("state_matched", report["baseline"])
+        baseline["cases"][0].update(state_matched=False, effects_matched=False, error_code="business_outcome_mismatch")
+        with self.assertRaisesRegex(cli.Incomparable, "Business outcome coverage"):
+            cli.compare(AGENT, baseline, candidate)
+        other = deepcopy(candidate)
+        other["cases"][1].update(state_matched=True, effects_matched=True)
+        with self.assertRaisesRegex(cli.Incomparable, "Business outcome coverage"):
+            cli.compare(AGENT, baseline, other)
+        candidate["cases"][0].update(state_matched=True, effects_matched=True)
+        fixed = cli.compare(AGENT, baseline, candidate)
+        for key in ("business_state", "business_effects"):
+            self.assertEqual(fixed[key], {"total": 1, "fixed": 1, "regressed": 0, "unchanged": 0})
+        del candidate["cases"][0]["tool_calls_premature"]
+        with self.assertRaisesRegex(cli.Incomparable, "Inconsistent business"):
+            cli.compare(AGENT, baseline, candidate)
+
+    def test_inconsistent_business_verdicts_are_rejected_even_on_both_sides(self):
+        for fields in ({"state_matched": True}, {"effects_matched": True},
+                       {"state_matched": True, "effects_matched": 1},
+                       {"state_matched": False, "effects_matched": True},
+                       {"state_matched": True, "effects_matched": True, "error_code": "business_outcome_mismatch"}):
+            pair = job(1, [0]), job(2, [0])
+            for value in pair:
+                value["cases"][0].update(tool_calls_expected=1, tool_calls_observed=1, tool_calls_matched=1,
+                                         tool_calls_premature=0, **fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(cli.Incomparable, "Inconsistent business"):
+                cli.compare(AGENT, *pair)
+
     def test_explicit_zero_premature_requires_the_same_coverage_on_each_side(self):
         baseline, candidate = paired_tool_jobs()
         baseline["cases"][0].update(tool_calls_premature=0)
