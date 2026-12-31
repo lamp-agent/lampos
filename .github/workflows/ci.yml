@@ -251,8 +251,8 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/memory-acceptance.log"
           go test -race -p 1 -count=1 -timeout=15m -v ./gateway \
-            -run '^Test(MemoryQualityAcrossSessions|MemoryCitationAcrossMonths|MemoryCorrection|MemoryCorrectionOwnerOnly|MemoryStudioForgetClosesEvidence|MemoryUsesSignedHTTP)$' | tee "$log"
-          for test in MemoryQualityAcrossSessions MemoryCitationAcrossMonths MemoryCorrection/postgres MemoryCorrectionOwnerOnly MemoryStudioForgetClosesEvidence MemoryUsesSignedHTTP; do
+            -run '^Test(MemoryQualityAcrossSessions|MemoryCitationAcrossMonths|MemoryCorrection|MemoryCorrectionOwnerOnly|MemoryStudioForgetClosesEvidence|MemoryUsesSignedHTTP|OrganizationRBACThroughPublicGateway)$' | tee "$log"
+          for test in MemoryQualityAcrossSessions MemoryCitationAcrossMonths MemoryCorrection/postgres MemoryCorrectionOwnerOnly MemoryStudioForgetClosesEvidence MemoryUsesSignedHTTP OrganizationRBACThroughPublicGateway; do
             grep -qE "^[[:space:]]*--- PASS: Test$test " "$log"
           done
       - name: Check creator workflows, personal tools and replicated dispatch with real storage
