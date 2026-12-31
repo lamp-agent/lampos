@@ -218,7 +218,16 @@ function installDevices({ rate, fallback, useWebKit }) {
     track.stop = () => { clearInterval(frame); stop(); };
     return stream;
   };
-  const display = async () => view();
+  const display = async () => {
+    if (!window.withholdScreen) return view();
+    window.withholdScreen = false;
+    // Grant a live capture, but never draw a frame. Keep the canvas alive
+    // so the track can end only when the client releases it.
+    window.blankScreen = document.createElement("canvas");
+    const stream = window.blankScreen.captureStream(0);
+    window.blankTrack = stream.getVideoTracks()[0];
+    return stream;
+  };
   // A WebKit navigator can supply a fresh MediaDevices wrapper after
   // initialization. Install the fixture on the prototype before capture.
   Object.defineProperty(MediaDevices.prototype, "getDisplayMedia", { value: display, configurable: true, writable: true });
@@ -317,6 +326,23 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     const call = page.getByRole("dialog");
     await call.getByText("Direct Duplex WS", { exact: true }).waitFor();
     const tap = useWebKit && !fallback && await phoneControls(page, call);
+    if (useWebKit && fallback && !unreachableSFU) {
+      const share = call.getByRole("button", { name: "Share screen" });
+      await page.evaluate(() => { window.withholdScreen = true; });
+      await share.click();
+      await page.waitForFunction(() => window.blankTrack?.readyState === "live");
+      const before = pcmSizes.length;
+      await call.getByRole("alert").filter({ hasText: "No video frame arrived" }).waitFor({ timeout: 10000 });
+      assert.equal(await page.evaluate(() => window.blankTrack.readyState), "ended");
+      assert(pcmSizes.length > before + 5, "microphone stopped during video startup");
+      assert(!frames.some(f => f.mode === "VIDEO_CALL") && !captured.length);
+      await share.click();
+      await until(() => captured.some(f => f.type === "screen.frame"), "screen retry JPEG");
+      assert.equal(await call.getByRole("alert").count(), 0);
+      await call.getByRole("button", { name: "Stop sharing" }).click();
+      await until(() => frames.at(-1)?.mode === "VOICE_ONLY", "return to voice");
+      console.log("WebKit kept the microphone live, released a stalled screen and retried successfully");
+    }
     if (useWebKit) assert.equal(await page.evaluate(() => window.sendTestTone()), rate);
     await until(() => received.includes("transcript.final") && received.includes("audio.done"), "full-duplex response");
     if (interrupt) {

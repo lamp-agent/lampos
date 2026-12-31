@@ -10,6 +10,7 @@ LampOS uses Opus audio in a LiveKit room. Camera and screen sharing are optional
 | VP8 is unavailable, a subscription fails, or the negotiated stream yields no usable frame for five seconds | The browser unpublishes the video track before sending JPEGs. The call displays **JPEG** and keeps its existing audio path. |
 | Releasing the track fails | **Retrying video…** remains visible while the browser retries. JPEG cannot start alongside a possibly active track. |
 | A JPEG part or receipt is lost | The browser samples the current view again, including a static screen. **Retrying video…** clears on a matching receipt. |
+| A camera or screen has permission but sends no playable frame for five seconds | LampOS releases that capture. Voice stays available and the caller can select a source again. There is no time limit on the permission prompt. |
 | Signaling reconnects | **Reconnecting…** takes precedence. The original participants and call deadline must still match. A confirmed static screen needs no new upload. |
 | WebRTC cannot establish the call | The browser closes the unused room and requests a fresh WebSocket call. An active call cannot silently move its conversation to another participant or room. |
 | A phone rotates during a call | The preview shrinks to leave room for **End call**. If larger text or a permission notice needs more space, scroll inside the call. |
@@ -34,7 +35,7 @@ Open a saved turn in the original conversation to [download its recording or fra
 Install the web dependencies and run the checks from the repository root with Node.js 24 and Go 1.24 or later.
 
 ```sh
-(cd web && npm ci && node --test tests/livekit-feedback.cjs)
+(cd web && npm ci && node --test tests/livekit-feedback.cjs tests/call-vision.mjs)
 go test -race -count=1 -run 'LiveKit|CallMedia|Vision|Playback' ./realtime ./gateway/calls ./gateway ./harness/engine
 ```
 
@@ -85,6 +86,6 @@ The last command uses Google Chrome by default. Set `LAMP_UI_CHROMIUM` to a loca
 
 Both engines use the real browser audio pipeline, JPEG encoder, WebSocket, BFF and Gateway. Chromium receives test media devices. WebKit receives a Web Audio tone and generated camera and screen streams. The model is scripted. The test deliberately makes one WebRTC endpoint unreachable and replaces one answer with a stale event to verify the recovery paths. Playwright blocks the service worker in these contexts so that these two requests reach the test routes.
 
-In WebKit, the test rotates the viewport between 844 × 390 and 390 × 844. It checks the hit targets for all four media controls and **End call**. It aims at the disabled **Interrupt** button before speech begins and taps the same point during playback. The saved transcript must reflect the interruption. The task handoff also checks that a preview alone cannot start work and that reopening a receipt finds the exact answer.
+In WebKit, the test rotates the viewport between 844 × 390 and 390 × 844. It checks the hit targets for all four media controls and **End call**. It aims at the disabled **Interrupt** button before speech begins and taps the same point during playback. The saved transcript must reflect the interruption. Another call grants a screen share that produces no frames. The microphone keeps sending audio, the stalled track is released and a second share delivers a JPEG. The task handoff also checks that a preview alone cannot start work and that reopening a receipt finds the exact answer.
 
 Linux WebKit tests browser behavior with synthetic devices. Before shipping on a physical phone, check the real permission prompts, rotation, switching between speaker and headset, backgrounding and resuming the call, and local recording downloads in the target iOS and Safari versions. Use a separate network test for carrier handovers and measure live model latency independently.

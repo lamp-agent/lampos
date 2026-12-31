@@ -1,7 +1,30 @@
 export type VisionSource = "camera" | "screen";
+
+// Permission has already been granted. A live track can still produce no
+// frames, and WebKit may keep play() pending until the first one arrives.
+async function firstFrame(video: HTMLVideoElement, signal: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let playing = false;
+      const check = () => {
+        if (playing && video.readyState >= 2 && video.videoWidth && video.videoHeight) resolve();
+      };
+      signal.addEventListener("abort", () => resolve(), { once: true });
+      video.addEventListener("loadeddata", check, { signal });
+      video.addEventListener("resize", check, { signal });
+      timer = setTimeout(() => reject(new Error("No video frame arrived. Try the camera or screen again.")), 5000);
+      video.play().then(() => { playing = true; check(); }, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class CallVision {
   private stream?: MediaStream;
   private video?: HTMLVideoElement;
+  private opening?: AbortController;
   private timer?: ReturnType<typeof setInterval>;
   private generation = 0;
   private lastSent = -Infinity;
@@ -13,6 +36,7 @@ export class CallVision {
               private maxJPEGLength?: () => number | undefined) {}
 
   async start(source: VisionSource) {
+    if (this.opening) this.stop();
     const generation = ++this.generation;
     const devices = navigator.mediaDevices;
     if (!devices || (source === "screen" && !devices.getDisplayMedia)) throw new Error("Screen sharing is unavailable in this browser.");
@@ -25,7 +49,18 @@ export class CallVision {
     const video = document.createElement("video");
     this.video = video; video.muted = true; video.playsInline = true; video.srcObject = stream;
     stream.getVideoTracks().forEach(track => { track.onended = () => { if (this.stream === stream) { this.stop(); this.ended(); } }; });
-    try { await video.play(); } catch (error) { if (generation === this.generation) this.stop(); throw error; }
+    const opening = new AbortController();
+    this.opening = opening;
+    try {
+      await firstFrame(video, opening.signal);
+    } catch (error) {
+      if (generation !== this.generation) return false;
+      this.stop();
+      throw error;
+    } finally {
+      opening.abort();
+      if (this.opening === opening) this.opening = undefined;
+    }
     if (generation !== this.generation) return false;
     this.update(stream, source);
     const canvas = document.createElement("canvas"), thumb = document.createElement("canvas");
@@ -35,7 +70,7 @@ export class CallVision {
     let previous: Uint8ClampedArray | undefined;
     let lastScreen: string | undefined;
     const sample = async () => {
-      if (!this.sampleFrames() || !video.videoWidth || !video.videoHeight || video.readyState < 2 || performance.now() - this.lastSent < 1000) return;
+      if (this.video !== video || !this.sampleFrames() || !video.videoWidth || !video.videoHeight || video.readyState < 2 || performance.now() - this.lastSent < 1000) return;
       let pixels: Uint8ClampedArray | undefined;
       if (source === "camera") {
         tiny.drawImage(video, 0, 0, thumb.width, thumb.height);
@@ -64,7 +99,9 @@ export class CallVision {
       // if its receipt is lost. A return to the prior view must be sent.
       previous = undefined;
       lastScreen = undefined;
-      if (await this.send(source, jpeg) && generation === this.generation) {
+      // A denied source switch leaves the previous stream active. Its
+      // acknowledgments must still suppress duplicate frames.
+      if (await this.send(source, jpeg) && this.video === video) {
         previous = pixels;
         if (source === "screen") lastScreen = jpeg;
       }
@@ -74,7 +111,8 @@ export class CallVision {
   }
 
   private release() {
-    if (this.timer) clearInterval(this.timer);
+    this.opening?.abort(); this.opening = undefined;
+    clearInterval(this.timer); this.timer = undefined;
     this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
     if (this.video) { this.video.pause(); this.video.srcObject = null; }
     this.stream = undefined; this.video = undefined;
