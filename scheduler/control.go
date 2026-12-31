@@ -283,11 +283,28 @@ func (s *Store) read(ctx context.Context, tx *sql.Tx, c pulse.Caller, id string,
 	if !uuidPattern.MatchString(id) {
 		return pulse.Trigger{}, grant, api.ErrInvalid
 	}
-	suffix := ""
+	const scoped = "id=$1 AND tenant_id=$2 AND user_id=$3 AND actor_id=$4 AND actor_type=$5"
+	args := []any{id, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType}
+	query := "SELECT " + columns + " FROM triggers WHERE " + scoped
 	if lock {
-		suffix = " FOR UPDATE"
+		// Runtime publishes a notice or calendar observation with the session
+		// locked, then rechecks the trigger. Never hold a trigger while waiting
+		// for that session. Do not trust the initial lookup for authorization:
+		// pin the same session, reread the trigger and check the live grant.
+		var sid string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=(
+			SELECT session_id FROM triggers WHERE `+scoped+`
+		) FOR SHARE`, args...).Scan(&sid)
+		if errors.Is(err, sql.ErrNoRows) {
+			return pulse.Trigger{}, grant, pulse.ErrNotFound
+		}
+		if err != nil {
+			return pulse.Trigger{}, grant, err
+		}
+		query += " AND session_id=$6 FOR UPDATE"
+		args = append(args, sid)
 	}
-	t, err := scan(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM triggers WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND actor_id=$4 AND actor_type=$5"+suffix, id, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType))
+	t, err := scan(tx.QueryRowContext(ctx, query, args...))
 	if c.Fence != nil && t.Snapshot != nil {
 		return pulse.Trigger{}, grant, api.ErrForbidden
 	}
