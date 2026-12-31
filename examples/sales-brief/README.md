@@ -21,7 +21,8 @@ python -m pip install -r examples/sales-brief/requirements.txt
 python examples/sales-brief/demo.py --output /tmp/lamp-sales
 ```
 
-Approve each generated file with `y` or press Enter to decline. Open `/tmp/lamp-sales/index.html`
+Approve pairing and then the reviewed task with `y`, or press Enter to decline either step.
+Open `/tmp/lamp-sales/index.html`
 in a browser after the command finishes. Keep its folders alongside it for local playback.
 The output directory must be new.
 
@@ -43,8 +44,14 @@ where you asked to save them.
   A blank selection prompts for a month and opens no file.
 - **Confirmation.** The call has no device access. After reviewing the archived selection, the
   client asks permission to pair a temporary device and mount a single generated file read-only.
-  Each month already has its own folder. A private companion in a separate session can use
-  `edge_read_file` on the selected folder. Declining skips pairing.
+  Each month already has its own folder. The server resolves the original user final and
+  returns the task, target companion and exact read path for review. Declining the first
+  prompt skips pairing. Declining the second disconnects the device without submitting a task.
+  The advance approval option covers both prompts for these generated files only.
+- **Handoff.** The owner confirms the reviewed hash. The new personal run can read the
+  selected file with `edge_read_file` once. It cannot send messages or change files.
+  The client checks that a repeated confirmation returns the same run, then matches its
+  [server receipt](../../docs/CALL_HANDOFF.md) to the final assistant event.
 - **Sales.** The report compares consecutive calendar months in whole US dollars. It sums store and
   online sales by region, subtracts current from prior sales, excludes gains and flat sales,
   then sorts equal declines by region name. Both complete reports include a tie at third place.
@@ -57,7 +64,8 @@ where you asked to save them.
   the owner's other session and an anonymous caller cannot retrieve the CSV. The incomplete May
   file produces no download.
 
-`receipts.json` lists outcomes and SHA-256 digests for the synthetic input files and downloaded
+`receipts.json` links each confirmed call event to the action hash, run and result event.
+It also lists outcomes and SHA-256 digests for the synthetic input files and downloaded
 media. After stopping the writers, the client checks every artifact digest in the disposable
 database against those downloads and verifies the outbox is empty. All configured model traffic
 stays on loopback. The page contains no account tokens or temporary access links.

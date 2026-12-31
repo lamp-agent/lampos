@@ -38,6 +38,7 @@ def start(stack, work, bindings, speech):
     # Child services get only this disposable stack's settings and keys.
     stack.enter_context(patch.dict(os.environ, {
         "HOME": str(work), "PATH": os.defpath, "LAMP_TEST_VALKEY_ADDR": bindings["LAMP_TEST_VALKEY_ADDR"],
+        **{key: os.environ[key] for key in ("GOMEMLIMIT", "GOMAXPROCS") if key in os.environ},
     }, clear=True))
 
     def configure(role, cfg, env):
@@ -163,7 +164,7 @@ def video_call(model, front, owner, other, primary, speech, selection):
     check(digest(frame) == model.frames[-1], "archived screen differs from inference")
     month = selected_month(frame)
     check(month == selection and RESPONSES[month] == assistant["text"], "wrong visual confirmation")
-    return month, {"screen.jpg": frame, "request.wav": received["audio/wav"], "reply.wav": sent["audio/wav"]}
+    return month, user, {"screen.jpg": frame, "request.wav": received["audio/wav"], "reply.wav": sent["audio/wav"]}
 
 
 def reject(action, expected=(403, 404)):
@@ -206,13 +207,18 @@ def deliver(front, owner, other, primary, sid, data):
     return actual
 
 
-def message(front, owner, other, model, agent, sid, text):
+def message(front, owner, other, model, agent, sid, text, reviewed=None):
     before = len(model.requests)
     endpoint = agent + "/messages"
     payload = {"text": text, "idempotency_key": secrets.token_hex(16)}
+    if reviewed is not None:
+        endpoint = front + "/v1/agent-api/call-handoffs/confirm"
+        payload = reviewed
     receipt = call(endpoint, token=owner, data=payload)
     run = front + "/v1/runs/" + receipt["run_id"]
+    proof = front + "/v1/agent-api/runs/" + receipt["run_id"] + "/call-handoff"
     check(status(run, token=other) == 404, "foreign run access")
+    check(status(proof, token=other) == 404, "foreign handoff access")
 
     def finished():
         state = call(run, token=owner)["status"]
@@ -228,13 +234,25 @@ def message(front, owner, other, model, agent, sid, text):
     revoked = text == CHECK_ACCESS
     expected = ["user", "assistant", "tool", "assistant"] + (["user", "assistant"] if revoked else [])
     check(model.requests[before:] == ["sales"] * (1 if revoked else 2), "extra inference")
-    check([e["role"] for e in events] == expected and events[-2 if revoked else 0]["text"] == text
-          and events[-1]["run_id"] == receipt["run_id"],
+    check([e["role"] for e in events] == expected and events[-2 if revoked else 0]["text"] == text,
           "unexpected durable history")
-    return json.loads(events[-1]["text"])
+    if reviewed is None:
+        check(events[-1]["run_id"] == receipt["run_id"] and status(proof, token=owner) == 404,
+              "ordinary message received call provenance")
+        return json.loads(events[-1]["text"]), None
+    verified = call(proof, token=owner)
+    check(verified == retry and verified["status"] == "COMPLETED" and
+          verified["result_event_id"] == events[-1]["id"] and verified["result_seq_no"] == events[-1]["seq_no"] and
+          verified["action_hash"] == reviewed["expected_action_hash"] and verified["confirmed_at"] and
+          all(verified[k] == v for k, v in reviewed.items() if k != "expected_action_hash"),
+          "unverified task handoff")
+    return json.loads(events[-1]["text"]), {k: verified[k] for k in (
+        "call_id", "turn_id", "source_session_id", "source_event_id", "source_seq_no", "modality",
+        "action_hash", "confirmed_at", "agent_id", "agent_version", "session_id", "run_id",
+        "status", "result_event_id", "result_seq_no")}
 
 
-def read_then_revoke(work, model, front, owner, other, month, report, expected_sha):
+def read_then_revoke(work, model, front, owner, other, month, report, expected_sha, source, consent):
     """Expose exactly one approved file, in a temporary device root, until final history."""
     agent_id = "sales-reader-" + secrets.token_hex(4)
     folder = work / agent_id
@@ -259,15 +277,32 @@ def read_then_revoke(work, model, front, owner, other, month, report, expected_s
         reject(lambda: change(binding, other, "PUT", target))
         change(binding, owner, "PUT", target)
         try:
-            result = message(front, owner, other, model, agent, sid, instruction(month))
+            api = front + "/v1/agent-api/call-handoffs"
+            proposal = {"source_session_id": source["session_id"], "source_event_id": source["id"],
+                        "source_seq_no": source["seq_no"], "session_id": sid, "text": instruction(month),
+                        "edge_read": {"device_id": target["target_edge_device_id"],
+                                      "mount_id": target["target_mount_id"], "path": report.name}}
+            review = call(api + "/preview", token=owner, data=proposal)
+            check(all(review[k] == v for k, v in proposal.items()) and review["agent_id"] == agent_id and
+                  review["source_transcript"] == source["text"] and review["modality"] == "VIDEO_CALL" and
+                  review["call_id"] == source["call"]["call_id"] and review["turn_id"] == source["call"]["turn_id"]
+                  and not review.get("run_id") and len(model.reads) == before, "preview did not match the call")
+            check(status(api + "/confirm", token=owner, data=proposal) == 400, "accepted without confirmation")
+            proposal["expected_action_hash"] = review["action_hash"]
+            check(status(api + "/confirm", token=owner, data={**proposal, "text": CHECK_ACCESS}) == 409,
+                  "accepted a different instruction")
+            if not consent(f"Confirm the reviewed task? {review['text']}"):
+                check(not call(front + "/v1/sessions/" + sid + "/runs", token=owner), "declined task ran")
+                return None, None, None
+            result, handoff = message(front, owner, other, model, agent, sid, instruction(month), proposal)
         finally:
             change(edge + "/devices/" + target["target_edge_device_id"], owner, "DELETE")
             until(lambda: not online(), "device revocation", 20)
         reject(lambda: change(binding, owner, "PUT", target))
-        check(message(front, owner, other, model, agent, sid, CHECK_ACCESS) == DENIED,
+        check(message(front, owner, other, model, agent, sid, CHECK_ACCESS)[0] == DENIED,
               "revoked device still available")
         check(model.reads[before:] == [expected_sha], "report receipt was changed or duplicated")
-        return sid, result
+        return sid, result, handoff
 
 
 def scenario(work, bindings, seed, consent):
@@ -287,20 +322,25 @@ def scenario(work, bindings, seed, consent):
         model, front, owner, other, primary = start(stack, work, bindings, speech)
         for selection in (*MONTHS, None):
             reads = len(model.reads)
-            month, files = video_call(model, front, owner, other, primary, speech, selection)
+            month, source, files = video_call(model, front, owner, other, primary, speech, selection)
             item = {"case": f"2026-{month:02}" if month else "no-selection", "month": month,
                     "command": COMMAND, "reply": RESPONSES[month], "device_reads": 0}
             cases.append((item, files))
             print(f"Call archived. {RESPONSES[month]}", flush=True)
             if month is None:
                 item.update(status="Needs clarification", reason="No file was selected or opened.")
-            elif not consent(filename(month)):
+            elif not consent(f"Pair the temporary read-only device for {filename(month)}?"):
                 item.update(status="Declined", reason="The device stayed disconnected. No report was read.")
             else:
                 report, source_sha, expected = reports[month]
-                sid, result = read_then_revoke(work, model, front, owner, other, month, report, source_sha)
-                item.update(source_sha256=source_sha, device_reads=1, device_revoked=True)
-                if month == 5:
+                sid, result, handoff = read_then_revoke(work, model, front, owner, other, month, report, source_sha,
+                                                        source, consent)
+                item.update(device_revoked=True)
+                if handoff:
+                    item.update(source_sha256=source_sha, device_reads=1, handoff=handoff)
+                if not handoff:
+                    item.update(status="Declined", reason="The device was disconnected before any file read.")
+                elif month == 5:
                     check(result == INVALID, "incomplete ledger yielded a report")
                     item.update(status="Incomplete data",
                                 reason="A channel is missing. The device was disconnected and no CSV was issued.")
@@ -327,8 +367,8 @@ def scenario(work, bindings, seed, consent):
     return cases
 
 
-def approve(name):
-    answer = input(f"Allow one read of the synthetic file {name} and a private CSV on success? [y/N] ")
+def approve(question):
+    answer = input(f"{question} [y/N] ")
     return answer.strip().lower() in {"y", "yes"}
 
 

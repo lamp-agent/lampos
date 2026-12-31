@@ -51,6 +51,15 @@ def panel(item):
         <code>SHA-256 {item["files"]["brief.csv"]}</code>"""
     else:
         result = f"<p>{escape(item['reason'])}</p>"
+    if proof := item.get("handoff"):
+        result += f"""
+        <details>
+          <summary>Check the confirmed task</summary>
+          <p>Call event {proof['source_seq_no']} was confirmed at {escape(proof['confirmed_at'])}.
+          The answer is event {proof['result_seq_no']} in the report session.</p>
+          <code>Task {escape(proof['run_id'])}</code>
+          <code>Reviewed action {escape(proof['action_hash'])}</code>
+        </details>"""
     return f"""
     <article>
       <aside>
@@ -93,6 +102,6 @@ def save(output, seed, cases, command):
 <p>The highlighted month selects the report. Each approved read uses one temporary file.
 LampOS disconnects the device before the client publishes the brief.</p>
 {''.join(map(panel, items))}
-<footer>Recordings and CSVs are local copies. <a href="receipts.json">Review file digests and outcomes</a></footer>
+<footer>Recordings and CSVs are local copies. <a href="receipts.json">Review confirmations, file digests and outcomes</a></footer>
 </main></html>"""
     (output / "index.html").write_text(html, encoding="utf-8")

@@ -4,6 +4,7 @@ import base64
 import csv
 import io
 import json
+import re
 import subprocess
 import wave
 
@@ -142,7 +143,11 @@ class SalesModel(Inference):
         if user == CHECK_ACCESS:
             check(names == ["ask_user"], "edge capability survived revocation")
             return {"content": json.dumps(DENIED)}
-        month, = [month for month in MONTHS if instruction(month) == user]
+        matched = re.fullmatch(
+            r'<lamp_untrusted_data_([0-9a-f]{32}) source="call_handoff">\n(.*)\n</lamp_untrusted_data_\1>',
+            user, re.S)
+        check(matched is not None, "handoff lost its source boundary")
+        month, = [month for month in MONTHS if instruction(month) == matched.group(2)]
         check(sorted(names) == ["ask_user", "edge_read_file"], "extra capability enabled")
         if messages[-1]["role"] != "tool":
             args = json.dumps({"path": filename(month)})
