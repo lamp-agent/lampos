@@ -2,6 +2,8 @@
 
 A long task may finish every planned step and still lose the first measurement it needs to cite. This exercise checks the answer saved in session history against the original records. It also checks the order of the reads and the actual number of write effects after a worker change.
 
+For a separate test of evidence passing between Agents, see [single Agent and swarm comparison](SWARM_COMPARISON.md).
+
 ## Run the comparison
 
 Run this command from the repository root with Go 1.24 or later.
