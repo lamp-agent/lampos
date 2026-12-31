@@ -32,6 +32,9 @@ mcp:
 
 Only approved deployment endpoints are dialed. A registration never supplies executable code or credentials. Activation is limited to leased personal user turns. Background events, delegated tasks and untrusted protocol calls cannot inherit the grant. Results from these servers are always treated as untrusted. Each replica checks current registration and policy at dispatch. Existing pre-migration preferences require explicit activation. During a legacy checkpoint rollout, runs without pinned bindings cannot use owner-activated servers.
 
+Operators can rehearse [PostgreSQL row security for personal MCP registrations](../../docs/OWNER_MCP_RLS.md)
+after upgrading all readers and writers.
+
 ## Delegate a personal HTTPS connection
 
 Apply migration `0033`. Configure the same MCP entry on Gateway and Runtime. Runtime needs PostgreSQL and `LAMP_ENVELOPE_KEYS`. Gateway needs shared Valkey. The following example assumes an operator has registered a public client and approved one scope and one tool.
