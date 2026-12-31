@@ -53,3 +53,49 @@ func TestCallWriterOverflowAndClear(t *testing.T) {
 		t.Fatal("unbounded transcript")
 	}
 }
+
+func TestCallWriterOnlyCutsMatchingPacedAudio(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		kind           providers.MediaKind
+		target         string
+		paced, wantCut bool
+		sendErr        error
+	}{
+		{"chunk", providers.AudioChunk, "turn", true, true, nil},
+		{"padded final packet", providers.AudioDone, "turn", true, true, nil},
+		{"unrelated item", providers.AudioChunk, "other", true, false, nil},
+		{"socket write", providers.AudioChunk, "turn", false, false, nil},
+		{"transcript", providers.TranscriptFinal, "turn", true, false, nil},
+		{"transport failure", providers.AudioChunk, "turn", true, true, api.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCallWriter()
+			w.interruptible = tc.paced
+			if err := w.push(providers.RealtimeEvent{Kind: tc.kind, TurnID: "turn"}); err != nil {
+				t.Fatal(err)
+			}
+			var cleared bool
+			err := w.run(t.Context(), func(write context.Context, e providers.RealtimeEvent) error {
+				if e.Kind == providers.AudioClear {
+					cleared = true
+					return write.Err()
+				}
+				if err := w.push(providers.RealtimeEvent{Kind: providers.AudioClear, TurnID: tc.target}); err != nil {
+					t.Fatal(err)
+				}
+				w.finish()
+				if (write.Err() == context.Canceled) != tc.wantCut {
+					t.Fatal("incorrectly scoped cancellation")
+				}
+				if tc.sendErr != nil {
+					return tc.sendErr
+				}
+				return write.Err()
+			})
+			if err != tc.sendErr || cleared != (tc.sendErr == nil) || w.cut != nil {
+				t.Fatalf("error=%v clear=%t", err, cleared)
+			}
+		})
+	}
+}

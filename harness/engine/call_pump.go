@@ -369,6 +369,9 @@ func (r *callRoom) announce() error {
 
 func (h *DynamicHarness) pumpCall(ctx context.Context, up, client providers.RealtimeSession, send func(providers.RealtimeEvent) error, replace func(context.Context, []providers.ToolOutputEdit) error, req CallRequest, s harness.Session, p HarnessProfile, opts providers.RealtimeOptions, state *viewState, history *callHistory, closeClient func(error)) (result error) {
 	room := callRoom{mode: req.Mode, media: req.Media, input: newCallWriter(), up: newCallWriter(), down: newCallWriter(), playback: newCallPlayback(opts), work: make(chan callWork, 128), userModes: map[string]providers.CallMode{}, userFinals: map[string][32]byte{}, stops: map[string]pendingCallStop{}}
+	if paced, ok := client.(interface{ InterruptiblePlayback() bool }); ok {
+		room.down.interruptible = paced.InterruptiblePlayback()
+	}
 	if room.media != nil {
 		if err := room.media.SetMode(req.Mode); err != nil {
 			_ = up.Close()

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -145,9 +144,8 @@ func NewLiveKitPeer(wire realtime.LiveKitMediaTransport, mode providers.CallMode
 type LiveKitPeer struct {
 	wire     realtime.LiveKitMediaTransport
 	controls Socket
-	// Send is serialized by StreamDriver. Receive may fence one in-flight
-	// audio write if the user interrupts the currently playing turn.
-	cut    atomic.Pointer[string]
+	// StreamDriver serializes writes and cancels the currently paced
+	// chunk on a verified interruption. Receive never changes playout.
 	turn   string
 	offset int64
 	pcm    []byte
@@ -206,12 +204,7 @@ func (p *LiveKitPeer) Receive(ctx context.Context) (providers.RealtimeEvent, err
 			}
 			continue
 		case "client.set_mode", "client.barge_in", "client.playback", string(providers.CommitAudio):
-			e, err := p.controls.receiveManaged(ctx, websocket.MessageText, packet.Data)
-			if err == nil && e.Kind == providers.Interrupt && e.TurnID != "" {
-				id := e.TurnID
-				p.cut.Store(&id)
-			}
-			return e, err
+			return p.controls.receiveManaged(ctx, websocket.MessageText, packet.Data)
 		default:
 			return providers.RealtimeEvent{}, api.ErrForbidden
 		}
@@ -219,6 +212,10 @@ func (p *LiveKitPeer) Receive(ctx context.Context) (providers.RealtimeEvent, err
 }
 
 const LiveKitPCMFrame = callPCMRate * 2 / 50
+
+// InterruptiblePlayback lets the driver cancel a long chunk between Opus
+// packets, including while the bridge is waiting to recover signaling.
+func (*LiveKitPeer) InterruptiblePlayback() bool { return true }
 
 func (p *LiveKitPeer) Send(ctx context.Context, event providers.RealtimeEvent) error {
 	switch event.Kind {
@@ -228,9 +225,6 @@ func (p *LiveKitPeer) Send(ctx context.Context, event providers.RealtimeEvent) e
 		}
 		if p.turn != event.TurnID {
 			p.turn, p.offset, p.pcm = event.TurnID, 0, p.pcm[:0]
-		}
-		if cut := p.cut.Load(); cut != nil && *cut == p.turn {
-			return nil
 		}
 		p.offset += int64(len(event.Data))
 		p.pcm = append(p.pcm, event.Data...)
@@ -260,10 +254,6 @@ func (p *LiveKitPeer) Send(ctx context.Context, event providers.RealtimeEvent) e
 
 func (p *LiveKitPeer) writeAudio(ctx context.Context) error {
 	for len(p.pcm) >= LiveKitPCMFrame {
-		if cut := p.cut.Load(); cut != nil && *cut == p.turn {
-			p.pcm = p.pcm[:0]
-			return nil
-		}
 		if delay := time.Until(p.next); delay > 0 {
 			timer := time.NewTimer(delay)
 			select {
@@ -274,9 +264,8 @@ func (p *LiveKitPeer) writeAudio(ctx context.Context) error {
 			}
 		}
 		// An interrupt may have arrived during pacing.
-		if cut := p.cut.Load(); cut != nil && *cut == p.turn {
-			p.pcm = p.pcm[:0]
-			return nil
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		at := time.Now()
 		if err := p.wire.PublishAudio(ctx, p.pcm[:LiveKitPCMFrame], at); err != nil {

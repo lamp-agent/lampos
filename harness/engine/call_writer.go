@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -18,7 +19,15 @@ type callWriter struct {
 	bytes       int
 	closed      bool
 	wake        chan struct{}
+
+	// Only the LiveKit peer opts in. Aborting a partially written WebSocket
+	// message would close that connection.
+	interruptible bool
+	playing       string
+	cut           context.CancelCauseFunc
 }
+
+var errPlaybackCleared = errors.New("playback cleared")
 
 func newCallWriter() *callWriter { return &callWriter{wake: make(chan struct{}, 1)} }
 
@@ -64,6 +73,12 @@ func (w *callWriter) push(e providers.RealtimeEvent) error {
 	}
 	priority := e.Kind == providers.AudioClear || e.Kind == providers.Interrupt
 	if e.Kind == providers.AudioClear {
+		// Clear only after the coordinator has checked the turn and offset.
+		// Registering the current write under the queue lock leaves no gap
+		// between removing a queued chunk and making it interruptible.
+		if w.cut != nil && w.playing == e.TurnID {
+			w.cut(errPlaybackCleared)
+		}
 		kept := 0
 		for i := 0; i < w.count; i++ {
 			v := *w.at(i)
@@ -138,8 +153,24 @@ func (w *callWriter) run(ctx context.Context, send func(context.Context, provide
 		w.head = (w.head + 1) % len(w.queue)
 		w.count--
 		w.bytes -= mediaBytes(e)
+		writeCtx := ctx
+		paced := w.interruptible && (e.Kind == providers.AudioChunk || e.Kind == providers.AudioDone)
+		if paced {
+			w.playing = e.TurnID
+			writeCtx, w.cut = context.WithCancelCause(ctx)
+		}
 		w.mu.Unlock()
-		if err := send(ctx, e); err != nil {
+		err := send(writeCtx, e)
+		if paced {
+			w.mu.Lock()
+			w.cut(nil)
+			w.cut, w.playing = nil, ""
+			w.mu.Unlock()
+			if errors.Is(err, context.Canceled) && context.Cause(writeCtx) == errPlaybackCleared {
+				continue
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
