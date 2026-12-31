@@ -133,6 +133,24 @@ func TestCLISelectsTrackAndExportsBothRepresentations(t *testing.T) {
 	}
 }
 
+func TestRouteReviewCommand(t *testing.T) {
+	for _, tc := range []struct {
+		variant, decision string
+		success           bool
+	}{
+		{"compact", "review_for_canary", true},
+		{"regression", "hold", false},
+	} {
+		var out bytes.Buffer
+		args := append([]string{"route-review"}, routeArgs(routeControl, routeOption, tc.variant)...)
+		err := command(t.Context(), args, &out, io.Discard)
+		var proposal routeProposal
+		if (err == nil) != tc.success || json.Unmarshal(out.Bytes(), &proposal) != nil || proposal.Decision != tc.decision {
+			t.Fatalf("unexpected CLI route decision %v: %s", err, out.String())
+		}
+	}
+}
+
 func TestIFCGateRequiresBothCompleteEvidenceAndAuthorizedControls(t *testing.T) {
 	report := func() eval.RunResult {
 		r := gateReport()

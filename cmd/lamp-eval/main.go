@@ -27,7 +27,7 @@ func main() {
 	defer cancel()
 	// Offline commands do not need deployment exporters, listeners or the
 	// default audit sink. The drill owns its temporary audit segment.
-	if len(os.Args) > 1 && (os.Args[1] == "drill" || os.Args[1] == "demo" || os.Args[1] == "--version") {
+	if len(os.Args) > 1 && (os.Args[1] == "drill" || os.Args[1] == "demo" || os.Args[1] == "route-review" || os.Args[1] == "--version") {
 		if err := command(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(os.Stderr, "lamp-eval:", err)
 			os.Exit(1)
@@ -46,7 +46,7 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, out, log io.Writer) error {
-	const commands = "lamp-eval demo | list-suites | run | compare | gate | harvest | evolution | specialists | drill | --version"
+	const commands = "lamp-eval demo | list-suites | run | compare | gate | route-review | harvest | evolution | specialists | drill | --version"
 	if len(args) == 1 && args[0] == "--version" {
 		_, err := fmt.Fprintln(out, "LampOS v"+lifecycle.ReleaseVersion)
 		return err
@@ -85,6 +85,8 @@ func command(ctx context.Context, args []string, out, log io.Writer) error {
 		return compare(ctx, args[1:], out, log)
 	case "gate":
 		return gate(ctx, args[1:], out, log)
+	case "route-review":
+		return routeReview(ctx, args[1:], out, log)
 	case "harvest":
 		return harvest(ctx, args[1:], out, log)
 	case "evolution":

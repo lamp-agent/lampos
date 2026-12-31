@@ -92,6 +92,8 @@ The harvest endpoint is `POST /v1/eval/harvest`. Review the generated input and 
 
 ## Local model, cassettes and CI
 
+Use [`lamp-eval route-review`](../docs/ROUTE_REVIEW.md) to compare two model overrides for one workload before a canary. It reads local trial receipts, checks permission controls and regressions across the matrix, and reports cost per completed task and p95 elapsed time. The command leaves runtime routing unchanged.
+
 On a workstation with a 4090, start the installed OpenAI-compatible serving process and copy `deploy/configs/lamp.dev.yaml` to a private `lamp.eval.yaml`. Set `providers.endpoints.text.base_url` to its local v1 origin and `model` to the served model name. Route the candidate, compactor, judge and simulated user to the roles required by the suite. The memory evolution track uses the additional route `memory.weaver: [text]`. The evaluation process calls that service over HTTP. For BFF evaluation, install the two binaries side by side or set `LAMP_EVAL_APP_BIN` to the absolute path of the built BFF executable.
 
 ```sh
