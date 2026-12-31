@@ -18,31 +18,50 @@ For a database-backed run, set `LAMP_TEST_POSTGRES_DSN` to a **dedicated evaluat
 
 ## What changes between arms
 
-Each trial takes 20, 50 or 100 model steps with a 2,048-token input budget. The original arm uses `HarnessProfile.RecentOnlyCompaction`. The default arm can keep receipts for identifiers explicitly named in the owner's opening request. Both pass through the same compaction, authorization and tool dispatch paths.
+Each trial takes 20, 50 or 100 model steps with a 2,048-token input budget. The original arm uses `HarnessProfile.RecentOnlyCompaction`. The default arm can keep a few older receipts relevant to the owner's opening request. Both pass through the same compaction, authorization and tool dispatch paths.
 
 * The first worker reads numbered pages with random measurements. Two of the first five pages are requested. Similar but distinct identifiers appear near the end.
 * Halfway through, the worker records progress once. The test expires its lease **after** the write and tool receipt commit. Another worker claims the run at a higher epoch. Stale journal and provenance updates must be rejected.
 * A fresh adapter continues from the visible tool cursor. Its last response lists only complete records it can recover from the current request. It has no access to the seed, catalog or original history.
 * The grader checks exact reference, page, reading and source ID. The file ledger must contain exactly one effect with the correct operation ID and value. A repeated or missing page read also fails the test.
-* The control repeats each trial with page numbers in the request instead of identifiers.
+* Each pair runs with three forms of the same question. The owner supplies exact identifiers, a list of page numbers or a question containing quoted site names without specifying a tool field. The last variant includes similar place names on later pages.
 
 ### Fixed-seed observations
 
-Seed `64461`, scripted reader. Each cell in the middle columns counts correctly cited records out of two.
+Seed `64461`, scripted reader. Each evidence cell shows correctly cited records out of two, **recency only → default**.
 
-| Model steps | Named, recency only | Named, default | Page numbers, both arms | Peak input estimate for named trials, both arms | Progress writes per trial |
+| Model steps | Exact identifiers | Page numbers | Quoted sites | Highest input estimate across arms | Progress writes per trial |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20 | 0/2 | 2/2 | 0/2 | 1,927 | 1 |
-| 50 | 0/2 | 2/2 | 0/2 | 1,927 | 1 |
-| 100 | 0/2 | 2/2 | 0/2 | 1,928 | 1 |
+| 20 | 0 → 2 | 0 → 2 | 0 → 2 | 2,048 | 1 |
+| 50 | 0 → 2 | 0 → 2 | 0 → 2 | 2,048 | 1 |
+| 100 | 0 → 2 | 0 → 2 | 0 → 2 | 1,937 | 1 |
 
-The estimate covers message content, tool calls and schemas at the provider boundary. The scripted reader exercises evidence availability. It does not measure model quality, billed usage or arbitrary reasoning over long tasks. The page-number control shows a remaining limitation for questions without explicit identifiers.
+The estimate covers message content, tool calls and schemas at the provider boundary. The scripted reader measures the availability of exact facts after compaction and recovery. It cannot measure model quality or billed usage. The harness performs the reads, write and recovery. The script fixes the tool sequence, including the point at which the run should return its answer.
 
 ## What the runtime retains
 
-The [selector](../harness/compaction/references.go) operates on the [current authorized projection](../harness/engine/projection.go). It reads no extra history and stores no new data. The owner must name a case-sensitive identifier of 3–64 letters, digits, underscores, hyphens or periods with at least one ASCII letter and one digit. Up to eight are considered. A match requires a whole quoted value in an already projected result. The current profile must still grant that tool. A newer matching result supersedes an older one.
+The [selector](../harness/compaction/references.go) operates on the [current authorized projection](../harness/engine/projection.go). It reads no extra history and stores no new data. The current profile must still grant the tool. It first looks for case-sensitive identifiers of 3–64 characters with at least one ASCII letter and one digit. These must match whole quoted values. A newer matching result supersedes an older one.
 
-The selector keeps at most three receipts within 60% of the original checkpoint length and at most 2,048 characters total for these entries. Receipts up to 768 bytes can be kept verbatim. For larger results only an existing host-generated artifact reference is eligible. The remaining space carries recent activity. The [compactor](../harness/compaction/turn.go) keeps the original source labels, external-content boundary, user steering and input ceiling. No new tool grant, model call or private reasoning storage is involved.
+When no identifier is present, [query matching](../harness/compaction/locators.go) can use up to eight alternatives from the opening request.
+
+* A short top-level list of unsigned integers such as `{"sections":[3,7]}` matches `"section":3` or `"section":7`. The field name uses a simple trailing `s` rule. A cursor, quantity or string with the same digits does not qualify.
+* A quoted name such as “Cedar Grove” must match a complete JSON string value. “Cedar Grove West” cannot satisfy that request. Unquoted prose, semantic aliases and later changes to the question fall outside this matching rule.
+
+The fallback requires one matching successful receipt per target. If two receipts mention the same name, the selector abstains for that name. It checks at most four JSON levels, 512 receipts and 256 KiB of projected results. An opening request or individual result over 8 KiB disables this fallback. Selection is recomputed when rebuilding the request after takeover. It never calls a tool again.
+
+The selector keeps at most three receipts within 60% of the original checkpoint length and at most 2,048 characters total for these entries. Receipts up to 768 bytes can be kept verbatim. Larger results qualify only for an exact identifier and a host-generated artifact reference. The remaining space carries recent activity. The [compactor](../harness/compaction/turn.go) keeps the original source labels, external-content boundary, user steering and input ceiling. No new tool grant, model call or private reasoning storage is involved.
+
+## Optional local reader
+
+Use a local OpenAI-compatible Chat Completions server at a literal loopback IP. This test sends no credentials and uses no proxy or redirects. To start with two requests, select the paired 20-step site question.
+
+```sh
+LAMP_RUN_LOCAL_HORIZON=1 LAMP_LOCAL_HORIZON_MODEL=my-local-model \
+  LAMP_LOCAL_HORIZON_URL=http://127.0.0.1:11434/v1 \
+  go test -count=1 -v -timeout 20m -run '^TestLocalSurveyReader$/^site-20$' ./internal/evalhost
+```
+
+Use `-run '^TestLocalSurveyReader$'` for all 18 requests. Each final answer streams through the provider adapter using the actual projected messages with tool definitions removed. The reader cannot call tools. The grader checks the committed reply for exact fields, missing sources, incorrect citations and invalid JSON. An invalid control answer is recorded separately. The default arm must return both exact records.
 
 ## Optional live reader
 

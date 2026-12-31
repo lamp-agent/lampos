@@ -10,7 +10,13 @@ import (
 )
 
 func TestReferenceRetentionUsesOnlyCurrentProjectedReceipts(t *testing.T) {
-	const task = "Inspect X-3, X-4 and X-5."
+	for _, task := range []string{"Inspect X-3, X-4 and X-5.", `{"sections":[3,4,5]}`, "Compare “Early Lake”, “Rose Bank” and “Bay Hill”"} {
+		checkProjectedReceipts(t, task)
+	}
+}
+
+func checkProjectedReceipts(t *testing.T, task string) {
+	t.Helper()
 	var in []providers.Message
 	user := func() { in = append(in, providers.Message{Role: api.User, Parts: []providers.Part{{Text: task}}}) }
 	receipt := func(name, args, body string) {
@@ -18,10 +24,10 @@ func TestReferenceRetentionUsesOnlyCurrentProjectedReceipts(t *testing.T) {
 			providers.Message{Role: api.Tool, ToolCallID: "reused", Parts: []providers.Part{{Text: body}}})
 	}
 	user()
-	receipt("inspect", "{}", `{"ref":"X-3","text":"prior-turn"}`)
+	receipt("inspect", "{}", `{"ref":"X-3","section":3,"name":"Early Lake","text":"prior-turn"}`)
 	user()
-	receipt("load_skills", `{"skills":[{"skill_name":"expired"}]}`, `[{"skill_name":"expired","ref":"X-4","guidance":"withdrawn"}]`)
-	receipt("inspect", "{}", `{"ref":"X-5","text":"eligible"}`)
+	receipt("load_skills", `{"skills":[{"skill_name":"expired"}]}`, `[{"skill_name":"expired","ref":"X-4","section":4,"name":"Rose Bank","guidance":"withdrawn"}]`)
+	receipt("inspect", "{}", `{"ref":"X-5","section":5,"name":"Bay Hill","text":"eligible"}`)
 	for range 32 {
 		receipt("inspect", "{}", `{"detail":"`+strings.Repeat("w", 120)+`"}`)
 	}

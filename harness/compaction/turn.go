@@ -40,6 +40,9 @@ func CompactActiveTurnWithReferences(ctx context.Context, turn []providers.Messa
 	head := turn[0]
 	units := splitTurnUnits(turn[1:])
 	refs := ownerReferences(head, granted)
+	if refs.granted != nil && len(refs.identifiers) == 0 {
+		refs.selected = requestedReceipts(ctx, head, units)
+	}
 
 	var batchIndices []int
 	for i, u := range units {

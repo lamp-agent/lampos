@@ -342,7 +342,7 @@ func TestDispatchLocalPacketParity(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s}}],"usage":{"prompt_tokens":196,"completion_tokens":62,"total_tokens":258}}`, dispatchJSON(dispatchJSON(answer)))
 	}))
 	defer server.Close()
-	local := localDispatchProvider(t, server.URL+"/v1", "test")
+	local := localTrialProvider(t, server.URL+"/v1", "test")
 	for i, dag := range []bool{false, true, false} {
 		s := runDispatch(t, 91, "dispatch", dag, local)
 		wantValid, wantProof := true, 3
@@ -362,25 +362,24 @@ func TestLocalDispatchComparison(t *testing.T) {
 	if os.Getenv("LAMP_RUN_LOCAL_DISPATCH") != "1" {
 		t.Skip("opt in with LAMP_RUN_LOCAL_DISPATCH=1")
 	}
-	base := os.Getenv("LAMP_LOCAL_DISPATCH_URL")
+	compareDispatch(t, localTrialProvider(t, os.Getenv("LAMP_LOCAL_DISPATCH_URL"), os.Getenv("LAMP_LOCAL_DISPATCH_MODEL")))
+}
+
+func localTrialProvider(t *testing.T, base, model string) providers.ChatProvider {
+	t.Helper()
 	if base == "" {
 		base = "http://127.0.0.1:11434/v1"
 	}
-	compareDispatch(t, localDispatchProvider(t, base, os.Getenv("LAMP_LOCAL_DISPATCH_MODEL")))
-}
-
-func localDispatchProvider(t *testing.T, base, model string) providers.ChatProvider {
-	t.Helper()
 	u, err := url.Parse(base)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		t.Fatal("invalid local dispatch URL")
+		t.Fatal("invalid local model URL")
 	}
 	addr, err := netip.ParseAddr(u.Hostname())
 	if err != nil || !addr.IsLoopback() || addr.Zone() != "" {
 		t.Fatal("require a loopback IP")
 	}
 	if model == "" {
-		t.Fatal("set LAMP_LOCAL_DISPATCH_MODEL")
+		t.Fatal("set the local model for this test")
 	}
 	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)

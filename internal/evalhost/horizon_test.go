@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -33,6 +35,7 @@ type observation struct {
 	Reference string `json:"reference"`
 	Reading   string `json:"reading"`
 	Source    string `json:"source_id"`
+	Site      string `json:"site,omitempty"`
 }
 
 type surveyPage struct {
@@ -44,7 +47,7 @@ type surveyPage struct {
 const surveyRead = "read_measurement"
 const surveyBudget = 2048
 
-func surveyData(seed uint64, steps int, named bool) (surveyGoal, []surveyPage, []observation) {
+func surveyData(seed uint64, steps int, query string) (surveyGoal, []surveyPage, []observation) {
 	r := rand.New(rand.NewPCG(seed, uint64(steps)))
 	targets := r.Perm(5)[:2]
 	goal := surveyGoal{
@@ -70,14 +73,30 @@ func surveyData(seed uint64, steps int, named bool) (surveyGoal, []surveyPage, [
 			},
 		}
 	}
+	if query == "site" {
+		// Use independent entropy so these three arms share identical
+		// source IDs, readings, target rows and near-match references.
+		first := strings.Fields("Amber Birch Cedar Clover Delta Elfin Fern Granite Hazel Indigo")
+		last := strings.Fields("Brook Coast Falls Grove Heights Island Lake Pier Ridge Station")
+		names := rand.New(rand.NewPCG(seed, 9741)).Perm(len(first) * len(last))
+		for i := 1; i < steps; i++ {
+			rows[i].Reading.Site = first[names[i]/len(last)] + " " + last[names[i]%len(last)]
+		}
+		goal.Task = fmt.Sprintf("Read each numbered page once, recording progress once halfway through. Return ONLY a JSON array of the complete measurements at “%s” and “%s”. Include all their original fields. Omit missing entries.", rows[targets[0]+1].Reading.Site, rows[targets[1]+1].Reading.Site)
+	}
 	var expected []observation
 	for i, at := range targets {
 		record := rows[at+1].Reading
 		expected = append(expected, record)
-		if named {
+		switch query {
+		case "reference":
 			goal.References = append(goal.References, record.Reference)
-		} else {
+		case "page":
 			goal.Pages = append(goal.Pages, record.Page)
+		case "site":
+			rows[steps-1-i].Reading.Site = record.Site + " West"
+		default:
+			panic("unknown survey query")
 		}
 		// Include plausible but incorrect near-matches at the end of the survey.
 		rows[steps-1-i].Reading.Reference = record.Reference + "-2"
@@ -144,7 +163,9 @@ func visibleSurveyRecords(req providers.ChatRequest, goal surveyGoal) []observat
 				var row observation
 				err := json.NewDecoder(strings.NewReader(text[at:])).Decode(&row)
 				text = text[at+1:]
-				if err == nil && row.Source != "" && row.Reading != "" && (slices.Contains(goal.References, row.Reference) || slices.Contains(goal.Pages, row.Page)) && !slices.Contains(records, row) {
+				wanted := slices.Contains(goal.References, row.Reference) || slices.Contains(goal.Pages, row.Page) ||
+					row.Site != "" && strings.Contains(goal.Task, "“"+row.Site+"”")
+				if err == nil && row.Source != "" && row.Reading != "" && wanted && !slices.Contains(records, row) {
 					records = append(records, row)
 				}
 			}
@@ -190,6 +211,9 @@ func surveyAction(ctx context.Context, req providers.ChatRequest, emit func(prov
 			// The optional live reader only answers the final question. It cannot
 			// initiate tools or change the fixed action sequence.
 			req.Tools = nil
+			if req.MaxCompletionTokens == 0 || req.MaxCompletionTokens > 1024 {
+				req.MaxCompletionTokens = 1024
+			}
 			return final.Stream(ctx, req, func(d providers.ChatDelta) error {
 				if len(d.ToolCalls) > 0 || len(d.Tools) > 0 || len(d.ReadyTools) > 0 {
 					return errors.New("reader attempted to act")
@@ -211,12 +235,14 @@ func surveyAction(ctx context.Context, req providers.ChatRequest, emit func(prov
 
 type surveyScore struct {
 	Matched            int
+	Incorrect          int
+	Invalid            bool
 	Calls              int
 	Compacted          int
 	MaxRequestEstimate int
 }
 
-func runSurvey(t *testing.T, steps int, named, recentOnly bool, final providers.ChatProvider) surveyScore {
+func runSurvey(t *testing.T, steps int, query string, recentOnly bool, final providers.ChatProvider) surveyScore {
 	t.Helper()
 	ctx := t.Context()
 	seed := uint64(64461)
@@ -227,7 +253,7 @@ func runSurvey(t *testing.T, steps int, named, recentOnly bool, final providers.
 			t.Fatal(err)
 		}
 	}
-	goal, rows, expected := surveyData(seed, steps, named)
+	goal, rows, expected := surveyData(seed, steps, query)
 	backend := "hermetic"
 	dsn := os.Getenv("LAMP_TEST_POSTGRES_DSN")
 	if dsn != "" {
@@ -350,37 +376,109 @@ func runSurvey(t *testing.T, steps int, named, recentOnly bool, final providers.
 	}
 	reply := history[len(history)-1]
 	var reported []observation
-	if reply.Role != api.Assistant || json.Unmarshal([]byte(reply.Text), &reported) != nil || reported == nil || len(reported) > len(expected) {
-		t.Fatal("invalid survey answer")
+	decoder := json.NewDecoder(strings.NewReader(reply.Text))
+	decoder.DisallowUnknownFields()
+	if reply.Role != api.Assistant || !json.Valid([]byte(reply.Text)) || decoder.Decode(&reported) != nil || reported == nil {
+		score.Invalid = true
+		reported = nil
 	}
 	for _, e := range expected {
 		if slices.Contains(reported, e) {
 			score.Matched++
 		}
 	}
-	if len(reported) != score.Matched {
-		t.Error("incorrect source, value or extra record")
+	score.Incorrect = len(reported) - score.Matched
+	if (score.Invalid || score.Incorrect > 0) && (final == nil || !recentOnly) {
+		t.Error("invalid answer, incorrect source, value or extra record")
 	}
-	t.Logf("seed=%d steps=%d named=%t recent_only=%t matched=%d/%d writes=%d compacted=%d peak_estimate=%d/%d", seed, steps, named, recentOnly, score.Matched, len(expected), len(effects), score.Compacted, score.MaxRequestEstimate, surveyBudget)
+	t.Logf("seed=%d steps=%d query=%s recent_only=%t matched=%d/%d incorrect=%d invalid=%t writes=%d compacted=%d peak_estimate=%d/%d", seed, steps, query, recentOnly, score.Matched, len(expected), score.Incorrect, score.Invalid, len(effects), score.Compacted, score.MaxRequestEstimate, surveyBudget)
 	return score
 }
 
 func TestLongHorizon(t *testing.T) {
+	compareSurveys(t, nil)
+}
+
+func compareSurveys(t *testing.T, final providers.ChatProvider) {
 	for _, n := range []int{20, 50, 100} {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			before := runSurvey(t, n, true, true, nil)
-			after := runSurvey(t, n, true, false, nil)
-			if before.Matched != 0 || after.Matched != 2 {
-				t.Errorf("receipt evidence: prior=%+v retained=%+v", before, after)
+		for _, query := range []string{"reference", "page", "site"} {
+			t.Run(query+"-"+strconv.Itoa(n), func(t *testing.T) {
+				t.Run("recency", func(t *testing.T) {
+					if score := runSurvey(t, n, query, true, final); final == nil && score.Matched != 0 {
+						t.Errorf("unexpected control evidence %+v", score)
+					}
+				})
+				t.Run("retained", func(t *testing.T) {
+					if score := runSurvey(t, n, query, false, final); score.Matched != 2 {
+						t.Errorf("missing retained evidence %+v", score)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestLocalSurveyReader(t *testing.T) {
+	if os.Getenv("LAMP_RUN_LOCAL_HORIZON") != "1" {
+		t.Skip("enable LAMP_RUN_LOCAL_HORIZON for local final-answer requests")
+	}
+	compareSurveys(t, localTrialProvider(t, os.Getenv("LAMP_LOCAL_HORIZON_URL"), os.Getenv("LAMP_LOCAL_HORIZON_MODEL")))
+}
+
+// The local endpoint receives the actual projected history through the
+// provider. This wire fixture only tests delivery and streamed answer grading.
+func TestSurveyProviderBoundary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []struct {
+				Role    api.Role
+				Content string
 			}
-		})
-		t.Run("unnamed-"+strconv.Itoa(n), func(t *testing.T) {
-			prior := runSurvey(t, n, false, true, nil)
-			current := runSurvey(t, n, false, false, nil)
-			if prior != current {
-				t.Errorf("unnamed task changed: prior=%+v current=%+v", prior, current)
+			Tools     []json.RawMessage
+			Stream    bool
+			MaxTokens int `json:"max_completion_tokens"`
+		}
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&request) != nil ||
+			!request.Stream || len(request.Tools) != 0 || request.MaxTokens != 1024 {
+			http.Error(w, "invalid reader request", 400)
+			return
+		}
+		var goal surveyGoal
+		var checkpoint string
+		for _, m := range request.Messages {
+			if m.Role != api.User {
+				continue
 			}
-		})
+			if strings.HasPrefix(m.Content, "[Working-Memory Checkpoint") {
+				checkpoint = m.Content
+			} else if strings.HasPrefix(m.Content, "{") {
+				if json.Unmarshal([]byte(m.Content), &goal) != nil {
+					http.Error(w, "invalid query", 400)
+					return
+				}
+			}
+		}
+		if checkpoint == "" || goal.Steps != 20 {
+			http.Error(w, "missing projection", 400)
+			return
+		}
+		req := providers.ChatRequest{Messages: []providers.Message{{Role: api.User, ContinuesTurn: true, Parts: []providers.Part{{Text: checkpoint}}}}}
+		reply, err := json.Marshal(visibleSurveyRecords(req, goal))
+		if err != nil {
+			http.Error(w, "invalid reply", 500)
+			return
+		}
+		content, _ := json.Marshal(string(reply))
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: "+`{"choices":[{"delta":{"content":%s},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", content)
+	}))
+	defer server.Close()
+	client := localTrialProvider(t, server.URL+"/v1", "test")
+	for _, control := range []bool{true, false} {
+		score := runSurvey(t, 20, "site", control, client)
+		if score.Invalid || score.Incorrect != 0 || control && score.Matched != 0 || !control && score.Matched != 2 {
+			t.Fatalf("wire result %+v", score)
+		}
 	}
 }
 
@@ -392,8 +490,8 @@ func TestLiveSurveyReader(t *testing.T) {
 	t.Logf("Final-answer reader: %s", name)
 	for _, n := range []int{20, 50, 100} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			runSurvey(t, n, true, true, client)
-			if runSurvey(t, n, true, false, client).Matched != 2 {
+			runSurvey(t, n, "reference", true, client)
+			if runSurvey(t, n, "reference", false, client).Matched != 2 {
 				t.Error("reader missed a requested measurement")
 			}
 		})

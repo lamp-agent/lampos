@@ -18,6 +18,7 @@ import (
 type ownerRefs struct {
 	identifiers []string
 	granted     func(string) bool
+	selected    map[string]bool
 }
 
 var identifierWord = regexp.MustCompile(`[A-Za-z0-9_.-]+`)
@@ -73,6 +74,12 @@ func containsIdentifier(raw, quoted string) bool {
 // Each input is already masked, and the combined ledger inherits every
 // contributing source and goes through the usual IFC boundary below.
 func (s *receiptSet) record(refs ownerRefs, line int, name, label, raw, uriNote string, ok bool) {
+	if refs.selected[raw] && ok && refs.granted(name) {
+		if *s == nil {
+			*s = make(receiptSet)
+		}
+		(*s)[raw] = receiptExcerpt{line: line, text: label + raw}
+	}
 	for _, key := range refs.identifiers {
 		if !containsIdentifier(raw, key) {
 			continue
