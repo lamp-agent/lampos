@@ -1,4 +1,4 @@
-"""Rehearse upgrades through 0043 and rolling binary compatibility on disposable PostgreSQL 17."""
+"""Rehearse upgrades through 0044 and rolling binary compatibility on disposable PostgreSQL 17."""
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ TESTS = {
     "TestUpgrade0040BriefingContentVerdicts",
     "TestUpgrade0041FencesInboxAndEvidence",
     "TestUpgrade0042BusinessCanaryDrain",
+    "TestUpgrade0043CalendarPreparation",
     "TestPostgresSchemaCompatibility",
     "TestMemoryForgetMigrationProtectsLegacyRows",
 }

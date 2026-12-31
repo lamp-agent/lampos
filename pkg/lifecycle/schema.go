@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-const PostgreSQLVersion = 43
+const PostgreSQLVersion = 44
 
 var ErrSchemaUnavailable = errors.New("database schema watermark unavailable")
 var ErrSchemaMismatch = errors.New("database schema differs from the binary")
@@ -182,6 +182,21 @@ SELECT m.version, COALESCE((pg_catalog.to_jsonb(m)->>'min_binary_version')::inte
       AND pg_catalog.to_regprocedure(format('%I.lamp_trial_deadline(timestamptz,timestamptz,integer)',current_schema())) IS NOT NULL
       AND EXISTS (SELECT FROM local_tables c JOIN pg_catalog.pg_constraint k ON k.conrelid=c.oid
           WHERE c.relname='agent_runs' AND k.conname='canary_baseline_claim' AND k.contype='c')
+  ))
+  AND ($1<44 OR EXISTS (
+      -- Nullable jsonb keeps the old trigger INSERT and UPDATE contract.
+      -- The 0034 check has the same name but rejects the new snapshot.
+      SELECT FROM local_tables c
+      JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+      JOIN pg_catalog.pg_constraint k ON k.conrelid=c.oid
+      WHERE c.relname='triggers' AND a.attname='calendar_observation'
+        AND a.attnum>0 AND NOT a.attisdropped AND NOT a.attnotnull
+        AND a.atttypid='pg_catalog.jsonb'::regtype AND NOT a.atthasdef
+        AND k.conname='trigger_personal_snapshot' AND k.contype='c'
+        AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('google_calendar_prep')) > 0
+        AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('prep_connection_id')) > 0
+        AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('google_calendar_next_24h')) > 0
+        AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('gmail_unread_counts')) > 0
   ))
 FROM lamp_schema_version m WHERE m.id=1`
 	var observed, minimum int

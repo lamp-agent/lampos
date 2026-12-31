@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,12 @@ func TestSchemaCompatibilityWindow(t *testing.T) {
 		{41, 43, 41, true, false},
 		{41, 43, 42, true, false},
 		{42, 43, 43, true, false},
+		{44, 43, 42, true, false},
+		{43, 44, 43, true, true},
+		{44, 44, 43, true, true},
+		{42, 44, 42, true, false},
+		{43, 44, 44, true, false},
+		{44, 44, 43, false, false},
 		{42, 42, 41, false, false},
 		{41, 42, 41, false, false},
 	} {
@@ -117,6 +124,11 @@ func TestPostgresSchemaCompatibility(t *testing.T) {
 			check(version-1, nil)
 		}
 		if version >= 43 {
+			var def string
+			if err := db.QueryRowContext(ctx, `SELECT column_default FROM information_schema.columns
+				WHERE table_schema=current_schema() AND table_name='lamp_schema_version' AND column_name='min_binary_version'`).Scan(&def); err != nil || def != strconv.Itoa(version-1) {
+				t.Fatalf("schema %d: default floor %q, want %d: %v", version, def, version-1, err)
+			}
 			check(version-2, ErrSchemaMismatch)
 		}
 		if version < PostgreSQLVersion {

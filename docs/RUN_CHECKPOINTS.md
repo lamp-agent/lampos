@@ -17,7 +17,9 @@ writes after migration. Do not use the checkpoint flag to mix those releases.
 The [startup gate](../pkg/lifecycle/schema.go) checks the schema version,
 its minimum compatible binary and structural sentinels. It cannot fence a
 process already running. See the [0043 rollout](UPGRADE_0043.md) for the
-order in which to replace workers during canary settlement.
+order in which to replace workers during canary settlement. During the
+[0044 rollout](UPGRADE_0044.md), keep new calendar subscriptions and signed
+workflow alerts off until the entire fleet understands their inputs.
 
 For a compatible database, the original reader still rejects unknown
 checkpoint fields. Upgrade readers first.

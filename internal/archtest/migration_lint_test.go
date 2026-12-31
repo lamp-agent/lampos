@@ -73,6 +73,10 @@ func advancesWatermark(sql string, from, to int) bool {
 	// 0042 introduced the binary floor. Later transitions must advance
 	// both ends of the rolling window in the same conditional write.
 	if max(from, to) >= 43 {
+		const prefix = "altertablelamp_schema_versionaltercolumnmin_binary_versionsetdefault"
+		if strings.Count(text, prefix) != 1 || !strings.Contains(text, prefix+strconv.Itoa(to-1)+";") {
+			return false
+		}
 		step = fmt.Sprintf("updatelamp_schema_versionsetversion=%d,min_binary_version=%dwhereid=1andversion=%d;", to, to-1, from)
 	}
 	return strings.Count(text, "updatelamp_schema_version") == 1 && strings.Contains(text, step)
@@ -230,10 +234,15 @@ func unsafePostgresDDL(version int, sql string) []string {
 }
 
 func TestPostgresDDLGuard(t *testing.T) {
-	const window = "UPDATE lamp_schema_version SET version=43,min_binary_version=42 WHERE id=1 AND version=42;"
-	if !advancesWatermark(window, 42, 43) || advancesWatermark(strings.Replace(window, "binary_version=42", "binary_version=41", 1), 42, 43) ||
-		advancesWatermark(strings.Replace(window, ",min_binary_version=42", "", 1), 42, 43) {
-		t.Fatal("migration guard accepted a stale or missing binary floor")
+	for _, pair := range [][2]int{{42, 43}, {43, 42}, {43, 44}, {44, 43}} {
+		from, to := pair[0], pair[1]
+		defaultFloor := fmt.Sprintf("ALTER TABLE lamp_schema_version ALTER COLUMN min_binary_version SET DEFAULT %d;", to-1)
+		step := fmt.Sprintf("UPDATE lamp_schema_version SET version=%d,min_binary_version=%d WHERE id=1 AND version=%d;", to, to-1, from)
+		if !advancesWatermark(defaultFloor+step, from, to) || advancesWatermark(step, from, to) ||
+			advancesWatermark(strings.Replace(defaultFloor, "DEFAULT ", "DEFAULT 9", 1)+step, from, to) ||
+			advancesWatermark(defaultFloor+strings.Replace(step, "binary_version=", "binary_version=9", 1), from, to) {
+			t.Fatalf("unexpected binary floor check for %d -> %d", from, to)
+		}
 	}
 	const step = "UPDATE lamp_schema_version SET version=39 WHERE id=1 AND version=38;"
 	if !advancesWatermark(step, 38, 39) || advancesWatermark(step, 39, 38) ||

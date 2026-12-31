@@ -4,7 +4,7 @@ A meeting moves from 16:00 to 15:40. Lumi can propose a private block from 15:25
 
 ## Set up two connections
 
-Use a personal account, a top-level personal session and PostgreSQL with [migration 0044](../deploy/postgres/migrations/0044_calendar_prep.up.sql). Upgrade Gateway, Runtime and Scheduler together before enabling the subscription. Check that the deployment advertises `pulse_calendar_prep`. The official Google OAuth and Calendar endpoints, the owner inbox and current checkpoint format are required.
+Use a personal account, a top-level personal session and PostgreSQL with [migration 0044](UPGRADE_0044.md). Upgrade Gateway, Runtime and Scheduler together before enabling the subscription. Check that the deployment advertises `pulse_calendar_prep`. The official Google OAuth and Calendar endpoints, the owner inbox and current checkpoint format are required.
 
 [Connect the same Google account](CONNECTOR_EVENTS.md) twice under distinct account labels. Use `GET /v1/connectors` to find the connection UUIDs. Inspect the granted scopes after consent.
 

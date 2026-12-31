@@ -116,7 +116,13 @@ func (p upgradeProbe) rejectPartial(t *testing.T, statement string, args ...any)
 	if _, err = tx.ExecContext(t.Context(), statement, args...); err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.CheckSchema(t.Context(), tx, "postgres"); !errors.Is(err, lifecycle.ErrSchemaMismatch) {
+	// Probe the release claiming this schema, not just today's binary,
+	// which would reject most historical fixtures solely on their age.
+	var binary int
+	if err := tx.QueryRowContext(t.Context(), "SELECT version FROM lamp_schema_version WHERE id=1").Scan(&binary); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.CheckSchemaVersion(t.Context(), tx, "postgres", binary); !errors.Is(err, lifecycle.ErrSchemaMismatch) {
 		t.Fatalf("accepted incomplete schema after %s: %v", statement, err)
 	}
 }

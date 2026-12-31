@@ -23,5 +23,6 @@ ALTER TABLE triggers
               AND snapshot - 'kind' - 'connection_id' - 'prep_connection_id' = '{}'::jsonb))
     ) IS TRUE) NOT VALID;
 
-UPDATE lamp_schema_version SET version=44 WHERE id=1 AND version=43;
+ALTER TABLE lamp_schema_version ALTER COLUMN min_binary_version SET DEFAULT 43;
+UPDATE lamp_schema_version SET version=44,min_binary_version=43 WHERE id=1 AND version=43;
 COMMIT;
