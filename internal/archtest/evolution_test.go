@@ -30,7 +30,7 @@ var synthesizer = boundary{
 		"io":                              {"EOF"},
 		"reflect":                         {"DeepEqual"},
 		module + "api":                    nil,
-		module + "api/evolution":          strings.Fields("CanonicalEventPayload HarnessTuning ParetoFeedback Policy Prompt Proposal SkillCrystallization Synthesis SynthesisRequest ValidBusinessFeedbackReasons"),
+		module + "api/evolution":          strings.Fields("CanonicalEventPayload GeneratedGuidance HarnessTuning ParetoFeedback Policy Prompt Proposal SkillCrystallization Synthesis SynthesisRequest ValidBusinessFeedbackReasons ValidMutationJSON"),
 		module + "api/skillbundle":        strings.Fields("MediaType ObjectKey ValidName"),
 		module + "eval/harvester":         strings.Fields("Message RedactSecretsAndPII"),
 		module + "harness/skills/bundler": strings.Fields("Build Bundle CanonicalFile"),

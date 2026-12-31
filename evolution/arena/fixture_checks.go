@@ -72,7 +72,7 @@ func readToolCatalog(blueprint json.RawMessage) toolCatalog {
 			fields[i]["name"] != spec.Name || fields[i]["description"] != spec.Description {
 			return nil
 		}
-		// Keep invocation metadata out of the plan. Guidance may grow,
+		// Keep invocation metadata out of the plan. Guidance may change,
 		// but all other fields must have the same canonical digest.
 		delete(fields[i], "description")
 		body, err := json.Marshal(fields[i])
@@ -85,9 +85,28 @@ func readToolCatalog(blueprint json.RawMessage) toolCatalog {
 	return catalog
 }
 
+// Freeze the owner description. Trim only a suffix that storage attributed
+// to promoted changes and that still matches this exact baseline. Without
+// that proof the entire baseline remains the protected prefix.
+func (base toolCatalog) freezeOwnerDescriptions(generated map[string]string) bool {
+	if base == nil {
+		return true // No full-catalog check.
+	}
+	for name, suffix := range generated {
+		entry, exists := base[name]
+		prefix, ok := strings.CutSuffix(entry.description, "\n"+suffix)
+		if !exists || !ok || strings.TrimSpace(prefix) == "" || strings.TrimSpace(suffix) == "" {
+			return false
+		}
+		entry.description = prefix
+		base[name] = entry
+	}
+	return true
+}
+
 // Restraint and staged trials must offer the same tools, including distractors.
-// The sole permitted change is appended guidance. Storage independently
-// authorizes its target and growth budget against the mutation diff.
+// Storage independently authorizes edits to the suffix and checks the growth
+// budget against the mutation diff.
 func (base toolCatalog) allows(candidate json.RawMessage) bool {
 	if base == nil {
 		return true // No full-catalog check.

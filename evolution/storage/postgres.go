@@ -442,6 +442,10 @@ func (s *Postgres) Claim(ctx context.Context, worker string, ttl time.Duration) 
 		return nil, err
 	}
 	l.Baseline = base
+	l.Generated, err = promotedGuidance(ctx, tx, user, agent, l.Campaign.BaselineVersion, base)
+	if err != nil {
+		return nil, err
+	}
 	if api.IsSystemAgentID(agent) {
 		if s.gate == nil || !s.gate.Authorized(l.Owner) || !api.ValidAgentID(agent) {
 			if err = retireRevokedSpecialist(ctx, tx, id); err != nil {

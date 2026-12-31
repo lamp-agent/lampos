@@ -6,6 +6,7 @@ const (
 	guidanceOpen     = "\n\n<rsi>\n"
 	guidanceClose    = "\n</rsi>"
 	maxGuidanceBytes = 4096
+	maxLegacyBytes   = 8192
 )
 
 func reservedTag(v string) bool {
@@ -28,13 +29,24 @@ func splitGuidance(prompt string) (prefix, section string, valid bool) {
 	return before, guidance, true
 }
 
-func applyGuidance(original, appendText string, replacement *string) (string, string) {
-	prefix, current, ok := splitGuidance(original)
+func splitCurrentGuidance(original, previous string) (prefix, current string, ok bool) {
+	if previous == "" {
+		return splitGuidance(original)
+	}
+	prefix, ok = strings.CutSuffix(original, "\n\n"+previous)
+	if !ok || strings.TrimSpace(prefix) == "" || reservedTag(original) || !textOK(previous, maxLegacyBytes) {
+		return original, "", false
+	}
+	return prefix, previous, true
+}
+
+func applyGuidance(original, previous, appendText string, replacement *string) (string, string) {
+	prefix, current, ok := splitCurrentGuidance(original, previous)
 	if !ok {
 		return "", "ambiguous_guidance_section"
 	}
 	if replacement == nil {
-		if current != "" || !textOK(appendText, 8192) || reservedTag(appendText) || len(original)+2+len(appendText) > 64<<10 {
+		if current != "" || !textOK(appendText, maxLegacyBytes) || reservedTag(appendText) || len(original)+2+len(appendText) > 64<<10 {
 			return "", "invalid_prompt_append"
 		}
 		return original + "\n\n" + appendText, ""

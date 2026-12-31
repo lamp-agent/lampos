@@ -16,6 +16,7 @@ type Policy = {
 };
 type Diff = {
   prompt_append?: string; prompt_guidance?: string; tool_guidance?: Record<string,string>; max_steps?: number; max_recent_turns?: number;
+  tool_guidance_sections?: Record<string,string>;
   skill?: { name: string; description: string; guidance: string; reference?: string; transform?: string };
   browser_workflow?: { skill_name: string; target_domains: string[]; replaces_digest?: string };
 };
@@ -180,6 +181,11 @@ function CandidateDetail({ candidate, campaign }: { candidate: Candidate; campai
       {d.skill.reference && <pre>{d.skill.reference}</pre>}{d.skill.transform && <p>Local transform · <code>{d.skill.transform}</code></p>}
       {candidate.synthesized_skill_digests?.map(id=><code className="evolution-digest" key={id}>{id}</code>)}</details>}
     {d?.tool_guidance && Object.entries(d.tool_guidance).map(([tool,guide])=><details key={tool}><summary>Tool guidance · {tool}</summary><pre className="evolution-add">{guide}</pre></details>)}
+    {d?.tool_guidance_sections && Object.entries(d.tool_guidance_sections).map(([tool,guide])=><details key={tool}>
+      <summary>Generated tool guidance · {tool}</summary>
+      {guide ? <><p>Keep the original description and use this guidance.</p><pre className="evolution-add">{guide}</pre></>
+        : <p>Remove generated guidance and keep the original description.</p>}
+    </details>)}
     {d?.max_steps!==undefined && <p>New step limit · {d.max_steps}</p>}
     {d?.max_recent_turns!==undefined && <p>New history window · {d.max_recent_turns} turns</p>}
   </article>;

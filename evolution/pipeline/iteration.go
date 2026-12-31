@@ -14,6 +14,7 @@ func staticRejection(code string) string {
 	case "mutation_outside_allowlist", "empty_mutation", "mutation_target_not_allowed",
 		"ambiguous_guidance_section", "invalid_prompt_append", "invalid_prompt_guidance", "unchanged_prompt_guidance",
 		"prompt_growth_exceeded", "remote_tool_not_allowed", "tool_description_too_long",
+		"invalid_tool_guidance", "unchanged_tool_guidance",
 		"missing_harness_limits", "harness_limit_not_narrowed",
 		"invalid_skill_document", "invalid_skill_script_specification", "skill_script_outside_parent_grant",
 		"unknown_local_transform", "invalid_skill_script", "invalid_skill_test_cases",

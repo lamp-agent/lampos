@@ -172,6 +172,45 @@ func TestToolRestraintBindsTrainingControlsWithoutMovingConversations(t *testing
 	}
 }
 
+func TestToolRestraintRequiresProvenanceForShortening(t *testing.T) {
+	ctx, q := t.Context(), restraintRequest(t)
+	engine := fixtureEngine("", false)
+	replace := func(raw json.RawMessage, text string) json.RawMessage {
+		return json.RawMessage(strings.Replace(string(raw), "Read order status", text, 1))
+	}
+	q.Baseline = replace(q.Baseline, `Read order status\nPreviously generated.`)
+	original := q.Candidate
+	for _, description := range []string{"Read order status", `Read order status\nCheck first.`} {
+		q.Candidate = replace(original, description)
+		q.Generated.Tools = map[string]string{"orders": "Previously generated."}
+		score, err := engine.Evaluate(ctx, q)
+		if err != nil || !VerifyAgentSuite(ctx, q, score) {
+			t.Fatal("authorized rewrite lost catalog parity", err, score.Reason)
+		}
+		siblings := []evo.Candidate{{Version: q.CandidateVersion, Blueprint: q.Candidate, Score: &score}}
+		replay := q
+		replay.Candidate = nil
+		if err := engine.RestoreBaseline(ctx, &replay, siblings); err != nil || len(replay.BaselineProof) == 0 {
+			t.Fatal("could not restore the verified control", err)
+		}
+		for _, evidence := range []map[string]string{nil, {"orders": "Unknown."}, {"other": "Previously generated."}} {
+			missing := q
+			missing.Generated.Tools = evidence
+			if _, err := engine.Evaluate(ctx, missing); err == nil || VerifyAgentSuite(ctx, missing, score) {
+				t.Fatal("rewrite admitted without matching proof")
+			}
+			missing.Candidate = nil
+			if err := engine.RestoreBaseline(ctx, &missing, siblings); err == nil || missing.BaselineProof != nil {
+				t.Fatal("sibling restored without matching proof")
+			}
+		}
+	}
+	q.Candidate = replace(original, `Altered author text\nCheck first.`)
+	if _, err := engine.Evaluate(ctx, q); err == nil {
+		t.Fatal("verified suffix gave authority to change an owner description")
+	}
+}
+
 func TestToolRestraintPinsCatalogAcrossEvaluationAndTakeover(t *testing.T) {
 	ctx, q := t.Context(), restraintRequest(t)
 	engine := fixtureEngine("", false)

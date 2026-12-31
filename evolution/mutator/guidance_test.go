@@ -57,11 +57,11 @@ func TestMalformedGuidanceOrBudgetExpansionRejected(t *testing.T) {
 	value := "Brief"
 	section := guidanceOpen + "Long advice" + guidanceClose
 	for _, prompt := range []string{"Owner" + section + "\nKeep me", "Owner" + section + section, "Owner" + guidanceOpen, "Owner" + guidanceClose, section} {
-		if _, reason := applyGuidance(prompt, "", &value); reason == "" {
+		if _, reason := applyGuidance(prompt, "", "", &value); reason == "" {
 			t.Fatal("edited ambiguous boundary")
 		}
 	}
-	if _, reason := applyGuidance("Owner"+section, "More", nil); reason == "" {
+	if _, reason := applyGuidance("Owner"+section, "", "More", nil); reason == "" {
 		t.Fatal("stranded an editable section")
 	}
 }

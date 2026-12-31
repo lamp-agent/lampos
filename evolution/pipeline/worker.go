@@ -155,7 +155,7 @@ func (w Worker) process(ctx context.Context, l wire.Lease) error {
 		evidenceSource, evaluator = w.Specialists, w.Specialists
 	}
 	request := wire.ArenaRequest{CampaignID: c.ID, Owner: l.Owner, AgentID: c.AgentID, BaselineVersion: c.BaselineVersion,
-		Baseline: l.Baseline, Policy: p, AgentSuite: l.AgentSuite, FeedbackGate: c.FeedbackGate}
+		Baseline: l.Baseline, Generated: l.Generated, Policy: p, AgentSuite: l.AgentSuite, FeedbackGate: c.FeedbackGate}
 	if l.AgentSuite.HasToolFixtures() {
 		if !w.ToolReplayPolicy.Valid() {
 			return w.fail(ctx, l, "tool_replay_not_configured", api.ErrConflict)
@@ -413,6 +413,7 @@ func (w Worker) propose(ctx context.Context, l wire.Lease, generation int, sampl
 		var err error
 		proposed, err = w.Mutator.Synthesize(ctx, wire.SynthesisRequest{
 			Reserved: len(workflows), AgentID: c.AgentID, BaselineVersion: c.BaselineVersion, Baseline: l.Baseline,
+			Generated:             l.Generated,
 			BusinessFeedbackCount: c.BusinessFeedbackCount, BusinessFeedbackReasons: maps.Clone(c.BusinessFeedbackReasons),
 			Policy: p, Inputs: samples.inputs, Friction: friction, Rejections: staticRejections(l.Rejections), ParetoFeedback: feedback,
 			Generation: generation + 1, Iteration: iterationFeedback(c.Candidates, samples.ids),

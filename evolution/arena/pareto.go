@@ -122,12 +122,13 @@ func TrainingFeedback(candidates []evo.Candidate) []evo.ParetoFeedback {
 // MutationSummary excludes code, tests, browser evidence and skill content.
 func MutationSummary(c evo.Candidate) string {
 	var change struct {
-		Prompt   string            `json:"prompt_append,omitempty"`
-		Guidance *string           `json:"prompt_guidance,omitempty"`
-		Tools    map[string]string `json:"tool_guidance,omitempty"`
-		Steps    int               `json:"max_steps,omitempty"`
-		Recent   int               `json:"max_recent_turns,omitempty"`
-		Skill    *struct {
+		Prompt       string            `json:"prompt_append,omitempty"`
+		Guidance     *string           `json:"prompt_guidance,omitempty"`
+		Tools        map[string]string `json:"tool_guidance,omitempty"`
+		ToolSections map[string]string `json:"tool_guidance_sections,omitempty"`
+		Steps        int               `json:"max_steps,omitempty"`
+		Recent       int               `json:"max_recent_turns,omitempty"`
+		Skill        *struct {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 		} `json:"skill,omitempty"`
