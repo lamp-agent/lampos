@@ -21,8 +21,8 @@ jobs:
       channel: ${{ steps.check.outputs.channel }}
       commit: ${{ steps.check.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.3
@@ -32,7 +32,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args=(--tag "$GITHUB_REF_NAME"); fi
           GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py metadata "${args[@]}" > release.json
           cat release.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lampos-metadata
           path: release.json
@@ -43,8 +43,8 @@ jobs:
     needs: [metadata]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build cross-platform service binaries
@@ -74,7 +74,7 @@ jobs:
           done
           release-stage/lampos-linux-amd64/lamp-eval demo --html > release-dist/order-demo.html
           diff --strip-trailing-cr examples/order-demo/index.html release-dist/order-demo.html
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lampos-binaries
           path: release-dist/*
@@ -98,10 +98,10 @@ jobs:
           - {image: lampos-web, context: ./web}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: ${{ matrix.context }}
@@ -128,7 +128,7 @@ jobs:
         run: |
           python3 deploy/stage_images.py --commit "$(git rev-parse HEAD)" --version "$VERSION" pack \
             --image "$IMAGE" --layout "$RUNNER_TEMP/image-layout" --digest "$DIGEST"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
           name: lampos-oci-${{ matrix.image }}
@@ -147,8 +147,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lampos-oci-*
           path: release-oci
@@ -158,7 +158,7 @@ jobs:
           url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
           checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
           token: ''
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -167,7 +167,7 @@ jobs:
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
         run: python3 deploy/stage_images.py --commit "$(git rev-parse HEAD)" --version "$VERSION" stage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lampos-digests
           path: release-images/*
@@ -179,11 +179,11 @@ jobs:
     needs: [metadata]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.18.6
       - name: Validate packaged chart and image references
@@ -193,7 +193,7 @@ jobs:
           helm template lamp "lampos-$version.tgz" -f deploy/helm/lampos/values-production.yaml > "$RUNNER_TEMP/release.yaml"
           python3 -m pip install 'PyYAML==6.0.3'
           python3 deploy/tests/delivery_contracts.py "$RUNNER_TEMP/release.yaml" "$version"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lampos-chart
           path: lampos-*.tgz
@@ -212,29 +212,29 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.3
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lampos-metadata
           path: release-dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lampos-binaries
           path: release-dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lampos-chart
           path: release-dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lampos-oci-*
           path: release-dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lampos-digests
           path: release-images
@@ -243,8 +243,8 @@ jobs:
           url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
           checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
           token: ''
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
