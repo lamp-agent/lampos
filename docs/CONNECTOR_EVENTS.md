@@ -1,6 +1,6 @@
-# Personal connectors and signed issue feeds
+# Personal connectors and signed GitHub feeds
 
-LampOS can turn GitHub issue activity into a private update in an existing personal session. The repository webhook grants no OAuth access. Connecting an account grants no webhook subscription. Both features are off until configured.
+LampOS can turn GitHub issues or failed Actions runs into private updates in an existing personal session. The repository webhook grants no OAuth access. Connecting an account grants no webhook subscription. Both features are off until configured.
 
 ## Try the local path
 
@@ -12,6 +12,55 @@ node --test web/tests/connectors-callback.cjs
 ```
 
 The Node test uses the dependencies installed by `npm ci` in `web`. The Go tests skip missing database fixtures. Check for `PASS` on each selected test. No external account or provider token is required. The GitHub test creates a trigger through the authenticated Agent API, delivers signed HTTP requests and checks the projected run after a real scheduler tick. The Telegram test uses a loopback model, a signed Outbox callback and a local provider that initially refuses delivery. The Google test replaces the provider transport in process and exercises the full scheduled read through Runtime.
+
+## Get a private GitHub Actions failure alert
+
+To try this path with no GitHub account, set `LAMP_TEST_POSTGRES_DSN` as above and run
+
+```sh
+go test -race -count=1 -v -run '^TestConnectorGitHubWorkflowFailures$' ./gateway
+```
+
+Check that the test passes. Without PostgreSQL, it skips. The test signs simulated deliveries, replays one, sends a failed rerun and cancels a queued subscription before publication. Only the two distinct failed attempts reach the owner's inbox.
+
+1. Upgrade Gateway, Scheduler and Runtime together. Configure a dedicated Scheduler stream signing key as in [the Issues setup](#bind-a-github-repository) using `ref: ci` and `key_env: LAMP_CI_STREAM`. Use separate random secrets for `LAMP_CI_STREAM` and `LAMP_CI_WEBHOOK`. Set the former on Gateway and Scheduler, and the latter on Gateway and the GitHub repository webhook.
+2. As the owner, send `POST /v1/agent-api/triggers` with your personal root session. Keep the stream isolated and dedicate it to one workflow.
+
+```json
+{
+  "session_id": "6471e47b-3e39-40d9-8fda-ea9b900f534f",
+  "agent_id": "dot-default",
+  "kind": "EVENT_STREAM",
+  "instruction": "Tell me when CI fails.",
+  "hmac_secret_ref": "ci",
+  "max_batch_size": 1,
+  "coalesce_window_ms": 200
+}
+```
+
+3. Pin the trigger's returned `id` and `revision` on Gateway. Replace the example owner and the three numeric IDs with the values of `repository.owner.id`, `repository.id` and `workflow_run.workflow_id` in a delivery from the intended [GitHub workflow](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_run). The existing `github_issue_hooks` setting defaults to Issues. Select `workflow_run` explicitly for CI.
+
+```yaml
+github_issue_hooks:
+  - id: work-ci
+    event: workflow_run
+    repository_owner_id: 100
+    repository_id: 42
+    workflow_id: 777
+    tenant_id: personal-tenant
+    user_id: personal-owner
+    agent_id: dot-default
+    trigger_id: "11111111-2222-3333-4444-555555555555"
+    trigger_revision: 1
+    webhook_secret_env: LAMP_CI_WEBHOOK
+    stream_key_env: LAMP_CI_STREAM
+```
+
+4. Deploy the binding and enable the repository's **Workflow runs** webhook. Use `application/json` and `https://<gateway-host>/v1/connectors/github/webhooks/work-ci`. Gateway verifies the raw body signature and the pinned repository owner, repository and workflow. Only a completed run with [conclusion `failure`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) produces an alert. Other workflows, successful runs and cancellations are ignored.
+
+Read `GET /v1/agent-api/inbox?status=INFO_ONLY`. Each alert carries a `source_events` receipt and the workflow, run and attempt numbers. It also appears in the bound session. The receipt identifies one attempt per subscription, even if the unsigned delivery ID, formatting or title changes. A failed rerun has a new [`run_attempt`](https://docs.github.com/en/rest/actions/workflow-runs). The fixed notification does not call a model, run tools or retry a job. The `trigger.github_failure` adapter is reserved for this verified webhook. Direct events sent to a trigger cannot claim that source. Branch names, commit messages, actor details and URLs stay out of the alert and event buffer.
+
+To stop delivery, send `DELETE /v1/agent-api/triggers/{trigger_id}` with its current quoted `If-Match` revision, then disable the webhook. Cancellation also prevents queued alerts from publishing. A trigger edit invalidates the old binding. On HTTP 412, review the updated trigger, pin its new revision on Gateway and redeliver. If the trigger was canceled, create a fresh subscription. After a repository transfer, verify the new owner ID before updating the binding. Removing a personal OAuth connection has no effect on this independently signed feed.
 
 ## Bind a GitHub repository
 

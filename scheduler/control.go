@@ -180,8 +180,9 @@ const sessionAuth = ` FROM sessions s JOIN dots d ON d.id=s.dot_id JOIN users u 
  ELSE (a.visibility='SYSTEM' OR a.owner_user_id=u.id OR a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id) END`
 
 type triggerGrant struct {
-	managed   bool
-	overrides []byte
+	personalRoot bool
+	managed      bool
+	overrides    []byte
 }
 
 func (g triggerGrant) validate(spec pulse.Spec) error {
@@ -211,8 +212,9 @@ func authorize(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent strin
 func sessionGrant(ctx context.Context, tx *sql.Tx, c pulse.Caller, sid, agent string) (triggerGrant, error) {
 	var g triggerGrant
 	var version int
-	err := tx.QueryRowContext(ctx, "SELECT a.latest_version,coalesce(ta.developer_managed,false)"+sessionAuth+" FOR SHARE OF s,b,a",
-		sid, agent, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType).Scan(&version, &g.managed)
+	err := tx.QueryRowContext(ctx, `SELECT a.latest_version,coalesce(ta.developer_managed,false),
+		s.app_id IS NULL AND s.parent_session_id IS NULL AND s.traffic_class='LIVE' AND u.traffic_class='LIVE'`+sessionAuth+" FOR SHARE OF s,b,a",
+		sid, agent, c.Owner.TenantID, c.Owner.UserID, c.ActorID, c.ActorType).Scan(&version, &g.managed, &g.personalRoot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, pulse.ErrNotFound
 	}
@@ -484,12 +486,14 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 	if err != nil {
 		return t, err
 	}
-	if t.Kind == pulse.EventStream && (spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef || spec.ContextMode != t.ContextMode) {
+	if t.Kind == pulse.EventStream {
+		changed := spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef || spec.ContextMode != t.ContextMode
 		// Ingest and fire hold the same trigger lock. Buffered messages
-		// must never cross an instruction or producer trust boundary.
+		// must never cross an instruction or producer trust boundary. A
+		// fixed CI receipt also pins single-item delivery and its revision.
 		var pending bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM trigger_event_buffer
-			WHERE trigger_id=$1 AND consumed_at IS NULL)`, id).Scan(&pending); err != nil {
+			WHERE trigger_id=$1 AND consumed_at IS NULL AND ($2 OR external_event_id ~ $3))`, id, changed, "^"+pulse.GitHubFailurePrefix+"[0-9a-f]{64}$").Scan(&pending); err != nil {
 			return t, err
 		}
 		if pending {
@@ -640,6 +644,15 @@ func (s *Store) Ingest(ctx context.Context, c pulse.Caller, id string, body []by
 		val, ok := strings.CutPrefix(sig, "sha256=")
 		signed, e := hex.DecodeString(val)
 		if !ok || e != nil || !hmac.Equal(signed, mac.Sum(nil)) {
+			return rc, api.ErrForbidden
+		}
+	}
+	// The reserved ID is meaningful only on a dedicated, signed personal
+	// stream. Do not permit generic or extension payloads to opt into it.
+	if c.GitHubWorkflow || ev.Adapter == adapters.GitHubFailure || pulse.IsGitHubFailureID(ev.ExternalEventID) {
+		if !c.GitHubWorkflow || !grant.personalRoot || ev.Adapter != adapters.GitHubFailure || !pulse.IsGitHubFailureID(ev.ExternalEventID) ||
+			!t.SignedEvents || ev.TriggerRevision != t.Revision || t.MaxBatchSize != 1 || t.ContextMode != "" ||
+			c.ActorType != "HUMAN" || c.ActorID != c.Owner.UserID || strings.HasPrefix(c.Owner.TenantID, "app.") {
 			return rc, api.ErrForbidden
 		}
 	}

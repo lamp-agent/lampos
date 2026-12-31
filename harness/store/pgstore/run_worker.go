@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/pulse"
 	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
@@ -404,6 +405,11 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim contracts.Run, step 
 	if step.InboxItem != nil {
 		if locked.Origin == contracts.OriginProactiveCron {
 			if err := pgLockSnapshotPublication(ctx, tx, locked); err != nil {
+				return contracts.Run{}, err
+			}
+		}
+		if refs := step.InboxItem.SourceEvents; locked.Origin == contracts.OriginProactiveEventBatch && len(refs) == 1 && pulse.IsGitHubFailureID(refs[0]) {
+			if err := pgLockGitHubFailure(ctx, tx, locked, *step.InboxItem); err != nil {
 				return contracts.Run{}, err
 			}
 		}

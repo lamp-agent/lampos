@@ -35,6 +35,40 @@ func pgLockSnapshotPublication(ctx context.Context, tx *sql.Tx, r contracts.Run)
 	return pgError(err)
 }
 
+// The owner may cancel the stream after a firing was queued. Bind the
+// publication to a consumed receipt and lock current authorization through
+// the same transaction as the final message and private inbox item.
+func pgLockGitHubFailure(ctx context.Context, tx *sql.Tx, r contracts.Run, i api.ProactiveInboxItem) error {
+	if i.Status != api.InboxInfoOnly {
+		return api.ErrForbidden
+	}
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT true
+	 FROM agent_runs r JOIN trigger_firings f ON f.run_id=r.id
+	 JOIN triggers t ON t.id=f.trigger_id AND t.session_id=r.session_id
+	 JOIN trigger_event_buffer e ON e.trigger_id=t.id AND e.run_id=r.id
+	 JOIN sessions s ON s.id=r.session_id AND s.agent_id=t.agent_id AND s.dot_id=r.dot_id
+	 JOIN users u ON u.id=r.user_id
+	 JOIN agent_definitions a ON a.id=s.agent_id
+	 JOIN user_agent_bindings b ON b.user_id=u.id AND b.agent_id=a.id
+	 LEFT JOIN users creator ON creator.id=a.owner_user_id
+	 WHERE r.id=$1 AND t.tenant_id=$2 AND t.user_id=$3 AND t.agent_id=$4
+	  AND t.status='ACTIVE' AND t.actor_type='HUMAN' AND t.actor_id=t.user_id
+	  AND t.kind='EVENT_STREAM' AND t.hmac_secret_ref<>'' AND t.max_batch_size=1
+	  AND t.revision::text=r.input->>'snapshot_revision'
+	  AND e.external_event_id=$5 AND e.consumed_at IS NOT NULL AND e.batch_size=1
+	  AND s.app_id IS NULL AND s.parent_session_id IS NULL AND s.status='ACTIVE'
+	  AND u.subject=t.user_id AND u.tenant_id=sha256(convert_to(t.tenant_id,'UTF8'))
+	  AND NOT u.erasing AND r.traffic_class='LIVE' AND b.enabled AND a.status='ACTIVE'
+	  AND (a.visibility='SYSTEM' OR a.owner_user_id=u.id OR
+	   a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id AND NOT creator.erasing)
+	 FOR SHARE OF t,a,b,u`, r.ID, r.Owner.TenantID, r.Owner.UserID, i.AgentID, i.SourceEvents[0]).Scan(&allowed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return api.ErrForbidden
+	}
+	return pgError(err)
+}
+
 func pgInsertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.ProactiveInboxItem) error {
 	return insertInbox(ctx, tx, owner, i, nil)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/pulse"
 	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/pkg/plugin"
 	"github.com/lamp-agent/lampos/pkg/plugin/extension"
@@ -19,6 +20,7 @@ import (
 const (
 	Generic         = "trigger.generic"
 	GitHub          = "trigger.github"
+	GitHubFailure   = "trigger.github_failure"
 	Slack           = "trigger.slack"
 	Cron            = "trigger.cron"
 	runtimeID       = "trigger.extension"
@@ -56,6 +58,13 @@ func RegisterBuiltins(r *plugin.Registry) error {
 	}{
 		{Generic, func(_ context.Context, in Input) (json.RawMessage, error) { return in.Payload, nil }},
 		{GitHub, github},
+		{GitHubFailure, func(_ context.Context, in Input) (json.RawMessage, error) {
+			var f pulse.GitHubFailure
+			if json.Unmarshal(in.Payload, &f) != nil || !f.Valid() {
+				return nil, api.ErrInvalid
+			}
+			return json.Marshal(f)
+		}},
 		{Slack, slack},
 		{Cron, cron},
 		{runtimeID, func(ctx context.Context, in Input) (json.RawMessage, error) {

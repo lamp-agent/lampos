@@ -140,9 +140,9 @@ func TestSchedulerPublishesTriggerHealth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list) == 5 {
+		if len(list) == len(r.List(ctx)) && len(list) != 0 {
 			for _, d := range list {
-				if d.Kind != plugin.SlotTriggerAdapter || d.Health != "healthy" {
+				if _, ok := r.Lookup(d.ID); !ok || d.Kind != plugin.SlotTriggerAdapter || d.Health != "healthy" {
 					t.Fatal(d.ID, d.Health)
 				}
 			}

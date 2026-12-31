@@ -44,6 +44,9 @@ func TestConnectorGitHubConfig(t *testing.T) {
 	}
 	for _, change := range []func(*GitHubIssueHookConfig){
 		func(h *GitHubIssueHookConfig) { h.ID = "../other" },
+		func(h *GitHubIssueHookConfig) { h.Event = "workflow_run" },
+		func(h *GitHubIssueHookConfig) { h.Event = "push" },
+		func(h *GitHubIssueHookConfig) { h.WorkflowID = 7 },
 		func(h *GitHubIssueHookConfig) { h.TriggerRevision = 0 },
 		func(h *GitHubIssueHookConfig) { h.TenantID = "app.external" },
 		func(h *GitHubIssueHookConfig) { h.StreamKeyEnv = h.WebhookSecretEnv },
@@ -140,6 +143,7 @@ func TestConnectorGitHubSignedIssues(t *testing.T) {
 		return pulse.Receipt{}
 	}
 	receive("issues", event, key, 401)
+	receive("workflow_run", event, secret, 400)
 	receive("issues", strings.Replace(event, "42", "43", 1), secret, 403)
 	receive("ping", `{"repository":{"id":42}}`, secret, 204)
 	receive("issues", strings.Replace(event, "opened", "edited", 1), secret, 204)

@@ -40,11 +40,14 @@ type Caller struct {
 	// The Gateway requests the restricted event contract for creator apps.
 	// Older Scheduler RPC readers reject this field instead of treating a
 	// newly admitted app as an operator-managed integration.
-	AnalysisOnly bool        `json:"analysis_only,omitempty"`
-	Owner        api.Scope   `json:"owner"`
-	ActorID      string      `json:"actor_id"`
-	ActorType    string      `json:"actor_type"`
-	Fence        *LeaseFence `json:"fence,omitempty"`
+	AnalysisOnly bool `json:"analysis_only,omitempty"`
+	// Only Gateway may set this after validating a bound workflow_run
+	// delivery. Generic event submissions cannot assert its provenance.
+	GitHubWorkflow bool        `json:"github_workflow,omitempty"`
+	Owner          api.Scope   `json:"owner"`
+	ActorID        string      `json:"actor_id"`
+	ActorType      string      `json:"actor_type"`
+	Fence          *LeaseFence `json:"fence,omitempty"`
 }
 
 type Spec struct {

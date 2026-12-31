@@ -498,11 +498,19 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	// analysis profile and its passport still grant no tools to the model.
 	var snapshotTools []string
 	if s.in.SnapshotRevision != 0 {
-		if s.in.SnapshotRevision < 1 || !s.personalPulse() || s.run.Origin != store.OriginProactiveCron ||
-			s.session.ParentSessionID != "" || s.in.UntrustedInterop || len(s.in.Events) != 0 || s.h.cfg.PulseSnapshot == nil {
+		if s.in.SnapshotRevision < 1 || !s.personalPulse() || s.session.ParentSessionID != "" || s.in.UntrustedInterop {
 			return api.ErrForbidden
 		}
-		snapshotTools = p.ToolNames
+		if s.run.Origin == store.OriginProactiveEventBatch {
+			if !s.ownerInbox() || s.in.ContextMode != "" || len(s.in.Events) == 0 {
+				return api.ErrForbidden
+			}
+		} else {
+			if len(s.in.Events) != 0 || s.h.cfg.PulseSnapshot == nil {
+				return api.ErrForbidden
+			}
+			snapshotTools = p.ToolNames
+		}
 	}
 	if s.in.ContextMode != "" && s.in.ContextMode != pulse.ContextIsolated && s.in.ContextMode != pulse.ContextSessionMemory {
 		return api.ErrForbidden
@@ -690,6 +698,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
 		}
 		if s.in.SnapshotRevision != 0 {
+			if s.run.Origin == store.OriginProactiveEventBatch {
+				return s.publishGitHubFailure(ctx)
+			}
 			scan, err := s.readPulseSnapshot(ctx, snapshotTools)
 			if err != nil {
 				return err
@@ -1059,7 +1070,7 @@ func (s *runStep) commit(ctx context.Context, delta store.RunStep, stream []Runt
 		// A snapshot can lose its grant while the read or inference is
 		// in flight. Its publication transaction has rolled back. Finish
 		// the run with a sanitized failure instead of retrying stale work.
-		if s.run.Origin == store.OriginProactiveCron && s.in.SnapshotRevision > 0 &&
+		if s.personalPulse() && s.in.SnapshotRevision > 0 &&
 			(delta.InboxItem != nil || delta.CalendarObservation != nil) && errors.Is(err, api.ErrForbidden) {
 			return err
 		}
