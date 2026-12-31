@@ -121,8 +121,23 @@ def minio_image():
     return tag
 
 
+def migration_files(through_schema=None):
+    paths = sorted((ROOT / "deploy/postgres/migrations").glob("*.up.sql"))
+    if through_schema is None:
+        return paths
+    # A historical application pair must not silently adopt a future schema.
+    paths = [path for path in paths if int(path.name[:4]) <= through_schema]
+    if not paths or len(paths) != through_schema or any(
+            not p.name.startswith(f"{i:04d}_") for i, p in enumerate(paths, 1)):
+        raise ValueError("unknown or incomplete fixture schema")
+    return paths
+
+
 @contextlib.contextmanager
-def services(*, objects=True, soak_slots=0):
+def services(*, objects=True, soak_slots=0, through_schema=None, small_storage=False):
+    if small_storage and (objects or soak_slots):
+        raise ValueError("small storage is limited to short PostgreSQL and Valkey rehearsals")
+    migrations = migration_files(through_schema)
     tag = "lamp-golden-" + secrets.token_hex(6)
     private = {**os.environ, "POSTGRES_USER": "lamp_test", "POSTGRES_DB": "lamp_test",
                "POSTGRES_PASSWORD": secrets.token_hex(24), "MINIO_ROOT_USER": "lampfixture",
@@ -141,6 +156,9 @@ def services(*, objects=True, soak_slots=0):
                 binding = f"127.0.0.1:{loopback_port()}"
                 args = ["run", "-d", "--name", name, "--label", "lamp.golden=" + tag,
                         "-p", f"{binding}:{port}"]
+                if small_storage:
+                    limit = {"pg": "128m", "cache": "32m"}[role]
+                    args += ["--memory", limit, "--memory-swap", limit, "--pull", "never"]
                 if soak_slots:
                     args += ["--log-driver", "local", "--log-opt", "max-size=8m", "--log-opt", "max-file=2"]
                     if role == "pg":
@@ -182,8 +200,9 @@ def services(*, objects=True, soak_slots=0):
                     continue
                 return cid, binding
 
+        pg_command = ["postgres", "-c", "shared_buffers=16MB", "-c", "max_connections=48"] if small_storage else []
         pg, pgaddr = start("pg", "pgvector/pgvector:pg17", 5432,
-                           ("POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"),
+                           ("POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"), *pg_command,
                            internal_ready=lambda cid: bool(docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "lamp_test", timeout=5)))
         cache_command = []
         if soak_slots:
@@ -207,8 +226,7 @@ def services(*, objects=True, soak_slots=0):
             return docker("exec", "-i", pg, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "lamp_test",
                           "-d", db, input_text=text)
 
-        sql("lamp_test", "\n".join(p.read_text(encoding="utf-8") for p in
-                                   sorted((ROOT / "deploy/postgres/migrations").glob("*.up.sql"))))
+        sql("lamp_test", "\n".join(p.read_text(encoding="utf-8") for p in migrations))
         sql("lamp_test", "CREATE DATABASE lamp_arena")
         sql("lamp_arena", "CREATE EXTENSION IF NOT EXISTS vector")
         pgurl = f"postgres://lamp_test:{private['POSTGRES_PASSWORD']}@{pgaddr}"
