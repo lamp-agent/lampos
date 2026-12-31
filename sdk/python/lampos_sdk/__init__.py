@@ -160,4 +160,4 @@ __all__ = [
     "compare_event_metrics",
     "verify_business_webhook",
 ]
-__version__ = "1.1.0"
+__version__ = "1.2.0"
