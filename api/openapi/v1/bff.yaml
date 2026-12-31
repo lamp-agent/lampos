@@ -9,6 +9,8 @@ security: [{bearer: []}]
 paths:
   '/inbox':
     $ref: './agent-api.yaml#/paths/~1inbox'
+  '/inbox/metrics':
+    $ref: './agent-api.yaml#/paths/~1inbox~1metrics'
   '/inbox/{item_id}/approve':
     $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1approve'
   '/inbox/{item_id}/dismiss':

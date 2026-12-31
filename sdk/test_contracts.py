@@ -318,7 +318,7 @@ def verify_schema_grading(agent, fixtures):
 def verify_inbox_and_evidence(agent, fixtures):
     """Only the owner can act on a proposal or attach a source; business apps may read scoped memory evidence."""
     paths = agent["paths"]
-    owner_only = {"/inbox", "/inbox/{item_id}/approve", "/inbox/{item_id}/dismiss"}
+    owner_only = {"/inbox", "/inbox/metrics", "/inbox/{item_id}/approve", "/inbox/{item_id}/dismiss"}
     for path in owner_only:
         for operation in paths[path].values():
             if operation.get("security") != [{"bearer": []}]:
@@ -355,6 +355,36 @@ def verify_inbox_and_evidence(agent, fixtures):
         if evidence.is_valid(request):
             raise AssertionError(f"Missing evidence field accepted: {field}")
     return shared
+
+
+def verify_inbox_metrics(agent, gateway, fixtures):
+    """Both public URLs expose the same owner-only, read-only cohort."""
+    if "proactive_inbox_metrics" not in gateway["components"]["schemas"]["Capabilities"]["properties"]["available"]["description"]:
+        raise AssertionError("Missing personal inbox metrics capability")
+    for doc, path, prefix in ((agent, "/inbox/metrics", ""), (gateway, "/v1/inbox/metrics", "./agent-api.yaml")):
+        item = doc["paths"][path]
+        op = item["get"]
+        schema = op["responses"]["200"]["content"]["application/json"]["schema"]
+        if (set(item) != {"get"} or op.get("security") != [{"bearer": []}] or op.get("parameters")
+                or "requestBody" in op or schema != {"$ref": prefix + "#/components/schemas/InboxMetrics"}):
+            raise AssertionError(f"Unexpected owner metrics contract at {path}")
+    validator = jsonschema.Draft202012Validator(
+        {"components": agent["components"], "$ref": "#/components/schemas/InboxMetrics"},
+        format_checker=jsonschema.FormatChecker(),
+    )
+    row, empty = fixtures["inboxMetrics"], fixtures["emptyInboxMetrics"]
+    validator.validate(row)
+    validator.validate(empty)
+    for delta in fixtures["inboxMetricsSamples"]:
+        validator.validate({**empty, **delta})
+    invalid = [{k: v for k, v in row.items() if k != key} for key in row]
+    invalid.extend({**row, **delta} for delta in (
+        {"miss_rate": 0.1}, {"as_of": "yesterday"}, {"verified_rate": 1.1}, {"queued": -1}, {"conflicts": 1.5},
+        {"verified_rate": None}, {"adoption_rate": None}, {"failed": True},
+    ))
+    invalid.extend([{**empty, "adoption_rate": 0}, {**empty, "verified_rate": 0}])
+    if any(validator.is_valid(item) for item in invalid):
+        raise AssertionError("Malformed or incomplete inbox metrics accepted")
 
 
 def verify_calendar_prep(agent, fixture):
@@ -440,6 +470,7 @@ def verify_contracts():
         raise AssertionError("Update both SDKs to handle the published batch review states")
     shared = {"/memory/items", "/triggers", "/triggers/{trigger_id}", "/triggers/{trigger_id}/events"}
     shared.update(verify_inbox_and_evidence(agent, fixtures))
+    verify_inbox_metrics(agent, docs["gateway.yaml"], fixtures)
     verify_calendar_prep(agent, fixtures["calendarPrep"])
     for path in shared:
         ref = docs["bff.yaml"]["paths"][path]["$ref"]

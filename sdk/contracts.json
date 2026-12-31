@@ -591,6 +591,9 @@
       "status": 200, "response": "inbox"
     },
     {
+      "path": "/inbox/metrics", "method": "GET", "status": 200, "response": "inboxMetrics"
+    },
+    {
       "path": "/inbox/{item_id}/approve", "item_id": "41000000-0000-4000-8000-000000000001",
       "key": "approve-1", "status": 202, "response": "approvedItem",
       "body": {"expected_action_hash": "d4ce9f56ced4856787764d4036544a656934578ebbe8f0c8e74042e88c966bf7"}
@@ -740,6 +743,35 @@
       "evidence": {"session_id": "10000000-0000-4000-8000-000000000001", "start_seq": 3, "end_seq": 5}
     }]
   },
+  "inboxMetrics": {
+    "window_start": "2028-02-29T08:15:00.123456789Z", "as_of": "2028-03-30T08:15:00.123456789Z",
+    "proposed": 17, "pending": 2, "approved": 10, "dismissed": 3, "expired": 2, "info_only": 201,
+    "calendar_approved": 7, "queued": 1, "verified": 1, "stale": 2, "conflicts": 1, "uncertain": 2, "failed": 1,
+    "adoption_rate": 0.7692307692307693, "verified_rate": 0.16666666666666666
+  },
+  "emptyInboxMetrics": {
+    "window_start": "2028-02-29T08:15:00Z", "as_of": "2028-03-30T08:15:00Z",
+    "proposed": 0, "pending": 0, "approved": 0, "dismissed": 0, "expired": 0, "info_only": 0,
+    "calendar_approved": 0, "queued": 0, "verified": 0, "stale": 0, "conflicts": 0, "uncertain": 0, "failed": 0,
+    "adoption_rate": null, "verified_rate": null
+  },
+  "inboxMetricsSamples": [
+    {"proposed": 3, "pending": 1, "expired": 2, "info_only": 201},
+    {"proposed": 1, "dismissed": 1, "adoption_rate": 0},
+    {"proposed": 1, "approved": 1, "adoption_rate": 1},
+    {"proposed": 1, "approved": 1, "calendar_approved": 1, "queued": 1, "adoption_rate": 1},
+    {"proposed": 1, "approved": 1, "calendar_approved": 1, "uncertain": 1, "adoption_rate": 1, "verified_rate": 0},
+    {"proposed": 1, "approved": 1, "calendar_approved": 1, "verified": 1, "adoption_rate": 1, "verified_rate": 1}
+  ],
+  "invalidInboxMetrics": [
+    {"window_start": "2028-02-29T08:15:00.123456788Z"}, {"as_of": "2028-03-30T08:15:00.123456789+00:00"},
+    {"as_of": "2028-02-30T08:15:00Z"}, {"as_of": "not-a-time"},
+    {"proposed": 18}, {"verified": 0}, {"info_only": -1}, {"conflicts": 3}, {"info_only": 1.5},
+    {"pending": true}, {"failed": "1"}, {"info_only": null}, {"miss_rate": 0.3},
+    {"approved": 6, "proposed": 13, "adoption_rate": 0.6666666666666666},
+    {"adoption_rate": null}, {"adoption_rate": 0.5882352941176471}, {"verified_rate": null},
+    {"verified_rate": 0.14285714285714285}, {"verified_rate": 1.01}, {"verified_rate": false}
+  ],
   "inbox": {
     "items": [{
       "item_id": "41000000-0000-4000-8000-000000000001", "session_id": "10000000-0000-4000-8000-000000000001",

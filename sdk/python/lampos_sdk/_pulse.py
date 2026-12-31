@@ -6,7 +6,7 @@ import unicodedata
 from datetime import datetime
 from typing import Any, get_args
 
-from .types import CalendarPrepStatus
+from .types import CalendarPrepStatus, InboxMetrics
 
 
 def uuid(value: str) -> str:
@@ -90,6 +90,35 @@ def _utc_ns(value: str) -> int:
         raise ValueError("Expected a UTC timestamp")
     stamp = datetime.fromisoformat(value[:19]) - datetime(1970, 1, 1)
     return (stamp.days * 86400 + stamp.seconds) * 10**9 + int(value[20:-1].ljust(9, "0"))
+
+
+def valid_metrics(row: InboxMetrics) -> bool:
+    """Keep absent observations distinct from a measured zero."""
+    if row.keys() != InboxMetrics.__required_keys__:
+        return False
+    try:
+        if _utc_ns(row["as_of"]) - _utc_ns(row["window_start"]) != 720 * 3600 * 10**9:
+            return False
+    except ValueError:
+        return False
+    for key, count in row.items():
+        if key in ("window_start", "as_of", "adoption_rate", "verified_rate"):
+            continue
+        if type(count) is not int or not 0 <= count < 2**63:
+            return False
+
+    def rate(value: float | None, numerator: int, denominator: int) -> bool:
+        if denominator == 0:
+            return value is None
+        return type(value) in (float, int) and value == float(numerator) / float(denominator)
+
+    decided = row["approved"] + row["dismissed"]
+    finished = row["verified"] + row["stale"] + row["uncertain"] + row["failed"]
+    return (row["proposed"] == row["pending"] + decided + row["expired"]
+            and row["calendar_approved"] == row["queued"] + finished
+            and row["calendar_approved"] <= row["approved"] and row["conflicts"] <= row["stale"]
+            and rate(row["adoption_rate"], row["approved"], decided)
+            and rate(row["verified_rate"], row["verified"], finished))
 
 
 def valid_item(item: dict[str, Any]) -> bool:

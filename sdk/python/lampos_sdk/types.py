@@ -308,6 +308,28 @@ class ProactiveInboxItem(_InboxAction):
     created_at: str
 
 
+class InboxMetrics(TypedDict):
+    """Personal proposals and calendar outcomes by creation time over 720 hours."""
+
+    window_start: str
+    as_of: str
+    proposed: int
+    pending: int
+    approved: int
+    dismissed: int
+    expired: int
+    info_only: int
+    calendar_approved: int
+    queued: int
+    verified: int
+    stale: int
+    conflicts: int
+    uncertain: int
+    failed: int
+    adoption_rate: float | None
+    verified_rate: float | None
+
+
 class InboxPage(TypedDict):
     items: list[ProactiveInboxItem]
 

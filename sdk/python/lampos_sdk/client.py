@@ -32,6 +32,7 @@ from .types import (
     FeedbackReason,
     HitlDecision,
     InboxActionResponse,
+    InboxMetrics,
     InboxPage,
     InboxStatus,
     MemoryEvidencePage,
@@ -546,6 +547,13 @@ class LamposClient:
             raise LamposError(502, "Invalid calendar preparation trigger", "invalid_response")
         return row
 
+    def get_inbox_metrics(self) -> InboxMetrics:
+        """Read 30 days of personal inbox decisions across all accessible sessions."""
+        row = self._request_json(InboxMetrics, "GET", f"{self.api_prefix}/inbox/metrics", expected_status=200)
+        if not _pulse.valid_metrics(row):
+            raise LamposError(502, "Invalid inbox metrics", "invalid_response")
+        return row
+
     def list_inbox(self, *, status: InboxStatus | None = None, limit: int | None = None) -> InboxPage:
         if limit is not None and (type(limit) is not int or not 1 <= limit <= 200):
             raise ValueError("Invalid inbox limit")
@@ -586,6 +594,7 @@ class LamposClient:
         return result
 
     listInbox = list_inbox
+    getInboxMetrics = get_inbox_metrics
     approveInboxItem = approve_inbox_item
     dismissInboxItem = dismiss_inbox_item
     createMemoryEvidence = create_memory_evidence

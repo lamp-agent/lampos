@@ -37,6 +37,21 @@ paths:
           description: Pulse items, newest first.
           content: {application/json: {schema: {$ref: '#/components/schemas/InboxPage'}}}
         default: {$ref: '#/components/responses/Error'}
+  '/inbox/metrics':
+    get:
+      operationId: getInboxMetrics
+      summary: Read personal inbox decisions and calendar outcomes over the last 30 days
+      description: >
+        Requires proactive_inbox_metrics. Counts all items created in the rolling window
+        across the owner's currently accessible personal sessions and Agents. No query or request body.
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Owner-wide counts and rates, independent of inbox pagination.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InboxMetrics'}}}
+        '400': {description: Omit query parameters and the request body.}
+        '403': {description: Personal owner access is required.}
+        default: {$ref: '#/components/responses/Error'}
   '/inbox/{item_id}/approve':
     post:
       operationId: approveInboxItem
@@ -2508,6 +2523,48 @@ components:
           properties: {approval_run_id: {type: string, format: uuid}}
         else: {not: {anyOf: [{required: [execution_status]}, {required: [approval_run_id]}]}}
       else: {not: {required: [execution_status]}}
+    InboxMetrics:
+      type: object
+      additionalProperties: false
+      required: [window_start, as_of, proposed, pending, approved, dismissed, expired, info_only, calendar_approved, queued, verified, stale, conflicts, uncertain, failed, adoption_rate, verified_rate]
+      description: >
+        Items created from window_start through as_of, inclusive. Each proposal counts once.
+        proposed equals pending + approved + dismissed + expired. info_only includes dismissed
+        reports and never contributes to either rate. calendar_approved is a subset of approved
+        and equals queued + verified + stale + uncertain + failed. conflicts is a subset of stale.
+      properties:
+        window_start: {type: string, format: date-time, pattern: 'Z$', description: Exactly 720 hours before as_of.}
+        as_of: {type: string, format: date-time, pattern: 'Z$'}
+        proposed: {type: integer, format: int64, minimum: 0}
+        pending: {type: integer, format: int64, minimum: 0}
+        approved: {type: integer, format: int64, minimum: 0}
+        dismissed: {type: integer, format: int64, minimum: 0}
+        expired: {type: integer, format: int64, minimum: 0}
+        info_only: {type: integer, format: int64, minimum: 0}
+        calendar_approved: {type: integer, format: int64, minimum: 0}
+        queued: {type: integer, format: int64, minimum: 0}
+        verified: {type: integer, format: int64, minimum: 0}
+        stale: {type: integer, format: int64, minimum: 0}
+        conflicts: {type: integer, format: int64, minimum: 0}
+        uncertain: {type: integer, format: int64, minimum: 0}
+        failed: {type: integer, format: int64, minimum: 0}
+        adoption_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: approved / (approved + dismissed). Null when nobody made a decision.
+        verified_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: verified / (calendar_approved - queued). Null when no approved calendar action has a final outcome.
+      allOf:
+        - if: {properties: {approved: {const: 0}, dismissed: {const: 0}}}
+          then: {properties: {adoption_rate: {type: 'null'}}}
+          else: {properties: {adoption_rate: {type: number}}}
+        - if: {properties: {verified: {const: 0}, stale: {const: 0}, uncertain: {const: 0}, failed: {const: 0}}}
+          then: {properties: {verified_rate: {type: 'null'}}}
+          else: {properties: {verified_rate: {type: number}}}
     InboxPage:
       type: object
       required: [items]

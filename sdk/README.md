@@ -95,6 +95,18 @@ fire time. Reconnect, update the IDs in the original spec and call `replace_cale
 or `replaceCalendarPrepTrigger` with the latest revision. To stop, use
 `cancel_calendar_prep_trigger` or `cancelCalendarPrepTrigger` with that trigger's current revision.
 
+### Read personal inbox metrics
+
+When `proactive_inbox_metrics` is available, call `client.get_inbox_metrics()` in Python
+or `await client.getInboxMetrics()` in TypeScript. The response counts items created
+in the last 720 hours across all accessible personal sessions, including earlier inbox pages.
+
+`adoption_rate` divides approvals by explicit decisions. It excludes reports, pending
+proposals and expirations. `verified_rate` divides verified calendar actions by
+`calendar_approved - queued`. Stale, uncertain and failed outcomes count in that denominator.
+`conflicts` is part of `stale`. Both rates range from 0 to 1. Show an empty rate as
+“No samples” when the API returns `null`.
+
 ## Subscribe to business events
 
 Use the [Python](python/README.md#subscribe-to-business-events) or [TypeScript](typescript/README.md#subscribe-to-business-events) business client on your server. For example, your order service can push delivery updates to a customer's Agent and check later for a brief about a delay. This requires PostgreSQL, Scheduler, Runtime and a persistent developer app. Keep the app key on the backend.

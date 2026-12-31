@@ -328,6 +328,27 @@ export interface CalendarPrepItem extends ProactiveInboxItem {
   action_hash: string;
 }
 
+/** Personal proposals and calendar outcomes by creation time over 720 hours. */
+export interface InboxMetrics {
+  window_start: string;
+  as_of: string;
+  proposed: number;
+  pending: number;
+  approved: number;
+  dismissed: number;
+  expired: number;
+  info_only: number;
+  calendar_approved: number;
+  queued: number;
+  verified: number;
+  stale: number;
+  conflicts: number;
+  uncertain: number;
+  failed: number;
+  adoption_rate: number | null;
+  verified_rate: number | null;
+}
+
 export interface InboxPage {
   items: ProactiveInboxItem[];
 }

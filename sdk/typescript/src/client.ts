@@ -2,6 +2,7 @@ import { CreatorAPI, suiteReference, type EvalSuiteRef } from "./creator.js";
 import { LamposError } from "./errors.js";
 import { positive, uuid } from "./business-events.js";
 import { calendarSpec, validItem, validTrigger } from "./calendar-prep.js";
+import { validInboxMetrics } from "./pulse.js";
 import { businessFeedbackReasons, businessOutcomes, feedbackReasons, type BusinessFeedbackReason } from "./types.js";
 import type {
   LamposClientOptions,
@@ -33,6 +34,7 @@ import type {
   CalendarPrepTrigger,
   InboxPage,
   InboxActionResponse,
+  InboxMetrics,
   ConnectorMetadata,
   ConnectorCatalog,
   EvolutionAction,
@@ -437,6 +439,16 @@ export class LamposClient {
     const row = await readJSON<CalendarPrepTrigger>(response);
     if (response.status !== (method === "POST" ? 201 : 200) || !validTrigger(row, id, body, revision)) {
       throw new LamposError(502, "Invalid calendar preparation trigger", "invalid_response");
+    }
+    return row;
+  }
+
+  /** Read 30 days of personal inbox decisions across all accessible sessions. */
+  async getInboxMetrics(): Promise<InboxMetrics> {
+    const response = await this.rawFetch(this.apiPrefix + "/inbox/metrics");
+    const row = await readJSON<InboxMetrics>(response);
+    if (response.status !== 200 || !validInboxMetrics(row)) {
+      throw new LamposError(502, "Invalid inbox metrics", "invalid_response");
     }
     return row;
   }

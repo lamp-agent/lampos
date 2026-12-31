@@ -7,6 +7,8 @@ security: [{"bearer":[]}]
 paths:
   '/v1/agent-api/inbox':
     $ref: './agent-api.yaml#/paths/~1inbox'
+  '/v1/agent-api/inbox/metrics':
+    $ref: './agent-api.yaml#/paths/~1inbox~1metrics'
   '/v1/agent-api/inbox/{item_id}/approve':
     $ref: './agent-api.yaml#/paths/~1inbox~1%7Bitem_id%7D~1approve'
   '/v1/agent-api/inbox/{item_id}/dismiss':
@@ -27,6 +29,18 @@ paths:
         '200':
           description: Pulse items, newest first.
           content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/InboxPage'}}}
+        default: {$ref: './agent-api.yaml#/components/responses/Error'}
+  '/v1/inbox/metrics':
+    get:
+      operationId: getInboxMetricsV1
+      summary: Read personal inbox decisions and calendar outcomes over the last 30 days
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Owner-wide counts and rates, independent of inbox pagination.
+          content: {application/json: {schema: {$ref: './agent-api.yaml#/components/schemas/InboxMetrics'}}}
+        '400': {description: Omit query parameters and the request body.}
+        '403': {description: Personal owner access is required.}
         default: {$ref: './agent-api.yaml#/components/responses/Error'}
   '/v1/inbox/{item_id}/approve':
     post:
@@ -3333,8 +3347,9 @@ components:
             pulse_calendar_prep supports personal schedule-change proposals using
             separate read-only and approval-gated calendar connections.
             proactive_inbox lets owners review Pulse reports and approve or dismiss proposals
-            across conversations. memory_evidence lets owners attach and inspect source anchors
-            on their memories. Both features use the configured Runtime.
+            across conversations. proactive_inbox_metrics provides a 30-day summary of personal
+            inbox decisions and verified calendar results. memory_evidence lets owners attach
+            and inspect source anchors on their memories. These features use the configured Runtime.
           items:
             type: "string"
             minLength: 1

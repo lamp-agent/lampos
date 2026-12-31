@@ -1,3 +1,4 @@
+import { utcNs } from "./pulse.js";
 import { agent, instruction, positive, uuid } from "./business-events.js";
 import { calendarPrepStatuses, type CalendarPrepItem, type CalendarPrepSpec, type CalendarPrepTrigger, type ProactiveInboxItem } from "./types.js";
 
@@ -50,17 +51,6 @@ export function validTrigger(
   } catch {
     return false;
   }
-}
-
-// Date alone discards sub-millisecond differences in the reviewed interval.
-function utcNs(value: unknown): bigint {
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) {
-    throw new TypeError("Expected a UTC timestamp");
-  }
-  const stamp = value.slice(0, 19) + ".000Z";
-  const date = new Date(stamp);
-  if (date.toISOString() !== stamp || date.getUTCFullYear() < 1) throw new TypeError("Invalid timestamp");
-  return BigInt(date.getTime()) * 1000000n + BigInt(value.slice(20, -1).padEnd(9, "0"));
 }
 
 export function isCalendarPrepItem(item: ProactiveInboxItem): item is CalendarPrepItem {

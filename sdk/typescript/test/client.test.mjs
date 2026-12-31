@@ -116,6 +116,25 @@ test("calendar approval and verification are separate, including uncertain write
   }
 });
 
+test("inbox metrics separate missing observations from zero rates", async () => {
+  const { emptyInboxMetrics: empty, inboxMetricsSamples, inboxMetrics, invalidInboxMetrics } = fixture;
+  let row;
+  const client = new LamposClient({ baseUrl: "http://localhost", accessToken: "fixture",
+    async fetchImpl() { return Response.json(row); } });
+  for (const delta of [{}, ...inboxMetricsSamples]) {
+    row = { ...empty, ...delta };
+    assert.deepEqual(await client.getInboxMetrics(), row);
+  }
+  const invalid = invalidInboxMetrics.map(value => ({ ...inboxMetrics, ...value }));
+  for (const key in inboxMetrics) {
+    const { [key]: omitted, ...rest } = inboxMetrics;
+    invalid.push(rest);
+  }
+  for (row of [...invalid, { ...empty, adoption_rate: 0 }, { ...empty, verified_rate: 0 }]) {
+    await assert.rejects(client.getInboxMetrics(), { status: 502, code: "invalid_response" });
+  }
+});
+
 test("requests match the shared OpenAPI contract cases", async () => {
   const { session, run, key, campaign } = fixture;
   const cases = [...fixture.requests];
@@ -167,6 +186,7 @@ test("requests match the shared OpenAPI contract cases", async () => {
   assert.deepEqual(page, fixture.memories);
   const inbox = await client.listInbox({ status: "PENDING_APPROVAL", limit: 10 });
   assert.deepEqual(inbox, fixture.inbox);
+  assert.deepEqual(await client.getInboxMetrics(), fixture.inboxMetrics);
   const [proposal] = inbox.items;
   const receipt = await client.approveInboxItem(proposal.item_id, proposal.action_hash, { idempotencyKey: "approve-1" });
   assert.equal(receipt.execution_run_id, receipt.item.approval_run_id);
@@ -438,6 +458,10 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
   assert.equal((await client.me()).primary_session.active_head_seq_no, 0);
   assert.deepEqual(await client.listConnectors(), []);
   assert.deepEqual(await client.listInbox(), { items: [] });
+  const metrics = await client.getInboxMetrics();
+  for (const [key, value] of Object.entries(fixture.emptyInboxMetrics)) {
+    if (!["window_start", "as_of"].includes(key)) assert.equal(metrics[key], value);
+  }
   assert.deepEqual(await client.listMemories(), { items: [], evidence_time_available: false });
   const res = await fetch(process.env.LAMP_SDK_GATEWAY + "/v1/agent-api/memory/items", {
     method: "POST",

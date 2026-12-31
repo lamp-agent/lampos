@@ -133,6 +133,30 @@ class CalendarPrepTests(unittest.TestCase):
                     self.client.list_inbox()
 
 
+class InboxMetricsTests(unittest.TestCase):
+    def test_decisions_and_finished_calendar_cohorts(self):
+        client = LamposClient("http://localhost", access_token="fixture")
+        empty = FIXTURE["emptyInboxMetrics"]
+        with patch("urllib.request.urlopen") as send:
+            for delta in [{}, *FIXTURE["inboxMetricsSamples"]]:
+                row = {**empty, **delta}
+                send.return_value = Response(json.dumps(row).encode())
+                self.assertEqual(client.getInboxMetrics(), row)
+
+    def test_malformed_metrics(self):
+        client = LamposClient("http://localhost", access_token="fixture")
+        row, empty = FIXTURE["inboxMetrics"], FIXTURE["emptyInboxMetrics"]
+        invalid = [{**row, **delta} for delta in FIXTURE["invalidInboxMetrics"]]
+        invalid.extend({k: v for k, v in row.items() if k != key} for key in row)
+        invalid.extend([{**empty, "adoption_rate": 0}, {**empty, "verified_rate": 0}])
+        with patch("urllib.request.urlopen") as send:
+            for record in invalid:
+                send.return_value = Response(json.dumps(record).encode())
+                with self.assertRaises(LamposError) as caught:
+                    client.get_inbox_metrics()
+                self.assertEqual((caught.exception.status, caught.exception.code), (502, "invalid_response"))
+
+
 class TestLamposClient(unittest.TestCase):
     def test_openapi_cases(self):
         session, run, key = (FIXTURE[k] for k in ("session", "run", "key"))
@@ -188,6 +212,7 @@ class TestLamposClient(unittest.TestCase):
             self.assertEqual(page, FIXTURE["memories"])
             inbox = client.list_inbox(status="PENDING_APPROVAL", limit=10)
             self.assertEqual(inbox, FIXTURE["inbox"])
+            self.assertEqual(client.get_inbox_metrics(), FIXTURE["inboxMetrics"])
             proposal = inbox["items"][0]
             receipt = client.approve_inbox_item(proposal["item_id"], proposal["action_hash"], idempotency_key="approve-1")
             self.assertEqual(receipt["execution_run_id"], receipt["item"]["approval_run_id"])
@@ -439,6 +464,10 @@ class TestLamposClient(unittest.TestCase):
         self.assertEqual(client.me()["primary_session"]["active_head_seq_no"], 0)
         self.assertEqual(client.list_connectors(), [])
         self.assertEqual(client.listInbox(), {"items": []})
+        metrics = client.get_inbox_metrics()
+        for field, value in FIXTURE["emptyInboxMetrics"].items():
+            if field not in ("window_start", "as_of"):
+                self.assertEqual(metrics[field], value)
         self.assertEqual(client.list_memories(), {"items": [], "evidence_time_available": False})
         req = Request(LIVE + "/v1/agent-api/memory/items", data=json.dumps({"fact": "Project 蓝"}).encode(),
                       headers={"Authorization": "Bearer " + client.access_token, "Content-Type": "application/json"})
