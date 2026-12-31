@@ -282,7 +282,7 @@ func (s *service) rpcMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	role := "member"
 	switch q.Action {
-	case "read_core", "export_core", "list_items", "list_evidence", "graph":
+	case "read_core", "export_core", "list_items", "list_uses", "list_evidence", "graph":
 		role = "viewer"
 	}
 	if err := s.guardOrgRole(r.Context(), q.Owner, role); err != nil {

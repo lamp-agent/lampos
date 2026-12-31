@@ -92,7 +92,12 @@ func TestOrganizationRBACThroughPublicGateway(t *testing.T) {
 	}
 	call("owner", "PUT", members+"/admin", `{"role":"admin"}`, 200)
 	call("admin", "PUT", members+"/member", `{"role":"member"}`, 200)
+	call("admin", "PUT", members+"/viewer", `{"role":"member"}`, 200)
+	fact := studioJSON[studioTestItem](t, call("viewer", "POST", studioPath+"/items", `{"fact":"Read my notes"}`, 201))
 	call("admin", "PUT", members+"/viewer", `{"role":"viewer"}`, 200)
+	call("viewer", "GET", studioPath+"/items/"+fact.ID+"/uses", "", 200)
+	call("viewer", "POST", studioPath+"/items", `{"fact":"Cannot write"}`, 403)
+	call("member", "GET", studioPath+"/items/"+fact.ID+"/uses", "", 404)
 	call("admin", "PUT", members+"/former", `{"role":"member"}`, 200)
 	call("admin", "PUT", members+"/member", `{"role":"owner"}`, 403)
 	call("admin", "DELETE", members+"/owner", "", 403)
