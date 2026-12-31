@@ -83,3 +83,17 @@ For the calendar preparation test, run `npm run build` first. It serves the buil
 The inbox activity test uses the same built page and verifies the 30-day report, including empty decision windows, queued checks and lost access. Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.
 
 Run `node tests/automations-live-browser.cjs --built-page --metrics` against a disposable local BFF to check that anonymous reads fail and a new personal workspace has no measured rates.
+
+### Calendar approval through the live services
+
+With Docker, Go, Python 3, Node.js and Chrome installed, run these commands from the repository root.
+
+```sh
+(cd web && npm ci && npm run build)
+LAMP_TEST_CALENDAR_BROWSER=1 python3 deploy/tests/golden_services.py -- \
+  go test -race -count=1 -v -run '^TestCalendarPrepBrowser$' ./gateway
+```
+
+The browser signs into an isolated workspace through Next.js, the BFF and Gateway. It grants a private companion read-only access for scheduled checks and a separate connection for approved writes. After the first scan, a meeting shifts 20 minutes earlier. The next scan proposes a private 15-minute block.
+
+The test checks that the calendar receives exactly one write after approval, that the inbox waits for readback, and that the 30-day report agrees with the saved receipt. A local fixture handles Google consent, tokens and events. No Google account or model key is required.
