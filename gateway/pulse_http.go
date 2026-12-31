@@ -299,7 +299,11 @@ func (s *service) mutatePulse(w http.ResponseWriter, r *http.Request, p pulse.Ca
 		// Do not save a subscription the deployment cannot run. This
 		// configuration check does not replace the scheduler's account
 		// binding or Runtime's authorization at the time of the read.
-		if !s.config.supportsPulseSnapshotKind(snap.Kind) {
+		if snap.Kind == pulse.SnapshotCalendarPrep && s.config.Storage.Driver == "postgres" {
+			// Resolve outside Scheduler's transaction. The check travels with
+			// this request so a retry or a stale If-Match takes precedence.
+			p.CalendarCheck = s.calendarPrepCheck(r.Context(), p.Owner, spec)
+		} else if !s.config.supportsPulseSnapshotKind(snap.Kind) {
 			fail(w, api.ErrForbidden)
 			return
 		}
@@ -314,6 +318,10 @@ func (s *service) mutatePulse(w http.ResponseWriter, r *http.Request, p pulse.Ca
 		row, err = s.pulse.Update(r.Context(), p, id, revision, spec)
 	}
 	if err != nil {
+		if p.CalendarCheck != nil && p.CalendarCheck.Unavailable && errors.Is(err, api.ErrUnavailable) {
+			callProblem(w, http.StatusServiceUnavailable, "runtime_unavailable")
+			return
+		}
 		pulseError(w, err)
 		return
 	}

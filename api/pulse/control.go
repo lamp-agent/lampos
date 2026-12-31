@@ -43,12 +43,14 @@ type Caller struct {
 	AnalysisOnly bool `json:"analysis_only,omitempty"`
 	// Only Gateway sets one of these after validating a bound delivery.
 	// Separate flags let older RPC readers reject unfamiliar feeds.
-	GitHubWorkflow    bool        `json:"github_workflow,omitempty"`
-	GitHubPullRequest bool        `json:"github_pull_request,omitempty"`
-	Owner             api.Scope   `json:"owner"`
-	ActorID           string      `json:"actor_id"`
-	ActorType         string      `json:"actor_type"`
-	Fence             *LeaseFence `json:"fence,omitempty"`
+	GitHubWorkflow    bool `json:"github_workflow,omitempty"`
+	GitHubPullRequest bool `json:"github_pull_request,omitempty"`
+	// Attached to the authenticated Gateway RPC only, never a public Spec.
+	CalendarCheck *CalendarPrepCheck `json:"calendar_check,omitempty"`
+	Owner         api.Scope          `json:"owner"`
+	ActorID       string             `json:"actor_id"`
+	ActorType     string             `json:"actor_type"`
+	Fence         *LeaseFence        `json:"fence,omitempty"`
 }
 
 type Spec struct {

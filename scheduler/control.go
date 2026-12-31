@@ -336,7 +336,7 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 	if _, err = s.getKey(ctx, c, spec.AgentID, spec.HMACSecretRef); err != nil {
 		return
 	}
-	snapshot, err := bindSnapshot(ctx, tx, c, spec)
+	snapshot, prepScope, err := bindSnapshot(ctx, tx, c, spec)
 	if err != nil {
 		return
 	}
@@ -367,6 +367,11 @@ func (s *Store) Create(ctx context.Context, c pulse.Caller, spec pulse.Spec) (t 
 		if !errors.Is(err, sql.ErrNoRows) {
 			return
 		}
+	}
+	// A recorded creation remains a receipt, not a new enrollment. Preserve
+	// the existing owner, session and OAuth checks before allowing a retry.
+	if err = checkCalendarEnrollment(ctx, tx, c, spec, prepScope); err != nil {
+		return
 	}
 	next, err := nextTime(spec, now)
 	if err != nil {
@@ -482,8 +487,11 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 	if t.PauseReason != "" && (spec.Snapshot == nil || spec.Snapshot.Kind != t.Snapshot.Kind) {
 		return t, api.ErrConflict
 	}
-	snapshot, err := bindSnapshot(ctx, tx, c, spec)
+	snapshot, prepScope, err := bindSnapshot(ctx, tx, c, spec)
 	if err != nil {
+		return t, err
+	}
+	if err = checkCalendarEnrollment(ctx, tx, c, spec, prepScope); err != nil {
 		return t, err
 	}
 	if t.Kind == pulse.EventStream {

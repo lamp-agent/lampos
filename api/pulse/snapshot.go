@@ -5,7 +5,20 @@ const (
 	SnapshotCalendar           = "google_calendar_next_24h"
 	SnapshotGmail              = "gmail_unread_counts"
 	PauseConnectionUnavailable = "CONNECTION_UNAVAILABLE"
+	CalendarRead               = "https://www.googleapis.com/auth/calendar.readonly"
+	CalendarOwned              = "https://www.googleapis.com/auth/calendar.events.owned"
+	CalendarEditable           = "https://www.googleapis.com/auth/calendar.events"
 )
+
+// CalendarPrepCheck carries a point-in-time eligibility check for one
+// authenticated Create or Update request. It is not an execution grant.
+type CalendarPrepCheck struct {
+	PublishedVersion int  `json:"published_version"`
+	SessionVersion   int  `json:"session_version"`
+	Owned            bool `json:"owned,omitempty"`
+	Editable         bool `json:"editable,omitempty"`
+	Unavailable      bool `json:"unavailable,omitempty"`
+}
 
 // Snapshot binds a fixed read to a read-only credential. Calendar prep may
 // also pin a separate foreground-only connection for a later owner approval.
@@ -21,7 +34,7 @@ func (s Snapshot) RequiredScope(scopes []string) string {
 	const (
 		gmail    = "https://www.googleapis.com/auth/gmail.readonly"
 		events   = "https://www.googleapis.com/auth/calendar.events.readonly"
-		calendar = "https://www.googleapis.com/auth/calendar.readonly"
+		calendar = CalendarRead
 	)
 	if s.Kind == SnapshotCalendarPrep {
 		if len(scopes) == 1 && scopes[0] == calendar {
@@ -50,15 +63,14 @@ func (s Snapshot) RequiredScope(scopes []string) string {
 // CalendarWriteScope requires exactly two scopes: primary-calendar identity
 // verification and permission to create the private block on that calendar.
 func CalendarWriteScope(scopes []string) string {
-	const base = "https://www.googleapis.com/auth/calendar."
 	if len(scopes) != 2 {
 		return ""
 	}
 	a, b := scopes[0], scopes[1]
-	if b == base+"readonly" {
+	if b == CalendarRead {
 		a, b = b, a
 	}
-	if a == base+"readonly" && (b == base+"events.owned" || b == base+"events") {
+	if a == CalendarRead && (b == CalendarOwned || b == CalendarEditable) {
 		return b
 	}
 	return ""

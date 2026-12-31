@@ -68,7 +68,7 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 			// Keep both pinned account generations locked through admission.
 			// Missing, revoked or replaced grants suspend this subscription,
 			// not the whole scheduler. Transient SQL errors still roll back.
-			if _, err := bindSnapshot(ctx, tx, c, t.Spec); errors.Is(err, api.ErrForbidden) {
+			if _, _, err := bindSnapshot(ctx, tx, c, t.Spec); errors.Is(err, api.ErrForbidden) {
 				_, err = tx.ExecContext(ctx, `UPDATE triggers SET next_fire_at=NULL,
 					revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, id)
 				return advanced, err

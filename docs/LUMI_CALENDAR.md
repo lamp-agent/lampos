@@ -47,6 +47,7 @@ Using the owner's authenticated Gateway connection, send `POST /v1/agent-api/tri
 {
   "session_id": "6471e47b-3e39-40d9-8fda-ea9b900f534f",
   "agent_id": "calendar-helper",
+  "operation_id": "b5adfef6-9183-42c8-9c0e-cd3d46a13fc4",
   "kind": "CRON",
   "cron": "*/5 * * * *",
   "timezone": "UTC",
@@ -58,6 +59,18 @@ Using the owner's authenticated Gateway connection, send `POST /v1/agent-api/tri
   }
 }
 ```
+
+Choose a fresh `operation_id` for each subscription. If a create response
+is lost, retry the same body and ID. With the original session and both
+connections still authorized, this returns the existing trigger without
+creating another one or restarting a paused schedule.
+
+Saving checks the session's assigned Agent version against the current
+publication and the two selected grants. This step uses local authorization
+records and never contacts Google. Review the grants on `403`. On `409`,
+refresh the Agent and check for a reused operation ID. A stale `If-Match`
+returns `412`, so fetch the trigger again before editing it. On `503`, retry
+once the service recovers. Every run checks the current permissions again.
 
 The instruction labels the task. Fixed code controls the threshold, calendar, write target and duration. The first complete scan establishes a baseline. A new trigger revision or a change in primary calendar identity starts a new baseline. Use `PUT /v1/agent-api/triggers/{trigger_id}` with the current `If-Match` to update it.
 
