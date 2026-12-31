@@ -127,14 +127,16 @@ func (h *DynamicHarness) appendRelevantMemory(ctx context.Context, s harness.Ses
 	for _, section := range []struct {
 		label string
 		items []string
+		refs  []temporal.AnswerReference
 	}{
-		{"Saved facts relevant to this conversation (historical data): ", recall.facts},
-		{"Saved procedural hints relevant to this conversation (historical data, subject to current instructions): ", recall.procedures},
-		{"Earlier episodes relevant to this conversation (historical data): ", episodes},
+		{"Saved facts relevant to this conversation (historical data): ", recall.facts, recall.factRefs},
+		{"Saved procedural hints relevant to this conversation (historical data, subject to current instructions): ", recall.procedures, recall.procedureRefs},
+		{"Earlier episodes relevant to this conversation (historical data): ", episodes, nil},
 	} {
 		if len(section.items) > 0 {
 			data, _ := json.Marshal(section.items)
 			notes = append(notes, providers.Message{Role: api.System, Parts: []providers.Part{{Text: section.label + string(data)}}})
+			trackMemory(ctx, &notes[len(notes)-1], section.refs)
 		}
 	}
 	if len(notes) > 0 {
@@ -148,8 +150,9 @@ func (h *DynamicHarness) appendRelevantMemory(ctx context.Context, s harness.Ses
 }
 
 type memoryProjection struct {
-	facts      []string
-	procedures []string
+	facts                   []string
+	procedures              []string
+	factRefs, procedureRefs []temporal.AnswerReference
 }
 
 func (h *DynamicHarness) relevantMemory(ctx context.Context, s harness.Session, p HarnessProfile, topics []string) (memoryProjection, error) {
@@ -188,9 +191,9 @@ func (h *DynamicHarness) relevantFacts(ctx context.Context, s harness.Session, p
 			if seen[row.Fact] || strings.TrimSpace(row.Fact) == "" {
 				continue
 			}
-			items, budget, limit := &projected.facts, &factBudget, 4
+			items, refs, budget, limit := &projected.facts, &projected.factRefs, &factBudget, 4
 			if row.Kind == harness.MemoryProcedural {
-				items, budget, limit = &projected.procedures, &procedureBudget, 2
+				items, refs, budget, limit = &projected.procedures, &projected.procedureRefs, &procedureBudget, 2
 			}
 			if len(*items) >= limit || len(row.Fact) > *budget {
 				continue
@@ -200,6 +203,7 @@ func (h *DynamicHarness) relevantFacts(ctx context.Context, s harness.Session, p
 				text += " " + row.Citation
 			}
 			*items = append(*items, text)
+			*refs = append(*refs, memoryRef(row.ID, row.Kind, row.Fact, api.MemoryViaAutomatic))
 			*budget -= len(text)
 			seen[row.Fact] = true
 		}

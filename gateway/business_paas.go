@@ -193,7 +193,7 @@ func (s *service) endSessionCall(w http.ResponseWriter, r *http.Request, owner a
 }
 
 func scopeAppMemoryRequest(q *memoryStudioRequest, p appPrincipal) error {
-	if q.Action == "correct_item" || q.Action == "delete_item" && q.History || q.SourceTitle != "" {
+	if q.Action == "correct_item" || q.Action == "list_uses" || q.Action == "delete_item" && q.History || q.SourceTitle != "" {
 		return api.ErrForbidden
 	}
 	allowed := func(agent string) bool { return slices.Contains(p.Policy.Allowed, agent) }

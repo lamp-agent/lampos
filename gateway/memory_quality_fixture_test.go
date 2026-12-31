@@ -231,6 +231,7 @@ func (f *memoryQualityFixture) client(agent string) splitAgentClient {
 }
 
 type qualityTurn struct {
+	run          string
 	session      string
 	notes        []string
 	tool         string
@@ -271,7 +272,7 @@ func (f *memoryQualityFixture) turn(agent, session, prompt, tool string, args an
 	if len(m.requests) != 2 {
 		t.Fatalf("%s expected two provider requests, got %d", tool, len(m.requests))
 	}
-	result := qualityTurn{session: rec.Session, wire: m.requests[0].wire + "\n" + m.requests[1].wire}
+	result := qualityTurn{run: rec.Run, session: rec.Session, wire: m.requests[0].wire + "\n" + m.requests[1].wire}
 	const label = "Saved facts relevant to this conversation (historical data): "
 	for _, msg := range m.requests[0].Messages {
 		if msg.Role != "system" {

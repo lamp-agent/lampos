@@ -40,6 +40,7 @@ function writeView(view: TopView, replace = false) {
 export function DotStage() {
   const [me, setMe] = useState<Me | null>(null);
   const [selected, setSelected] = useState<Session | null>(null);
+  const [initialEvent, setInitialEvent] = useState<{ session: string; seq: number; run?: string }>();
   const [tasks, setTasks] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -148,8 +149,9 @@ export function DotStage() {
     }
   }, []);
 
-  const activate = useCallback((session: Session) => {
+  const activate = useCallback((session: Session, seq?: number, run?: string) => {
     navigation.current?.abort();
+    setInitialEvent(seq ? { session: session.id, seq, run } : undefined);
     setView("chat");
     writeView("chat");
     setOpening("");
@@ -168,6 +170,7 @@ export function DotStage() {
     (next: Exclude<TopView, "chat">, targetAgent?: string) => {
       if (!leaveEditor()) return;
       navigation.current?.abort();
+      setInitialEvent(undefined);
       setOpening("");
       if (targetAgent) setHubTarget(targetAgent);
       setView(next);
@@ -187,6 +190,7 @@ export function DotStage() {
         return;
       }
       navigation.current?.abort();
+      setInitialEvent(undefined);
       setOpening("");
       setView(next);
       setDock(false);
@@ -299,6 +303,7 @@ export function DotStage() {
       setOpening("");
       setMe(null);
       setSelected(null);
+      setInitialEvent(undefined);
       setTasks([]);
       setError("");
       setDock(false);
@@ -572,7 +577,7 @@ export function DotStage() {
             onOpenChat={() => void openKnown(me.primary_session)}
           />
         ) : view === "memory" ? (
-          <MemoryStudio bindings={bindings} definitions={agents} onDock={() => setDock(true)} />
+          <MemoryStudio bindings={bindings} definitions={agents} onDock={() => setDock(true)} onInspect={activate} />
         ) : view === "connections" ? (
           <ConnectionsHub userId={me.user.id} definitions={agents} onDock={() => setDock(true)}
             personal={!me.primary_session.app_id && !me.user.tenant_id.startsWith("app.")} />
@@ -627,6 +632,7 @@ export function DotStage() {
                 inboxRef={personal ? setInbox : undefined}
                 viewer={me}
                 session={selected}
+                initialEvent={initialEvent?.session === selected.id ? initialEvent : undefined}
                 branches={[me.primary_session, ...tasks]}
                 onCanvasDirty={setCanvasDirty}
                 onSession={(s) => {

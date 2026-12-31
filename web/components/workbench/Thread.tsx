@@ -88,6 +88,7 @@ function HistoryLine({
 
 export function Thread({
   loopback = false,
+  initialEvent,
   viewer,
   session,
   branches,
@@ -102,6 +103,7 @@ export function Thread({
   inboxRef,
 }: {
   loopback?: boolean;
+  initialEvent?: { seq: number; run?: string };
   viewer: Pick<Me, "user" | "dot">;
   session: Session;
   branches: Session[];
@@ -208,6 +210,19 @@ export function Thread({
   const updates = events.filter(e => e.personal_pulse && e.role === "assistant" && e.text).reverse();
   const [located, setLocated] = useState("");
   const target = useRef<HTMLDivElement>(null);
+  const pendingEvent = useRef(initialEvent);
+  useEffect(() => {
+    const wanted = pendingEvent.current;
+    if (!wanted || thread.blocked) return;
+    const index = events.findIndex(event => event.seq_no === wanted.seq &&
+      (!wanted.run || (event.role === "assistant" && event.run_id === wanted.run)) &&
+      (!event.source_session_id || event.source_session_id === session.id));
+    if (index === -1) return;
+    pendingEvent.current = undefined;
+    follow.current = false;
+    setCount(n => Math.max(n, events.length - index));
+    setLocated(events[index].id);
+  }, [events, session.id, thread.blocked]);
   useEffect(() => {
     if (!located) return;
     target.current?.scrollIntoView({ block: "center", behavior: "instant" });
@@ -434,7 +449,7 @@ export function Thread({
                   event.modality !== "COMPACTION_SUMMARY";
                 return (
                   <div className={"turn-block" + (event.id === located ? " located" : "")} key={event.message_id ?? event.id}
-                    ref={event.id === located ? target : undefined} tabIndex={event.personal_pulse ? -1 : undefined}>
+                    ref={event.id === located ? target : undefined} tabIndex={event.personal_pulse || event.id === located ? -1 : undefined}>
                     {turn ? (
                       <RichResponse turn={turn} fallbackText={event.text} session={session.id} agent={assistant} onCanvas={changeCanvas} />
                     ) : (

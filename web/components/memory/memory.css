@@ -181,6 +181,21 @@
   border-color: var(--accent-ring);
 }
 .memory-evidence .memory-evidence-detail { background: var(--surface); color: var(--ink); }
+.memory-uses > button { justify-self: start; cursor: pointer; }
+.memory-uses > p { margin: 0; line-height: 1.45; }
+.memory-use {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-start: 8px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--line-strong);
+}
+.memory-use strong { color: var(--ink); }
+.memory-use .studio-button { padding: 5px 9px; min-height: 34px; font-size: 12px; }
 .memory-evidence-detail blockquote {
   margin: 0;
   border-inline-start: 2px solid var(--accent-text);

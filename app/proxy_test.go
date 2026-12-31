@@ -251,6 +251,7 @@ func TestStudioAndDiscoveryProxyRoutes(t *testing.T) {
 		{"GET", "/memory/items?q=search+terms&kind=FACT&limit=10", agent, false},
 		{"POST", "/memory/items", agent, false},
 		{"POST", "/memory/items/item-1/correct", agent, false},
+		{"GET", "/memory/items/item-1/uses?history=true", agent, false},
 		{"DELETE", "/memory/items/item-1", agent, false},
 		{"DELETE", "/memory/items/item-1?history=true", agent, false},
 		{"GET", "/memory/graph?q=project", agent, false},

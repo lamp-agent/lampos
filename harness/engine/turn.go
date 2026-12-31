@@ -334,6 +334,9 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 			a.sourceSeq = saved.Seq
 			state.apply(call.ID, a, h.cfg.LeaseTTLTurns)
 			messages = append(messages, response)
+			if a.PrivateMemoryResult {
+				r = privateMemoryResult()
+			}
 			if err = emit(RuntimeEvent{Type: "tool.result", Step: step, CallID: call.ID, ToolName: call.Name, Result: r}); err != nil {
 				return err
 			}
@@ -475,6 +478,7 @@ func (h *DynamicHarness) history(ctx context.Context, session harness.Session, w
 }
 
 func (h *DynamicHarness) historyWithContinuations(ctx context.Context, session harness.Session, w harness.Window, continuations map[string]*providers.Continuation) ([]providers.Message, error) {
+	w.Events = h.refreshScriptMemory(ctx, session, w.Events)
 	var out []providers.Message
 	var tags = make(map[int]string)
 	if w.Summary != nil {
@@ -498,6 +502,7 @@ func (h *DynamicHarness) historyWithContinuations(ctx context.Context, session h
 				msg.Continuation = continuations[payload.BatchID]
 			}
 			msg.UntrustedSource = payload.Activity.UntrustedSource
+			trackMemoryTool(ctx, e, payload, &msg)
 			// Sessions created before artifact storage may contain large inline
 			// responses. The store derives a stable URI from the scope and bytes.
 			if msg.Role == api.Tool {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api/evaltrace"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/plan"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 )
@@ -32,7 +33,7 @@ func evalReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint6
 	return answerReceipt(ctx, config, origin, proactive, false, correction, "", nil)
 }
 
-func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive, personalPulse bool, correction, feedbackRunID string, planReport *plan.VerificationReport) json.RawMessage {
+func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uint64, proactive, personalPulse bool, correction, feedbackRunID string, planReport *plan.VerificationReport, refs ...memory.AnswerReference) json.RawMessage {
 	// A private trigger or a live voice tool may never appear in the public
 	// timeline. Its answer still carries provenance when re-read later.
 	source := ""
@@ -51,7 +52,8 @@ func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uin
 		Correction       string                   `json:"lamp_procedural_correction,omitempty"`
 		FeedbackRunID    string                   `json:"lamp_feedback_run_id,omitempty"`
 		PlanVerification *plan.VerificationReport `json:"lamp_plan_verification,omitempty"`
-	}{config, origin, proactive, personalPulse, source, correction, feedbackRunID, planReport})
+		MemoryUses       []memory.AnswerReference `json:"lamp_memory_uses,omitempty"`
+	}{config, origin, proactive, personalPulse, source, correction, feedbackRunID, planReport, refs})
 	return b
 }
 

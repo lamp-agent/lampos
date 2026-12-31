@@ -846,6 +846,14 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	if !s.analysisPulse() && s.h.cfg.Continuations != nil && s.c.Version == checkpointVersion {
 		s.replayGeneration, s.replayAllowed = s.h.replayMemoryGeneration(ctx, s.session)
 	}
+	var recallLedger *memoryLedger
+	if canReadMemory(p) && (p.grants("search_memory") || p.grants("memory_search")) {
+		ctx = context.WithValue(ctx, scriptMemoryOriginKey{}, s.c.OriginSeq)
+		if s.feedbackRunID() != "" {
+			recallLedger = &memoryLedger{origin: s.c.OriginSeq}
+			ctx = context.WithValue(ctx, memoryProjectionKey{}, recallLedger)
+		}
+	}
 	history, err := s.h.historyWithContinuations(ctx, s.session, window, s.openContinuations(ctx))
 	if err != nil {
 		return err
@@ -913,6 +921,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	}
 	guardPlan := p.enabled(api.MiddlewareTail) && s.c.Plan != nil && planNeedsNudge && !s.c.PlanNudged && s.c.ModelStep < p.MaxSteps && (p.grants("plan_update") || p.grants("plan_write"))
 	chatReq := providers.ChatRequest{Model: p.Model, Messages: messages, Tools: defs}
+	memoryRefs := recallLedger.release(chatReq.Messages)
 	reply, usage, err := s.streamDurableModel(ctx, modelCtx, stepCtx, p, model, chatReq, guardPlan)
 	if err != nil {
 		return err
@@ -959,7 +968,10 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	ev := harness.SessionEvent{Role: api.Assistant, Modality: api.Text}
 	if len(reply.ToolCalls) == 0 {
 		ev.Text = reply.Parts[0].Text
-		ev.Tool = answerReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.personalPulse(), s.reflexion(ctx, window.Events), s.feedbackRunID(), planReport)
+		if strings.TrimSpace(ev.Text) == "" {
+			memoryRefs = nil
+		}
+		ev.Tool = answerReceipt(ctx, p.evalConfig(s.session), s.c.OriginSeq, s.proactive(), s.personalPulse(), s.reflexion(ctx, window.Events), s.feedbackRunID(), planReport, memoryRefs...)
 		ev.InputTokens, ev.OutputTokens = uint64(usage.InputTokens), uint64(usage.OutputTokens)
 		ev.CachedPromptTokens = uint64(usage.CachedPromptTokens)
 		delta := store.RunStep{Status: store.RunCompleted}

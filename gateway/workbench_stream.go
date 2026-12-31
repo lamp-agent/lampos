@@ -13,6 +13,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/sse"
+	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/admission"
 	delivery "github.com/lamp-agent/lampos/pkg/stream"
@@ -131,6 +132,9 @@ func (s *service) sessionEventStream(w http.ResponseWriter, r *http.Request, own
 			for _, ev := range page.Events {
 				if ev.Seq != q.After+1 || ev.Type == "" || strings.ContainsAny(ev.Type, "\r\n\x00") {
 					return
+				}
+				if ev.Type == "tool.result" {
+					ev.Data = memory.PublicJournal(ev.Data)
 				}
 				wire := workbenchStreamEvent{Seq: ev.Seq, SessionID: q.ID, RunID: ev.RunID, Type: ev.Type, Data: ev.Data}
 				if neutral {

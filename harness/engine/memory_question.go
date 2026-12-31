@@ -51,6 +51,7 @@ func (h *DynamicHarness) appendDatedMemory(ctx context.Context, s harness.Sessio
 	}
 	budget := min(1024, p.MaxContextTokens/4)
 	var facts []string
+	var refs []memory.AnswerReference
 	seen := map[string]bool{}
 	for _, m := range rows {
 		if m.Kind == harness.MemoryProcedural || seen[m.Fact] || strings.TrimSpace(m.Fact) == "" || len(m.Fact) > budget {
@@ -63,6 +64,7 @@ func (h *DynamicHarness) appendDatedMemory(ctx context.Context, s harness.Sessio
 		seen[m.Fact] = true
 		budget -= len(text)
 		facts = append(facts, text)
+		refs = append(refs, memoryRef(m.ID, m.Kind, m.Fact, api.MemoryViaAutomatic))
 		if len(facts) == 4 {
 			break
 		}
@@ -78,5 +80,6 @@ func (h *DynamicHarness) appendDatedMemory(ctx context.Context, s harness.Sessio
 		at = 1
 	}
 	note := providers.Message{Role: api.System, Parts: []providers.Part{{Text: text}}}
+	trackMemory(ctx, &note, refs)
 	return slices.Insert(slices.Clone(messages), at, note), nil
 }

@@ -201,6 +201,7 @@ test("requests match the shared OpenAPI contract cases", async () => {
   assert.deepEqual(await client.listMemoryEvidence(anchor.memory_id), fixture.evidencePage);
   const corrected = await client.correctMemory(anchor.memory_id, "a".repeat(64), fixture.correctedMemory.fact);
   assert.deepEqual(corrected, fixture.correctedMemory);
+  assert.deepEqual(await client.listMemoryUses(anchor.memory_id, { history: true }), fixture.memoryUses);
   await client.forgetMemory(anchor.memory_id, { history: true });
   const suite = await client.creator.publishEvalSuite("writer", [
     { id: "context", prompt: "Remember project 42.", followups: ["Use project_name to reply with its name only."],
@@ -340,6 +341,7 @@ test("invalid legacy payloads fail before submission", async () => {
   await assert.rejects(client.triggerEvolution("writer", { idempotencyKey: "bad" }), /UUID/);
   await assert.rejects(client.listMemories({ window: { axis: "recorded" } }), /requires axis/);
   await assert.rejects(client.correctMemory(fixture.pageAnchor.memory_id, "old", "new"), /correction/);
+  await assert.rejects(client.listMemoryUses("../other"), /memory use/);
   await assert.rejects(client.correctMemory(fixture.pageAnchor.memory_id, "a".repeat(64), "界".repeat(683)), /correction/);
   await assert.rejects(client.forgetMemory("../other"), /deletion/);
   await assert.rejects(client.approveInboxItem("item", ""), /action hash/);
@@ -491,6 +493,9 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
   assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [anchor] });
   assert.equal((await client.listMemories({ sourceTitle: "roadmap" })).items[0].id, item.id);
   const corrected = await client.correctMemory(item.id, item.revision, "Project 绿");
+  assert.deepEqual(await client.listMemoryUses(corrected.id), { items: [], recent_run_limit: 128 });
+  await assert.rejects(client.listMemoryUses(item.id), e => e.status === 404);
+  assert.deepEqual(await client.listMemoryUses(item.id, { history: true }), { items: [], recent_run_limit: 128 });
   assert.deepEqual(await client.correctMemory(item.id, item.revision, "Project 绿"), corrected);
   assert.deepEqual((await client.listMemories()).items, [corrected]);
   assert.deepEqual(await client.listMemoryEvidence(corrected.id), { items: [] });
@@ -498,6 +503,7 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
   assert.deepEqual((await client.listMemories({ sourceTitle: "roadmap" })).items, []);
   assert.equal((await client.listMemories({ history: true, sourceTitle: "roadmap" })).items[0].corrected, true);
   await client.forgetMemory(item.id, { history: true });
+  await assert.rejects(client.listMemoryUses(item.id, { history: true }), e => e.status === 404);
   assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [] });
   assert.deepEqual((await client.listMemories({ history: true, sourceTitle: "roadmap" })).items, []);
   assert.deepEqual((await client.listMemories({ history: true })).items, [corrected]);

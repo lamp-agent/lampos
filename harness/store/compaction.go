@@ -144,7 +144,7 @@ func (c Compactor) Compact(ctx context.Context, s harness.Session, w harness.Win
 		untrusted = w.Summary.DataSource(s) != ""
 	}
 	transientCalls := make(map[string]string)
-	for _, e := range w.Events[:cut] {
+	for _, e := range MaskMemoryScripts(w.Events[:cut], nil) {
 		untrusted = untrusted || e.DataSource(s) != ""
 		var tool json.RawMessage
 		if e.Modality == api.ToolUse {

@@ -135,6 +135,23 @@ Check that `TestMemoryQualityAcrossSessions`, `TestMemoryCitationAcrossMonths`
 and `TestMemoryCorrection/postgres` ran. A skipped database test supplies
 no score.
 
+To check whether the memory shown beside an answer reached the model,
+run the tracing tests with the same disposable database.
+
+```sh
+go test -race -count=1 -v ./gateway ./harness/engine ./harness/store/memstore ./app \
+  -run '^(TestMemoryUses.*|TestStudioAndDiscoveryProxyRoutes)$'
+```
+
+`TestMemoryUsesSignedHTTP` compares each link with the actual final HTTP
+request and the authorized conversation event. It distinguishes automatic
+recall, explicit search, both paths and neither. It checks draft recall,
+other principals, a disabled Agent, archival, rewind, correction and
+forgetting. The model always replies `Checked.`, so answer wording
+cannot identify the fact. The other tests cover clipped or copied input
+and the bounds on recent results. This check measures input attribution
+separately from retrieval quality.
+
 To reproduce the year-long comparison, run the same four test files
 against the parent of the commit that introduced the question set.
 Both sides used PostgreSQL 17.12, pgvector 0.8.7 and Go 1.24.13 under

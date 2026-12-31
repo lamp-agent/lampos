@@ -227,6 +227,7 @@ class TestLamposClient(unittest.TestCase):
             self.assertEqual(client.list_memory_evidence(anchor["memory_id"]), FIXTURE["evidencePage"])
             corrected = client.correct_memory(anchor["memory_id"], "a" * 64, FIXTURE["correctedMemory"]["fact"])
             self.assertEqual(corrected, FIXTURE["correctedMemory"])
+            self.assertEqual(client.list_memory_uses(anchor["memory_id"], history=True), FIXTURE["memoryUses"])
             client.forget_memory(anchor["memory_id"], history=True)
             suite = client.creator.publish_eval_suite("writer", [
                 {"id": "context", "prompt": "Remember project 42.", "followups": ["Use project_name to reply with its name only."],
@@ -382,6 +383,8 @@ class TestLamposClient(unittest.TestCase):
                 client.correct_memory(FIXTURE["pageAnchor"]["memory_id"], "a" * 64, "界" * 683)
             with self.assertRaises(ValueError):
                 client.forget_memory("../other")
+            with self.assertRaises(ValueError):
+                client.list_memory_uses("../other")
             with self.assertRaises(TypeError):
                 client.send_message("s", "Hi", metadata={})
             with self.assertRaises(TypeError):
@@ -497,6 +500,11 @@ class TestLamposClient(unittest.TestCase):
         self.assertEqual(client.listMemoryEvidence(item["id"]), {"items": [anchor]})
         self.assertEqual(client.list_memories(source_title="kickoff")["items"][0]["id"], item["id"])
         corrected = client.correct_memory(item["id"], item["revision"], "Project 绿")
+        self.assertEqual(client.listMemoryUses(corrected["id"]), {"items": [], "recent_run_limit": 128})
+        with self.assertRaises(LamposError) as expired:
+            client.list_memory_uses(item["id"])
+        self.assertEqual(expired.exception.status, 404)
+        self.assertEqual(client.list_memory_uses(item["id"], history=True), {"items": [], "recent_run_limit": 128})
         self.assertEqual(client.correct_memory(item["id"], item["revision"], "Project 绿"), corrected)
         self.assertEqual(client.list_memories()["items"], [corrected])
         self.assertEqual(client.list_memory_evidence(corrected["id"]), {"items": []})
@@ -504,6 +512,9 @@ class TestLamposClient(unittest.TestCase):
         self.assertEqual(client.list_memories(source_title="kickoff")["items"], [])
         self.assertTrue(client.list_memories(history=True, source_title="kickoff")["items"][0]["corrected"])
         client.forget_memory(item["id"], history=True)
+        with self.assertRaises(LamposError) as forgotten:
+            client.list_memory_uses(item["id"], history=True)
+        self.assertEqual(forgotten.exception.status, 404)
         self.assertEqual(client.list_memory_evidence(item["id"]), {"items": []})
         self.assertEqual(client.list_memories(history=True, source_title="kickoff")["items"], [])
         self.assertEqual(client.list_memories(history=True)["items"], [corrected])

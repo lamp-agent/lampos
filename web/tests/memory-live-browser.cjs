@@ -29,10 +29,13 @@ async function main() {
       });
     }
     const handle = "memory-" + randomUUID();
-    async function openStudio(tab) {
+    async function signIn(tab) {
       await tab.goto(origin.href);
       await tab.getByLabel("Workspace handle").fill(handle);
       await tab.getByRole("button", { name: "Enter workspace", exact: true }).click();
+    }
+    async function openStudio(tab) {
+      await signIn(tab);
       await tab.getByRole("button", { name: "Memory Studio", exact: true }).click();
     }
     await openStudio(page);
@@ -96,6 +99,9 @@ async function main() {
     await button("Run Consolidation").click();
     await page.getByText("1 memory consolidated.", { exact: true }).waitFor();
     await current.waitFor();
+    await button("Recent answers").click();
+    await results.getByText(/No recorded matches for this version/).waitFor();
+    await button("Recent answers").click();
     assert.equal(await matching.count(), 1);
     assert.equal(await merged.count(), 0);
     await button("1 source").click();
@@ -188,9 +194,12 @@ async function main() {
     await results.getByText("Indigo is the primary color.").waitFor();
     await button("View replacement").click();
     assert.equal(await updated.evaluate(el => el.closest("li") === document.activeElement), true);
+    await button("View previous version").click();
+    assert.equal(await results.getByText("Corrected", { exact: true }).evaluate(el => el.closest("li") === document.activeElement), true);
     await history.uncheck();
     await matching.first().waitFor({ state: "hidden" });
     await updated.waitFor();
+    assert.equal(await button("View previous version").count(), 0);
     assert.equal(await button("4 sources").count(), 0);
     await history.check();
     await button("Forget version").click();
@@ -230,8 +239,35 @@ async function main() {
     await page.getByText("This memory changed elsewhere. Review the updated list before editing.").waitFor();
     await results.getByText("Launch Wednesday", { exact: true }).waitFor();
     assert.equal(await results.getByText("Launch Tuesday", { exact: true }).count(), 0);
+    // The loopback model echoes the question unchanged. A locator proves
+    // the fact was included even though the answer never mentions Wednesday.
+    await page.setViewportSize({ width: 1440, height: 980 });
+    const chat = await context.newPage();
+    chat.setDefaultTimeout(15000);
+    chat.on("pageerror", error => errors.push(error.message));
+    await signIn(chat);
+    const question = "Launch schedule";
+    await chat.getByLabel("Message", { exact: true }).fill(question);
+    await chat.getByRole("button", { name: "Send message", exact: true }).click();
+    await chat.getByText(question, { exact: true }).nth(1).waitFor();
+    await chat.getByRole("button", { name: "Memory Studio", exact: true }).click();
+    const answer = chat.getByRole("button", { name: "View answer", exact: true });
+    await chat.getByRole("button", { name: "Recent answers", exact: true }).click();
+    await chat.getByText(/Automatic recall · Event 2/).waitFor();
+    await answer.click();
+    await chat.locator(".turn-block.located").getByText(question, { exact: true }).waitFor();
+    await chat.getByRole("button", { name: "Memory Studio", exact: true }).click();
+    await chat.getByRole("button", { name: "Recent answers", exact: true }).click();
+    await answer.waitFor();
+    // The original tab can forget the version while the result is open.
+    await button("Delete").click();
+    await button("Delete memory").click();
+    await results.getByText("Launch Wednesday", { exact: true }).waitFor({ state: "detached" });
+    await answer.click();
+    await chat.getByText("This conversation is no longer available here.").waitFor();
+    await chat.close();
     assert.deepEqual(errors, []);
-    console.log("Memory search, sources, consolidation, concurrent corrections, selective forgetting, local dates, DST, history, mobile layout and deletion passed");
+    console.log("Memory search, sources, answer links, consolidation, concurrent corrections, selective forgetting, local dates, DST, history, mobile layout and deletion passed");
   } catch (err) {
     console.error("Workbench alerts", await page.getByRole("alert").allTextContents());
     throw err;

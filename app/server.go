@@ -257,6 +257,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		"GET /bff/v1/memory/core", "PUT /bff/v1/memory/core", "GET /bff/v1/memory/core/export", "POST /bff/v1/memory/core/import",
 		"GET /bff/v1/memory/items", "POST /bff/v1/memory/items", "DELETE /bff/v1/memory/items/{memory_id}",
 		"POST /bff/v1/memory/items/{memory_id}/correct",
+		"GET /bff/v1/memory/items/{memory_id}/uses",
 		"GET /bff/v1/memory/graph", "POST /bff/v1/memory/consolidate",
 		"GET /bff/v1/memory/evidence", "POST /bff/v1/memory/evidence", "GET /bff/v1/memory/{memory_id}/evidence",
 		"GET /bff/v1/inbox", "GET /bff/v1/inbox/metrics",

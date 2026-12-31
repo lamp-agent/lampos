@@ -58,10 +58,18 @@ func TestCompactionRetainsSourceAcrossSummaryGenerations(t *testing.T) {
 }
 
 func TestCompactionExcludesRevocableMemory(t *testing.T) {
-	for _, name := range []string{"save_memory", "search_memory", "memory_search"} {
+	for _, name := range []string{"save_memory", "search_memory", "memory_search", "run_tool_script"} {
 		t.Run(name, func(t *testing.T) {
 			call, _ := json.Marshal(providers.Message{Role: api.Assistant, ToolCalls: []providers.ToolCall{{ID: "m1", Name: name, Arguments: `{"fact":"revocable-input"}`}}})
 			result, _ := json.Marshal(providers.Message{Role: api.Tool, ToolCallID: "m1", Parts: []providers.Part{{Text: "revocable-output"}}})
+			if name == "run_tool_script" {
+				var receipt map[string]json.RawMessage
+				if err := json.Unmarshal(result, &receipt); err != nil {
+					t.Fatal(err)
+				}
+				receipt["lamp_activity"] = json.RawMessage(`{"private_memory_result":true,"memory_script":{"revision":21}}`)
+				result, _ = json.Marshal(receipt)
+			}
 			w := harness.Window{Head: 4, Events: []harness.SessionEvent{
 				{Seq: 1, Role: api.User, Modality: api.Text, Text: "old"},
 				{Seq: 2, Role: api.Assistant, Modality: api.ToolUse, Tool: call},

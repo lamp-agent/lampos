@@ -78,7 +78,7 @@ node tests/memory-live-browser.cjs
 node tests/automations-live-browser.cjs
 ```
 
-The memory suite checks profile scope, search, local calendar days across a daylight-saving change, superseded facts and deletion. The automation suite saves a temporary configuration through the live BFF. A separate browser fixture checks the Google snapshot form, including over-scoped, revoked and denied accounts. It never contacts Google or schedules a real task.
+The memory suite checks profile scope, search, local calendar days across a daylight-saving change, superseded facts and deletion. It also follows a saved fact to the matching loopback reply and verifies that forgetting it from a second tab disables the link. The automation suite saves a temporary configuration through the live BFF. A separate browser fixture checks the Google snapshot form, including over-scoped, revoked and denied accounts. It never contacts Google or schedules a real task.
 
 For the calendar preparation test, run `npm run build` first. It serves the built page inside Playwright, so it needs no running server or Google account. The test covers permission selection, schedule changes, paused connections and the difference between accepting a proposal and verifying a calendar block.
 

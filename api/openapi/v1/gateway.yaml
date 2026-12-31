@@ -226,6 +226,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1memory~1items'
   '/v1/agent-api/memory/items/{memory_id}':
     $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D'
+  '/v1/agent-api/memory/items/{memory_id}/uses':
+    $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D~1uses'
   '/v1/agent-api/memory/items/{memory_id}/correct':
     $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D~1correct'
   '/v1/agent-api/attachments':

@@ -66,6 +66,7 @@ func (s *runStep) runCode(ctx context.Context, outer providers.ToolCall, defs []
 		return s.toolError(ctx, outer, err)
 	}
 	replay := codeReplay{step: s, outer: outer, journal: journal}
+	var memoryRevision *uint64
 	capabilities := s.h.bindOrdinary(s.session, s.profile, defs)
 	for name, tool := range capabilities {
 		if !slices.Contains(s.c.Offered, name) {
@@ -78,6 +79,9 @@ func (s *runStep) runCode(ctx context.Context, outer providers.ToolCall, defs []
 			}
 			replay.index++
 			raw, err := replay.invoke(callCtx, name, args)
+			if err == nil && (name == "search_memory" || name == "memory_search") {
+				memoryRevision = oldestMemoryRevision(memoryRevision, raw)
+			}
 			// Takeover may visit a cached prefix. Replay its outcomes from the last
 			// committed cursor, including recoverable errors a script caught.
 			if err == nil || errors.Is(err, codemode.ErrTool) || (errors.Is(err, api.ErrInvalid) && !errors.Is(err, errCheckpointIO)) {
@@ -140,11 +144,15 @@ func (s *runStep) runCode(ctx context.Context, outer providers.ToolCall, defs []
 		return err
 	}
 	s.h.recordActivity(ctx, s.profile, outer, raw, replay.used, false)
+	a := receipt(ctx, outer.ID)
+	if a.ScriptMemory != nil {
+		a.ScriptMemory = &store.ScriptMemory{Revision: memoryRevision}
+	}
 	output, err := s.inlineResult(ctx, outer.Name, raw)
 	if err != nil {
 		return err
 	}
-	return s.finishTool(ctx, outer, output, receipt(ctx, outer.ID))
+	return s.finishTool(ctx, outer, output, a)
 }
 
 func codeStoreError(err error) error {

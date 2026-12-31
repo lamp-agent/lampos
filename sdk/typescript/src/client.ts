@@ -26,6 +26,7 @@ import type {
   CallAccess,
   MemoryItem,
   MemoryPage,
+  MemoryUses,
   MemorySearchOptions,
   CreateMemoryEvidenceRequest,
   EvidenceAnchor,
@@ -389,6 +390,15 @@ export class LamposClient {
     }
     const path = this.apiPrefix + "/memory/items" + (params.size ? "?" + params : "");
     return readJSON(await this.rawFetch(path), ["items", "evidence_time_available"]);
+  }
+
+  /** Find final answers whose model request included this version of the fact. */
+  async listMemoryUses(memoryId: string, options: { history?: boolean } = {}): Promise<MemoryUses> {
+    if (!memoryID.test(memoryId) || (options.history !== undefined && typeof options.history !== "boolean")) {
+      throw new TypeError("Invalid memory use lookup");
+    }
+    const path = this.apiPrefix + "/memory/items/" + memoryId + "/uses" + (options.history ? "?history=true" : "");
+    return readJSON(await this.rawFetch(path), ["items", "recent_run_limit"]);
   }
 
   /** Replace the observed version. The previous sources stay with the original fact. */

@@ -38,6 +38,7 @@ from .types import (
     MemoryEvidencePage,
     MemoryItem,
     MemoryPage,
+    MemoryUses,
     MemoryRange,
     MeResponse,
     RewindMode,
@@ -499,6 +500,13 @@ class LamposClient:
         suffix = "?" + urllib.parse.urlencode(params) if params else ""
         return self._request_json(MemoryPage, "GET", f"{self.api_prefix}/memory/items{suffix}")
 
+    def list_memory_uses(self, memory_id: str, *, history: bool = False) -> MemoryUses:
+        """Find final answers whose model request included this version of the fact."""
+        if not _MEMORY_ID.fullmatch(memory_id) or type(history) is not bool:
+            raise ValueError("Invalid memory use lookup")
+        path = f"{self.api_prefix}/memory/items/{memory_id}/uses" + ("?history=true" if history else "")
+        return self._request_json(MemoryUses, "GET", path)
+
     def correct_memory(self, memory_id: str, expected_revision: str, fact: str) -> MemoryItem:
         """Replace the observed version. The previous sources stay with the original fact."""
         if (not _MEMORY_ID.fullmatch(memory_id) or not _MEMORY_REVISION.fullmatch(expected_revision)
@@ -627,6 +635,7 @@ class LamposClient:
     createMemoryEvidence = create_memory_evidence
     listMemoryEvidence = list_memory_evidence
     correctMemory = correct_memory
+    listMemoryUses = list_memory_uses
     forgetMemory = forget_memory
 
     def connector_catalog(self) -> ConnectorCatalog:

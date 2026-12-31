@@ -308,6 +308,9 @@ func (s *runStep) finishToolStep(ctx context.Context, c providers.ToolCall, outp
 	}
 	status := RuntimeEvent{Type: "tool.result", Step: s.c.ModelStep, CallID: c.ID, ToolName: c.Name, Result: output}
 	status.OutputArtifact = s.outputArtifact
+	if a.PrivateMemoryResult {
+		status.Result, status.OutputArtifact = privateMemoryResult(), ""
+	}
 	s.clearInteraction()
 	s.c.EffectiveArgs = ""
 	s.c.EffectiveInnerArgs = ""

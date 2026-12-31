@@ -303,6 +303,8 @@ func TestMemoryCorrectionOwnerOnly(t *testing.T) {
 		path := items + "/" + created.ID
 		call("POST", path+"/correct", `{"expected_revision":"`+created.Revision+`","fact":"No change allowed"}`, 403)
 		call("GET", items+"?source_title=private", "", 403)
+		call("GET", path+"/uses", "", 403)
+		call("GET", path+"/uses?history=true", "", 403)
 		call("DELETE", path+"?history=true", "", 403)
 		got := studioJSON[studioPage](t, call("GET", items, "", 200))
 		if len(got.Items) != 1 || got.Items[0].Fact != created.Fact {

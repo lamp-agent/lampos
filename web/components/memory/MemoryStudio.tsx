@@ -7,16 +7,18 @@ import { StudioHeader } from "../workbench/StudioHeader";
 import { Icon } from "../workbench/Symbol";
 import { CoreProfile } from "./CoreProfile";
 import { MemoryGraph } from "./MemoryGraph";
+import type { InspectMemory } from "./MemoryUses";
 import { applyTime, initialTime, kindLabels, MemoryCard, MemoryTimeline, type Kind, type MemoryItem, type Scope } from "./MemoryTimeline";
 import "./memory.css";
 
 type AgentOption = { id: string; label: string };
 const filters = [["", "All"], ["SEMANTIC", "Semantic"], ["PROCEDURAL", "Procedural"]] as const;
 
-export function MemoryStudio({ bindings, definitions, onDock }: {
+export function MemoryStudio({ bindings, definitions, onDock, onInspect }: {
   bindings: AgentBinding[];
   definitions: AgentDefinition[];
   onDock: () => void;
+  onInspect: InspectMemory;
 }) {
   const [revision, setRevision] = useState(0);
   const [consolidating, setConsolidating] = useState(false);
@@ -59,7 +61,7 @@ export function MemoryStudio({ bindings, definitions, onDock }: {
       <div className="studio-content memory-content">
         <div className="memory-columns">
           <CoreProfile agents={agents} notify={notify} />
-          <MemoryBank agents={agents} revision={revision} onChange={refreshMemory} notify={notify} />
+          <MemoryBank agents={agents} revision={revision} onChange={refreshMemory} notify={notify} onInspect={onInspect} />
         </div>
         <MemoryGraph revision={revision} consolidating={consolidating} onConsolidate={() => void consolidate()} consolidationError={problem} />
       </div>
@@ -70,8 +72,9 @@ export function MemoryStudio({ bindings, definitions, onDock }: {
   );
 }
 
-function MemoryBank({ agents, revision, onChange, notify }: {
+function MemoryBank({ agents, revision, onChange, notify, onInspect }: {
   agents: AgentOption[];
+  onInspect: InspectMemory;
   revision: number;
   onChange: () => void;
   notify: (message: string) => void;
@@ -203,7 +206,8 @@ function MemoryBank({ agents, revision, onChange, notify }: {
         ) : items.length ? (
           <ul>
             {items.map(item => (
-              <MemoryCard key={item.id} item={item} saving={saving} remove={remove} correct={correct}
+              <MemoryCard key={item.id} item={item} saving={saving} remove={remove} correct={correct} onInspect={onInspect}
+                previousID={items.find(prior => prior.corrected && prior.superseded_by_id === item.id)?.id}
                 replacementVisible={!!item.superseded_by_id && items.some(next => next.id === item.superseded_by_id)} />
             ))}
             {items.length >= 50 && <li className="memory-limit">Showing the first 50 results. Narrow the query or date range to find older memories.</li>}

@@ -235,6 +235,20 @@ export interface MemoryPage {
   evidence_time_available: boolean;
 }
 
+export interface MemoryUse {
+  run_id: string;
+  session_id: string;
+  agent_id: string;
+  answer_seq: number;
+  answered_at: string;
+  via: "automatic" | "search" | "both";
+}
+
+export interface MemoryUses {
+  items: MemoryUse[];
+  recent_run_limit: number;
+}
+
 export type CreateMemoryEvidenceRequest = {
   memory_id: string;
   artifact_uri: string;

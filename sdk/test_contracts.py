@@ -470,7 +470,10 @@ def verify_contracts():
         raise AssertionError("Update both SDKs to handle the published batch review states")
     shared = {"/memory/items", "/triggers", "/triggers/{trigger_id}", "/triggers/{trigger_id}/events"}
     correction = "/memory/items/{memory_id}/correct"
-    shared.update({correction, "/memory/items/{memory_id}"})
+    uses = "/memory/items/{memory_id}/uses"
+    shared.update({correction, uses, "/memory/items/{memory_id}"})
+    if agent["paths"][uses]["get"].get("security") != [{"bearer": []}]:
+        raise AssertionError("Only the personal owner can inspect memory use")
     if agent["paths"][correction]["post"].get("security") != [{"bearer": []}]:
         raise AssertionError("Only the personal owner can correct a memory")
     shared.update(verify_inbox_and_evidence(agent, fixtures))

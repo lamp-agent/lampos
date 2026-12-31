@@ -12,6 +12,8 @@ import (
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/builtins"
+	"github.com/lamp-agent/lampos/harness/memory"
+	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
@@ -46,15 +48,17 @@ type SkillLease struct {
 }
 
 type activity struct {
-	sourceSeq       uint64
-	UntrustedSource string                      `json:"untrusted_source,omitempty"`
-	VerifiedTool    string                      `json:"verified_tool,omitempty"`
-	LeaseTTL        int                         `json:"lease_ttl_turns,omitempty"`
-	Loaded          []string                    `json:"loaded,omitempty"`
-	SkillMounts     map[string]api.MountedSkill `json:"skill_mounts,omitempty"`
-	Unloaded        []string                    `json:"unloaded,omitempty"`
-	Used            []string                    `json:"used,omitempty"`
-	Mounted         []string                    `json:"mounted,omitempty"`
+	sourceSeq           uint64
+	UntrustedSource     string                      `json:"untrusted_source,omitempty"`
+	VerifiedTool        string                      `json:"verified_tool,omitempty"`
+	PrivateMemoryResult bool                        `json:"private_memory_result,omitempty"`
+	ScriptMemory        *store.ScriptMemory         `json:"memory_script,omitempty"`
+	LeaseTTL            int                         `json:"lease_ttl_turns,omitempty"`
+	Loaded              []string                    `json:"loaded,omitempty"`
+	SkillMounts         map[string]api.MountedSkill `json:"skill_mounts,omitempty"`
+	Unloaded            []string                    `json:"unloaded,omitempty"`
+	Used                []string                    `json:"used,omitempty"`
+	Mounted             []string                    `json:"mounted,omitempty"`
 }
 
 type viewState struct {
@@ -317,6 +321,13 @@ func (h *DynamicHarness) recordActivity(ctx context.Context, p HarnessProfile, c
 	}
 	// This marker is derived from the dispatch outcome, never the tool body.
 	a.VerifiedTool = ""
+	// Replayed inner calls use the same host-side record as fresh work.
+	// Privacy survives the loss of workflow verification in tainted turns.
+	a.ScriptMemory = nil
+	if c.Name == "run_tool_script" && slices.ContainsFunc(used, memory.PrivateTool) {
+		a.ScriptMemory = &store.ScriptMemory{}
+	}
+	a.PrivateMemoryResult = memory.PrivateTool(c.Name) || a.ScriptMemory != nil
 	if verified {
 		a.VerifiedTool = c.Name
 	}
@@ -330,7 +341,7 @@ func (h *DynamicHarness) recordActivity(ctx context.Context, p HarnessProfile, c
 			}
 		}
 	}
-	if a.VerifiedTool != "" || len(a.Loaded)+len(a.Used)+len(a.Mounted)+len(a.Unloaded) > 0 {
+	if a.VerifiedTool != "" || a.PrivateMemoryResult || len(a.Loaded)+len(a.Used)+len(a.Mounted)+len(a.Unloaded) > 0 {
 		if p.scoped && len(a.Loaded)+len(a.Used) > 0 {
 			a.SkillMounts = make(map[string]api.MountedSkill)
 			for _, names := range [][]string{a.Loaded, a.Used} {

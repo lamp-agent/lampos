@@ -167,7 +167,13 @@ anchor = client.create_memory_evidence({
     "page_number": 3, "quote_excerpt": "Launch in April",
 })
 sources = client.list_memory_evidence(memory_id)["items"]
+answers = client.list_memory_uses(memory_id)["items"]
 ```
+
+Each answer points to a session and an `answer_seq` where the final model
+request included this version. To inspect a previous version after a
+correction, use `client.list_memory_uses(previous_id, history=True)`. A
+forgotten version returns HTTP 404.
 
 For `image_region`, pass normalized `bbox_json` coordinates as `[x, y, width, height]`. For `audio_video_span`, supply `start_ms` and `end_ms`. An `artifact_chunk` needs only the source reference, digest, memory ID and modality. Forgetting the memory hides its sources.
 

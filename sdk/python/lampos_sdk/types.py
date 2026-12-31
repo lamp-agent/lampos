@@ -203,6 +203,20 @@ class MemoryPage(TypedDict):
     evidence_time_available: bool
 
 
+class MemoryUse(TypedDict):
+    run_id: str
+    session_id: str
+    agent_id: str
+    answer_seq: int
+    answered_at: str
+    via: Literal["automatic", "search", "both"]
+
+
+class MemoryUses(TypedDict):
+    items: list[MemoryUse]
+    recent_run_limit: int
+
+
 class _EvidenceSource(TypedDict):
     memory_id: str
     modality: Literal["document_page", "image_region", "audio_video_span", "artifact_chunk"]

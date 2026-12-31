@@ -195,6 +195,22 @@ paths:
       responses:
         '204': {description: Memory forgotten.}
         default: {$ref: '#/components/responses/Error'}
+  '/memory/items/{memory_id}/uses':
+    get:
+      operationId: listMemoryUses
+      summary: Find recent personal answers that received this fact
+      description: Returns up to ten authorized final answers among the owner's last 128 completed personal turns. A receipt identifies intact memory supplied in the final model request. It does not imply a causal influence on the answer. Set history=true to inspect the ID of a superseded version. Deleted versions are unavailable.
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: memory_id, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: history, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Most recent visible answer locators, with no conversation content.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryUses'}}}
+        '403': {description: Personal owner access required.}
+        '404': {description: No visible memory with this ID.}
+        default: {$ref: '#/components/responses/Error'}
   '/memory/items/{memory_id}/correct':
     post:
       operationId: correctMemoryItem
@@ -2691,6 +2707,24 @@ components:
       properties:
         expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
         fact: {type: string, minLength: 1, maxLength: 2048, description: Nonblank replacement of at most 2048 UTF-8 bytes.}
+    MemoryUse:
+      type: object
+      additionalProperties: false
+      required: [run_id, session_id, agent_id, answer_seq, answered_at, via]
+      properties:
+        run_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        answer_seq: {type: integer, minimum: 1, description: Canonical session history sequence of the final answer.}
+        answered_at: {type: string, format: date-time}
+        via: {type: string, enum: [automatic, search, both]}
+    MemoryUses:
+      type: object
+      additionalProperties: false
+      required: [items, recent_run_limit]
+      properties:
+        items: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/MemoryUse'}}
+        recent_run_limit: {type: integer, minimum: 1}
     MemoryPage:
       type: object
       required: [items, evidence_time_available]

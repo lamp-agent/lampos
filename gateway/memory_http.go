@@ -127,6 +127,7 @@ func (s *service) mountMemoryStudio(mux *http.ServeMux) {
 		"GET /items":                      "list_items",
 		"POST /items":                     "create_item",
 		"POST /items/{memory_id}/correct": "correct_item",
+		"GET /items/{memory_id}/uses":     "list_uses",
 		"DELETE /items/{memory_id}":       "delete_item",
 		"GET /graph":                      "graph",
 		"POST /consolidate":               "consolidate",
@@ -184,7 +185,7 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 		}
 	case "create_evidence", "list_evidence":
 		err = q.readEvidence(w, r, params)
-	case "delete_item":
+	case "delete_item", "list_uses":
 		q.ID = r.PathValue("memory_id")
 		if len(params) > 0 {
 			if len(params) != 1 || len(params["history"]) != 1 || (params.Get("history") != "true" && params.Get("history") != "false") {
@@ -323,6 +324,14 @@ func (s *service) applyMemoryStudio(ctx context.Context, q memoryStudioRequest) 
 		return s.studioCore(ctx, mem, q)
 	case "list_items":
 		return s.studioList(ctx, mem, q)
+	case "list_uses":
+		if strings.HasPrefix(q.Owner.TenantID, "app.") {
+			return nil, api.ErrForbidden
+		}
+		if s.db != nil {
+			return store.NewPostgres(s.db).ListMemoryUses(ctx, q.Owner, q.ID, q.History)
+		}
+		return mem.ListMemoryUses(ctx, q.Owner, q.ID, q.History)
 	case "create_item":
 		return s.studioCreate(ctx, mem, q.Owner, q.Item)
 	case "correct_item":

@@ -25,6 +25,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1memory~1items'
   '/memory/items/{memory_id}':
     $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D'
+  '/memory/items/{memory_id}/uses':
+    $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D~1uses'
   '/memory/items/{memory_id}/correct':
     $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D~1correct'
   '/triggers':

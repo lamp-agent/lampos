@@ -34,7 +34,8 @@ attachments stay on their original versions. Matching active copies in
 that scope close under the same consolidation rule described below.
 
 Enable **Include superseded memories** to see earlier versions. **View
-replacement** moves between versions in the same result set. **Forget
+previous version** and **View replacement** move between corrected facts
+in the same result set. **Forget
 version** removes that version, its sources and its consolidated copies
 from recall and history. The current fact remains available. Deleting the
 current fact also preserves independently corrected earlier versions.
@@ -56,6 +57,41 @@ remains active. On HTTP 409, read the latest version before editing again.
 `DELETE /v1/agent-api/memory/items/{memory_id}?history=true` requires the
 exact ID of a previous owner-corrected version. Omitting `history` targets
 an active ID. Each request operates on a single version and its duplicates.
+
+## Trace a fact to a reply
+
+In Memory Studio, open **Conversation evidence** on a saved fact and choose
+**View source** to revisit the message it came from. Manual entries can
+have no conversation source. **Recent answers** shows when an Agent
+received this version through automatic recall, a memory search or both.
+**View answer** jumps to the exact reply. The model may have ignored a
+fact it received. Correct or delete the version on the same card.
+
+Personal clients can use
+`GET /v1/agent-api/memory/items/{memory_id}/uses`. Each item includes
+`session_id`, `run_id`, `agent_id`, `answer_seq`, `answered_at` and `via`.
+Fetch the conversation separately with the owner's current access.
+Use `?history=true` with the earlier ID to inspect a superseded fact.
+Correction does not transfer prior use to a new version. Forgetting hides
+the version and its links, while the original chat stays in its session.
+
+This view checks up to 128 recently completed user turns and shows the ten
+most recent accessible matches. It covers personal text replies committed
+after tracking was enabled. Archived tasks, answers outside the active
+branch, revoked Agent access, calls, scheduled runs and business chats
+are excluded. There is no inference from matching words in older chats.
+
+Each committed final answer can reference up to 64 distinct fact versions.
+The private receipt stores IDs, content revisions and delivery paths. A
+fact qualifies only when its complete, authorized note or verified search
+result survives final context trimming. Draft ranks, earlier model steps,
+clipped rows and expired tool results supply no references.
+
+Public conversation history keeps memory tool names and call IDs while
+hiding arguments and inline results. Code Mode script arguments are
+private, and successful nested memory calls also mark the script's
+result private. These controls leave the owner's messages, the assistant's
+replies and the original internal execution records intact.
 
 ## Consolidation
 

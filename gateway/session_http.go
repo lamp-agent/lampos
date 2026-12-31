@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 )
@@ -197,12 +198,13 @@ func (s *service) history(w http.ResponseWriter, r *http.Request, owner api.Scop
 
 func publicEvents(events []harness.SessionEvent) []eventInfo {
 	out := make([]eventInfo, 0, len(events))
+	tools := make(memory.ToolHistory)
 	for _, e := range events {
 		item := eventInfo{SourceSessionID: e.SourceSessionID,
 			Participant: e.Participant, ExternalMessageID: e.ExternalMessageID, BotHopCount: e.BotHopCount,
 			ID: e.ID, SessionID: e.SessionID, Seq: e.Seq, Coverage: e.CoveredThrough,
 			InputTokens: e.InputTokens, OutputTokens: e.OutputTokens, CachedPromptTokens: e.CachedPromptTokens,
-			Role: e.Role, Modality: e.Modality, Subtype: e.Subtype, Text: e.Text, Tool: e.Tool,
+			Role: e.Role, Modality: e.Modality, Subtype: e.Subtype, Text: e.Text, Tool: tools.Project(e),
 		}
 		// Final assistant metadata contains private execution provenance used by
 		// the authenticated harvester. Public messages expose only tool receipts.

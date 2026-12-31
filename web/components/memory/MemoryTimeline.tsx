@@ -2,6 +2,7 @@ import { useState } from "react";
 import { agentName } from "../../lib/agents";
 import { Icon } from "../workbench/Symbol";
 import { MemoryEvidence } from "./MemoryEvidence";
+import { MemoryLink, MemoryUses, type InspectMemory } from "./MemoryUses";
 
 export type Kind = "SEMANTIC" | "PROCEDURAL";
 export type Scope = "USER_GLOBAL" | "AGENT_SCOPED";
@@ -112,8 +113,10 @@ function stamp(date: string) {
   return <time dateTime={date} title={date}>{new Date(date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>;
 }
 
-export function MemoryCard({ item, saving, remove, correct, replacementVisible }: {
+export function MemoryCard({ item, saving, remove, correct, previousID, replacementVisible, onInspect }: {
   item: MemoryItem;
+  onInspect: InspectMemory;
+  previousID?: string;
   saving?: string;
   replacementVisible: boolean;
   remove: (id: string, historical: boolean) => Promise<void>;
@@ -122,9 +125,15 @@ export function MemoryCard({ item, saving, remove, correct, replacementVisible }
   const [confirm, setConfirm] = useState(false);
   const [draft, setDraft] = useState<string>();
   const { evidence, superseded_at: ended } = item;
+  const usesPath = "/memory/items/" + encodeURIComponent(item.id) + "/uses" + (ended ? "?history=true" : "");
   const text = draft?.trim() ?? "";
   const overLimit = new TextEncoder().encode(text).byteLength > 2048;
   const canSave = !!text && !overLimit && !text.includes("\0") && text !== item.fact && !saving;
+  function locate(id?: string) {
+    const card = document.getElementById("memory-version-" + id);
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest" });
+  }
   return (
     <li className="memory-card" id={"memory-version-" + item.id} data-history={!!ended} tabIndex={-1}>
       <div className="memory-card-meta">
@@ -157,6 +166,8 @@ export function MemoryCard({ item, saving, remove, correct, replacementVisible }
         {item.ingested_at && <span>Recorded {stamp(item.ingested_at)}</span>}
       </div>
       {(!ended || !!item.evidence_count) && <MemoryEvidence memoryID={item.id} count={item.evidence_count ?? 0} readOnly={!!ended} />}
+      {!saving && !confirm && draft === undefined &&
+        <MemoryUses key={usesPath + item.revision} path={usesPath} onInspect={onInspect} />}
       <div className="memory-card-footer">
         <span className="memory-salience"><meter min={0} max={10} value={item.salience} aria-label="Memory salience" /><span>{item.salience}/10</span></span>
         {evidence ? (
@@ -164,14 +175,13 @@ export function MemoryCard({ item, saving, remove, correct, replacementVisible }
             <summary>Conversation evidence</summary>
             <p>Session <code>{evidence.session_id}</code></p>
             <p>Events {evidence.start_seq}–{evidence.end_seq}</p>
+            {!saving && !confirm && draft === undefined &&
+              <MemoryLink path={usesPath} session={evidence.session_id} seq={evidence.start_seq} onInspect={onInspect} />}
           </details>
         ) : <span>No linked conversation</span>}
         {!confirm && draft === undefined && <div className="memory-actions">
-          {replacementVisible && <button type="button" className="studio-button" onClick={() => {
-            const next = document.getElementById("memory-version-" + item.superseded_by_id);
-            next?.focus({ preventScroll: true });
-            next?.scrollIntoView({ block: "nearest" });
-          }}>View replacement</button>}
+          {previousID && <button type="button" className="studio-button" onClick={() => locate(previousID)}>View previous version</button>}
+          {replacementVisible && <button type="button" className="studio-button" onClick={() => locate(item.superseded_by_id)}>View replacement</button>}
           {!ended && item.revision && <button className="studio-button" type="button" disabled={!!saving}
             onClick={() => setDraft(item.fact)}>Correct</button>}
           {(!ended || item.corrected) && <button className="studio-button" data-variant="danger" type="button" disabled={!!saving} onClick={() => setConfirm(true)}>

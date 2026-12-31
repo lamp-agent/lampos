@@ -31,6 +31,9 @@ type Message struct {
 	// accepted from a model or emitted on the provider wire.
 	UntrustedSource string         `json:"-"`
 	TrustLevel      api.TrustLevel `json:"-"`
+	// ProjectionTag links one private runtime observation across context
+	// trimming. It is cleared at the model boundary and never serialized.
+	ProjectionTag uint32 `json:"-"`
 }
 
 func (m Message) StartsUserTurn() bool { return m.Role == api.User && !m.ContinuesTurn }

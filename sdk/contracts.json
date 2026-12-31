@@ -621,6 +621,10 @@
       "status": 200, "response": "correctedMemory"
     },
     {
+      "path": "/memory/items/{memory_id}/uses", "method": "GET", "query": "?history=true",
+      "memory_id": "51000000-0000-4000-8000-000000000001", "status": 200, "response": "memoryUses"
+    },
+    {
       "path": "/memory/items/{memory_id}", "method": "DELETE", "query": "?history=true",
       "memory_id": "51000000-0000-4000-8000-000000000001", "status": 204
     },
@@ -740,6 +744,13 @@
     }
   },
   "trial": {"baseline_runs": 0, "candidate_runs": 0, "archived": false},
+  "memoryUses": {
+    "items": [{
+      "run_id": "20000000-0000-4000-8000-000000000002", "session_id": "10000000-0000-4000-8000-000000000001",
+      "agent_id": "writer", "answer_seq": 4, "answered_at": "2026-01-04T15:00:00Z", "via": "both"
+    }],
+    "recent_run_limit": 128
+  },
   "correctedMemory": {
     "id": "51000000-0000-4000-8000-000000000002", "scope": "USER_GLOBAL", "agent_id": "",
     "kind": "SEMANTIC", "fact": "Project 蓝 launches in May", "salience": 5,
