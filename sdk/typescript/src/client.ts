@@ -24,6 +24,7 @@ import type {
   TimelineOperation,
   CallOptions,
   CallAccess,
+  MemoryItem,
   MemoryPage,
   MemorySearchOptions,
   CreateMemoryEvidenceRequest,
@@ -43,6 +44,9 @@ import type {
 } from "./types.js";
 
 const terminalStatuses = new Set(["COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"]);
+
+const memoryID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const memoryRevision = /^[0-9a-f]{64}$/;
 
 function preconditions(opts: TimelinePreconditions) {
   return {
@@ -372,6 +376,7 @@ export class LamposClient {
   async listMemories(options: MemorySearchOptions = {}): Promise<MemoryPage> {
     const params = new URLSearchParams();
     if (options.query) params.set("q", options.query);
+    if (options.sourceTitle !== undefined) params.set("source_title", options.sourceTitle);
     if (options.kind) params.set("kind", options.kind);
     if (options.history) params.set("history", "true");
     if (options.limit !== undefined) params.set("limit", String(options.limit));
@@ -384,6 +389,32 @@ export class LamposClient {
     }
     const path = this.apiPrefix + "/memory/items" + (params.size ? "?" + params : "");
     return readJSON(await this.rawFetch(path), ["items", "evidence_time_available"]);
+  }
+
+  /** Replace the observed version. The previous sources stay with the original fact. */
+  async correctMemory(memoryId: string, expectedRevision: string, fact: string): Promise<MemoryItem> {
+    if (!memoryID.test(memoryId) || !memoryRevision.test(expectedRevision) || !fact.trim() ||
+        /[\0\ud800-\udfff]/u.test(fact) || new TextEncoder().encode(fact).length > 2048) {
+      throw new TypeError("Invalid memory correction");
+    }
+    const item = await this.post<MemoryItem>(`${this.apiPrefix}/memory/items/${memoryId}/correct`, {
+      expected_revision: expectedRevision, fact,
+    });
+    if (!memoryID.test(item.id) || item.id === memoryId || !memoryRevision.test(item.revision ?? "") ||
+        item.fact !== fact || item.superseded_at || item.merged || item.corrected) {
+      throw new LamposError(502, "Invalid memory correction receipt", "invalid_response");
+    }
+    return item;
+  }
+
+  /** Set history only for the ID of a previous owner-corrected version. */
+  async forgetMemory(memoryId: string, options: { history?: boolean } = {}): Promise<void> {
+    if (!memoryID.test(memoryId) || (options.history !== undefined && typeof options.history !== "boolean")) {
+      throw new TypeError("Invalid memory deletion");
+    }
+    const path = `${this.apiPrefix}/memory/items/${memoryId}` + (options.history ? "?history=true" : "");
+    const result = await this.rawFetch(path, { method: "DELETE" });
+    if (result.status !== 204) throw new LamposError(502, "Expected a memory deletion receipt", "invalid_response");
   }
 
   async createMemoryEvidence(request: CreateMemoryEvidenceRequest): Promise<EvidenceAnchor> {

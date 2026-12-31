@@ -25,7 +25,7 @@ func (p Postgres) HasVectors(ctx context.Context, s harness.Session, global, his
  SELECT EXISTS(SELECT 1 FROM memories m JOIN owner ON m.dot_id=owner.dot_id
  WHERE m.forgotten_at IS NULL AND m.embedding IS NOT NULL AND ($7 OR m.superseded_at IS NULL) AND `+memoryVisibility+`)
  OR EXISTS (SELECT 1 FROM memory_entities m JOIN owner ON m.dot_id=owner.dot_id
- JOIN memory_entity_vectors v ON v.entity_id=m.id WHERE `+memoryVisibility+` AND `+retainedEntity+`)`,
+ JOIN memory_entity_vectors v ON v.entity_id=m.id WHERE `+memoryVisibility+` AND `+entityMetadataCurrent+`)`,
 		append(scopeArgs(s, global), history, s.DotID)...).Scan(&present)
 	return present, err
 }
@@ -303,7 +303,11 @@ func (p Postgres) HybridSearch(ctx context.Context, s harness.Session, global bo
 	if err != nil {
 		return nil, err
 	}
-	if err := loadCitations(ctx, tx, s.Owner, facts, graph); err != nil {
+	citationText := q.GraphText
+	if citationText == "" {
+		citationText = q.Text
+	}
+	if err := loadCitations(ctx, tx, s.Owner, citationText, facts, graph); err != nil {
 		return nil, err
 	}
 	// A configured model may be slow. Keep its network call outside the

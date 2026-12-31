@@ -205,6 +205,7 @@ export interface MemoryRange {
 
 export interface MemorySearchOptions {
   query?: string;
+  sourceTitle?: string;
   kind?: "SEMANTIC" | "PROCEDURAL";
   history?: boolean;
   limit?: number;
@@ -222,6 +223,10 @@ export interface MemoryItem {
   ingested_at: string | null;
   superseded_at?: string;
   merged?: boolean;
+  revision?: string;
+  corrected?: boolean;
+  superseded_by_id?: string;
+  evidence_count?: number;
   evidence?: { session_id: string; start_seq: number; end_seq: number };
 }
 

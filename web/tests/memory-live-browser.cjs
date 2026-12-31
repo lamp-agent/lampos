@@ -13,7 +13,8 @@ function loopback(value) {
 async function main() {
   const origin = loopback(process.env.LAMP_WORKBENCH_TEST_URL || "http://127.0.0.1:3000");
   const browser = await chromium.launch({ channel: process.env.LAMP_UI_BROWSER_CHANNEL || "chrome" });
-  const page = await browser.newPage({ timezoneId: "America/New_York", viewport: { width: 1440, height: 980 } });
+  const context = await browser.newContext({ timezoneId: "America/New_York", viewport: { width: 1440, height: 980 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const button = name => page.getByRole("button", { name, exact: true });
   const errors = [];
@@ -21,16 +22,20 @@ async function main() {
   try {
     if (process.env.LAMP_MEMORY_BFF_URL) {
       const upstream = loopback(process.env.LAMP_MEMORY_BFF_URL);
-      await page.route(origin.origin + "/bff/v1/**", route => {
+      await context.route(origin.origin + "/bff/v1/**", route => {
         const target = new URL(route.request().url());
         target.host = upstream.host;
         return route.continue({ url: target.href });
       });
     }
-    await page.goto(origin.href);
-    await page.getByLabel("Workspace handle").fill("memory-" + randomUUID());
-    await button("Enter workspace").click();
-    await button("Memory Studio").click();
+    const handle = "memory-" + randomUUID();
+    async function openStudio(tab) {
+      await tab.goto(origin.href);
+      await tab.getByLabel("Workspace handle").fill(handle);
+      await tab.getByRole("button", { name: "Enter workspace", exact: true }).click();
+      await tab.getByRole("button", { name: "Memory Studio", exact: true }).click();
+    }
+    await openStudio(page);
     const profile = page.getByLabel("Profile scope");
     const identity = page.getByRole("textbox", { name: "Identity" });
     await identity.fill("Owner persona");
@@ -42,6 +47,7 @@ async function main() {
     assert.equal(await identity.inputValue(), "Owner persona");
     const results = page.getByRole("region", { name: "Memory results" });
     const search = page.getByLabel("Search memories");
+    const sourceTitle = page.getByRole("searchbox", { name: "Source title", exact: true });
     const current = results.getByText("Current", { exact: true });
     const merged = results.getByText("Merged", { exact: true });
     const history = page.getByLabel("Include superseded memories");
@@ -101,6 +107,11 @@ async function main() {
     await results.getByText(/Left 10% · Top 12.5%/).waitFor();
     await attach("audio_video_span", "Interview", "0:02.125–1:15", { "Start (seconds)": "2.125", "End (seconds)": "75" });
     await attach("artifact_chunk", "Brief", digest.slice(0, 8));
+    await sourceTitle.fill("Indigo is the primary color.");
+    await results.getByText("No matching memories").waitFor();
+    await sourceTitle.fill("dESIGN notes");
+    await current.waitFor();
+    await sourceTitle.clear();
     await search.fill("unrelated");
     await results.getByText("No matching memories").waitFor();
     await search.fill("靛蓝");
@@ -148,6 +159,50 @@ async function main() {
     await button("Delete").click();
     await button("Cancel").click();
     await current.waitFor();
+    const refreshed = page.waitForResponse(res => {
+      const url = new URL(res.url());
+      return url.pathname === "/bff/v1/memory/items" && url.searchParams.get("q") === "Aurora";
+    });
+    await search.fill("Aurora");
+    await refreshed;
+    await button("Correct").click();
+    const editor = page.getByRole("textbox", { name: "Corrected memory", exact: true });
+    assert.equal(await editor.inputValue(), fact);
+    assert.equal(await button("Save correction").isEnabled(), false);
+    await editor.fill("界".repeat(683));
+    await page.getByText("Use up to 2,048 UTF-8 bytes.").waitFor();
+    assert.equal(await button("Save correction").isEnabled(), false);
+    const replacement = "Project Aurora • 翠绿色";
+    await editor.fill(replacement);
+    assert.equal(await results.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+    await button("Save correction").click();
+    const updated = results.getByText(replacement, { exact: true });
+    await updated.waitFor();
+    await results.getByText("Corrected", { exact: true }).waitFor();
+    await merged.waitFor();
+    assert.equal(await matching.count(), 2);
+    assert.equal(await button("Correct").count(), 1);
+    assert.equal(await button("4 sources").count(), 1);
+    await button("4 sources").click();
+    await button("Design notes · Page 8").click();
+    await results.getByText("Indigo is the primary color.").waitFor();
+    await button("View replacement").click();
+    assert.equal(await updated.evaluate(el => el.closest("li") === document.activeElement), true);
+    await history.uncheck();
+    await matching.first().waitFor({ state: "hidden" });
+    await updated.waitFor();
+    assert.equal(await button("4 sources").count(), 0);
+    await history.check();
+    await button("Forget version").click();
+    await button("Forget this version").click();
+    await matching.first().waitFor({ state: "hidden" });
+    await updated.waitFor();
+    assert.equal(await button("4 sources").count(), 0);
+    assert.equal(await merged.count(), 0);
+    await sourceTitle.fill("Design notes");
+    await results.getByText("No matching memories").waitFor();
+    await sourceTitle.clear();
+    await updated.waitFor();
     await button("Delete").click();
     await button("Delete memory").click();
     await results.getByText("No matching memories").waitFor();
@@ -157,8 +212,26 @@ async function main() {
     await results.getByText("Your memory bank is empty").waitFor();
     assert.equal(await history.isChecked(), true);
     assert.equal(await matching.count(), 0);
+    // A second signed-in tab edits the same version while our draft is open.
+    await button("Add Memory").click();
+    await page.getByLabel("Memory text").fill("Launch Monday");
+    await button("Add Memory").click();
+    await button("Correct").click();
+    await editor.fill("Launch Tuesday");
+    const peer = await context.newPage();
+    peer.on("pageerror", error => errors.push(error.message));
+    await openStudio(peer);
+    await peer.getByRole("button", { name: "Correct", exact: true }).click();
+    await peer.getByRole("textbox", { name: "Corrected memory" }).fill("Launch Wednesday");
+    await peer.getByRole("button", { name: "Save correction", exact: true }).click();
+    await peer.getByText("Launch Wednesday", { exact: true }).waitFor();
+    await peer.close();
+    await button("Save correction").click();
+    await page.getByText("This memory changed elsewhere. Review the updated list before editing.").waitFor();
+    await results.getByText("Launch Wednesday", { exact: true }).waitFor();
+    assert.equal(await results.getByText("Launch Tuesday", { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
-    console.log("Memory search, evidence, consolidation, local dates, DST, history, mobile layout and deletion passed");
+    console.log("Memory search, sources, consolidation, concurrent corrections, selective forgetting, local dates, DST, history, mobile layout and deletion passed");
   } catch (err) {
     console.error("Workbench alerts", await page.getByRole("alert").allTextContents());
     throw err;

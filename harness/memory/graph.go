@@ -24,12 +24,16 @@ const edgeEvidence = `m.forgotten_at IS NULL AND (m.source_memory_id IS NULL OR 
  AND f.scope=m.scope AND f.agent_id IS NOT DISTINCT FROM m.agent_id
  AND f.forgotten_at IS NULL AND ($9 OR f.superseded_at IS NULL)))`
 
-// Older nodes do not record separate provenance for their summary or
-// aliases. A shared endpoint may still have other good edges. Preserve
-// its identity but wait for fresh evidence before using derived metadata.
-const entityMetadataCurrent = `NOT EXISTS (SELECT FROM memory_edges gone
- WHERE gone.dot_id=m.dot_id AND gone.forgotten_at>=m.updated_at
- AND (gone.source_entity_id=m.id OR gone.target_entity_id=m.id))`
+// EntityMetadataCurrentSQL is shared by Studio and graph recall (entity alias
+// m). A shared endpoint may still have other good edges. Preserve its name
+// but wait for fresh evidence before reusing derived metadata or vectors.
+const EntityMetadataCurrentSQL = `NOT EXISTS (SELECT FROM memory_edges gone
+ WHERE gone.dot_id=m.dot_id AND (gone.source_entity_id=m.id OR gone.target_entity_id=m.id)
+ AND (gone.forgotten_at>=m.updated_at OR (gone.invalidated_at>=m.updated_at AND EXISTS (
+   SELECT FROM memories f WHERE f.dot_id=gone.dot_id AND f.id=gone.source_memory_id
+   AND f.retraction_reason IN ('owner_correction','duplicate') AND f.superseded_at IS NOT NULL))))`
+
+const entityMetadataCurrent = EntityMetadataCurrentSQL
 
 const retainedEntity = `(` + entityMetadataCurrent + ` OR EXISTS (SELECT FROM memory_edges kept
  WHERE kept.dot_id=m.dot_id AND kept.forgotten_at IS NULL
@@ -68,7 +72,7 @@ const graphNeighborhood = `WITH owner AS (` + authorized + ` AND s.dot_id=$10),
    SELECT candidate.id FROM owner CROSS JOIN LATERAL (
      SELECT m.id, v.embedding <=> l2_normalize($14::vector)::halfvec AS distance
      FROM memory_entities m JOIN memory_entity_vectors v ON v.entity_id=m.id
-     WHERE m.dot_id=owner.dot_id AND ` + memoryVisibility + ` AND ` + retainedEntity + ` AND $14::vector IS NOT NULL
+     WHERE m.dot_id=owner.dot_id AND ` + memoryVisibility + ` AND ` + entityMetadataCurrent + ` AND $14::vector IS NOT NULL
      ORDER BY distance LIMIT 4
    ) candidate WHERE candidate.distance<0.3 AND NOT EXISTS (SELECT FROM seed_matches WHERE exact)
  ),

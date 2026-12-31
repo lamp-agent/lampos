@@ -92,7 +92,15 @@ type MemoryGraphEdge struct {
 	ValidTo        *time.Time `json:"valid_to,omitempty"`
 }
 
-// StudioMemoryRecord pairs an active memory fact with its salience score.
+// StudioFilter is applied before the result limit in both storage modes.
+type StudioFilter struct {
+	Query, AgentID, Kind, SourceTitle string
+	Limit                             int
+	History                           bool
+	Window                            *harness.MemoryRange
+}
+
+// StudioMemoryRecord pairs a memory fact with its salience and source count.
 type StudioMemoryRecord struct {
 	harness.Memory
 	Salience      int `json:"salience"`

@@ -18,6 +18,9 @@ export interface MemoryItem {
   ingested_at: string | null;
   superseded_at?: string;
   merged?: boolean;
+  revision?: string;
+  corrected?: boolean;
+  superseded_by_id?: string;
   evidence_count?: number;
   evidence?: { session_id: string; start_seq: number; end_seq: number };
 }
@@ -100,7 +103,7 @@ export function MemoryTimeline({ filter, evidenceAvailable, onChange }: {
         <input type="checkbox" checked={filter.history} onChange={event => onChange({ ...filter, history: event.target.checked })} />
         Include superseded memories
       </label>
-      {filter.history && <p>Older versions are read-only. Deleted memories stay hidden.</p>}
+      {filter.history && <p>You can forget a corrected version separately. Deleted memories stay hidden.</p>}
     </div>
   );
 }
@@ -109,21 +112,45 @@ function stamp(date: string) {
   return <time dateTime={date} title={date}>{new Date(date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>;
 }
 
-export function MemoryCard({ item, deleting, remove }: {
+export function MemoryCard({ item, saving, remove, correct, replacementVisible }: {
   item: MemoryItem;
-  deleting?: string;
-  remove: (id: string) => Promise<void>;
+  saving?: string;
+  replacementVisible: boolean;
+  remove: (id: string, historical: boolean) => Promise<void>;
+  correct: (item: MemoryItem, fact: string) => Promise<void>;
 }) {
   const [confirm, setConfirm] = useState(false);
+  const [draft, setDraft] = useState<string>();
   const { evidence, superseded_at: ended } = item;
+  const text = draft?.trim() ?? "";
+  const overLimit = new TextEncoder().encode(text).byteLength > 2048;
+  const canSave = !!text && !overLimit && !text.includes("\0") && text !== item.fact && !saving;
   return (
-    <li className="memory-card" data-history={!!ended}>
+    <li className="memory-card" id={"memory-version-" + item.id} data-history={!!ended} tabIndex={-1}>
       <div className="memory-card-meta">
-        <span className="memory-state">{ended ? item.merged ? "Merged" : "Superseded" : "Current"}</span>
+        <span className="memory-state">{ended ? item.merged ? "Merged" : item.corrected ? "Corrected" : "Superseded" : "Current"}</span>
         <span className="studio-badge">{kindLabels[item.kind]}</span>
         <span className="studio-badge">{item.scope === "AGENT_SCOPED" ? `${agentName(item.agent_id)} · Agent-Scoped` : "User Global"}</span>
       </div>
       <p>{item.fact}</p>
+      {draft !== undefined && !ended && <form className="memory-correction" onSubmit={event => {
+        event.preventDefault();
+        if (canSave) void correct(item, text);
+      }}>
+        <label className="studio-field">
+          <span>Corrected memory</span>
+          <textarea autoFocus rows={3} value={draft} disabled={!!saving} onChange={event => setDraft(event.target.value)} />
+        </label>
+        {overLimit || text.includes("\0") ? <p className="memory-error" role="alert">
+          {overLimit ? "Use up to 2,048 UTF-8 bytes." : "Remove null characters from the memory."}
+        </p> : <p>The previous version, matching copies and their sources will stay in history. The new version keeps the same scope.</p>}
+        <div className="memory-actions">
+          <button className="studio-button" type="button" disabled={!!saving} onClick={() => setDraft(undefined)}>Cancel</button>
+          <button className="studio-button" data-variant="primary" type="submit" disabled={!canSave}>
+            {saving === item.id ? "Saving…" : "Save correction"}
+          </button>
+        </div>
+      </form>}
       <div className="memory-dates">
         <span>Valid from {stamp(item.valid_from)}</span>
         {ended && <span>Superseded {stamp(ended)}</span>}
@@ -139,18 +166,26 @@ export function MemoryCard({ item, deleting, remove }: {
             <p>Events {evidence.start_seq}–{evidence.end_seq}</p>
           </details>
         ) : <span>No linked conversation</span>}
-        {!ended && !confirm && (
-          <button className="studio-button" data-variant="danger" type="button" disabled={Boolean(deleting)} onClick={() => setConfirm(true)}>
-            <Icon name="trash" size={14} /> Delete
-          </button>
-        )}
+        {!confirm && draft === undefined && <div className="memory-actions">
+          {replacementVisible && <button type="button" className="studio-button" onClick={() => {
+            const next = document.getElementById("memory-version-" + item.superseded_by_id);
+            next?.focus({ preventScroll: true });
+            next?.scrollIntoView({ block: "nearest" });
+          }}>View replacement</button>}
+          {!ended && item.revision && <button className="studio-button" type="button" disabled={!!saving}
+            onClick={() => setDraft(item.fact)}>Correct</button>}
+          {(!ended || item.corrected) && <button className="studio-button" data-variant="danger" type="button" disabled={!!saving} onClick={() => setConfirm(true)}>
+            <Icon name="trash" size={14} /> {ended ? "Forget version" : "Delete"}
+          </button>}
+        </div>}
       </div>
-      {!ended && confirm && <div className="memory-remove" role="group" aria-label="Confirm deletion">
-        <p>Delete this memory and any merged copies? Conversation history will stay intact.</p>
+      {confirm && <div className="memory-remove" role="group" aria-label="Confirm deletion">
+        <p>{ended ? "Forget this version, its sources and merged copies? Its replacement and the original conversation will stay intact."
+          : "Delete this memory and any merged copies? Other versions and the original conversation will stay intact."}</p>
         <div className="memory-actions">
-          <button className="studio-button" type="button" disabled={Boolean(deleting)} onClick={() => setConfirm(false)}>Cancel</button>
-          <button className="studio-button" data-variant="danger" type="button" disabled={Boolean(deleting)} onClick={() => void remove(item.id)}>
-            {deleting === item.id ? "Deleting…" : "Delete memory"}
+          <button className="studio-button" type="button" disabled={!!saving} onClick={() => setConfirm(false)}>Cancel</button>
+          <button className="studio-button" data-variant="danger" type="button" disabled={!!saving} onClick={() => void remove(item.id, !!ended)}>
+            {saving === item.id ? "Deleting…" : ended ? "Forget this version" : "Delete memory"}
           </button>
         </div>
       </div>}

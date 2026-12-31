@@ -153,16 +153,22 @@ func (m *Memory) ListFacts(ctx context.Context, owner api.Scope, query, kind str
 // ListFactsRange includes superseded records only on explicit request.
 // Forgotten records are removed from facts and fenced against re-insertion.
 func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kind string, limit int, history bool, window *harness.MemoryRange) ([]contracts.StudioMemoryRecord, error) {
-	if !window.Valid() {
+	return m.ListStudioFacts(ctx, owner, contracts.StudioFilter{Query: query, Kind: kind, Limit: limit, History: history, Window: window})
+}
+
+// ListStudioFacts matches source titles without inspecting URLs or excerpts.
+func (m *Memory) ListStudioFacts(ctx context.Context, owner api.Scope, filter contracts.StudioFilter) ([]contracts.StudioMemoryRecord, error) {
+	if !filter.Window.Valid() || filter.AgentID != "" && !api.ValidAgentID(filter.AgentID) {
 		return nil, api.ErrInvalid
 	}
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
-	normKind, err := normalizeStudioKind(kind)
+	normKind, err := normalizeStudioKind(filter.Kind)
 	if err != nil {
 		return nil, err
 	}
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
@@ -170,12 +176,13 @@ func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	title := strings.ToLower(strings.TrimSpace(filter.SourceTitle))
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]contracts.StudioMemoryRecord, 0)
 	for _, f := range m.facts {
-		if f.Owner != owner || (!history && f.SupersededAt != nil) || !matchMemoryTime(f, window) {
+		if f.Owner != owner || filter.AgentID != "" && f.AgentID != filter.AgentID || (!filter.History && f.SupersededAt != nil) || !matchMemoryTime(f, filter.Window) {
 			continue
 		}
 		f.Kind = storedStudioKind(f.Kind)
@@ -184,6 +191,14 @@ func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kin
 		}
 		if q != "" && !strings.Contains(strings.ToLower(f.Fact), q) && !strings.Contains(strings.ToLower(f.AgentID), q) {
 			continue
+		}
+		if title != "" && !slices.ContainsFunc(m.evidenceLocked(owner, f.ID), func(a api.EvidenceAnchor) bool {
+			return strings.Contains(strings.ToLower(a.Title), title)
+		}) {
+			continue
+		}
+		if f.SupersededByID != "" && !sameStudioScope(f, m.facts[f.SupersededByID]) {
+			f.SupersededByID = ""
 		}
 		out = append(out, contracts.StudioMemoryRecord{Memory: f, Salience: m.studioSalienceLocked(f.ID), EvidenceCount: len(m.evidenceLocked(owner, f.ID))})
 	}
@@ -196,7 +211,22 @@ func (m *Memory) ListFactsRange(ctx context.Context, owner api.Scope, query, kin
 	if len(out) > limit {
 		out = out[:limit]
 	}
+	// The original session may have been archived or rewound after the
+	// save. Resolve only this page's source references under current scope.
+	for i := range out {
+		m.checkStudioSourceLocked(&out[i].Memory)
+	}
 	return out, nil
+}
+
+func (m *Memory) checkStudioSourceLocked(f *harness.Memory) {
+	if f.SourceSessionID == "" {
+		return
+	}
+	source, err := m.find(f.Owner, f.SourceSessionID)
+	if err != nil || f.SourceStart == 0 || contracts.CheckFactOrigin(*f, source.session, source.eventPage(f.SourceStart-1, 1)) != nil {
+		f.SourceSessionID, f.SourceStart, f.SourceEnd = "", 0, 0
+	}
 }
 
 // PutFactStudio stores or updates an owner-scoped memory item directly for Memory Studio.
@@ -258,6 +288,15 @@ func (m *Memory) PutFactStudio(ctx context.Context, f harness.Memory, salience i
 // DeleteFact drops the owner's fact and merged copies, fencing stable IDs
 // against replay. Corrections retain their independently queryable history.
 func (m *Memory) DeleteFact(ctx context.Context, owner api.Scope, id string) error {
+	return m.deleteStudioFact(ctx, owner, id, false)
+}
+
+// DeleteCorrectedFact targets only an explicit predecessor, never its successor.
+func (m *Memory) DeleteCorrectedFact(ctx context.Context, owner api.Scope, id string) error {
+	return m.deleteStudioFact(ctx, owner, id, true)
+}
+
+func (m *Memory) deleteStudioFact(ctx context.Context, owner api.Scope, id string, history bool) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
@@ -270,13 +309,13 @@ func (m *Memory) DeleteFact(ctx context.Context, owner api.Scope, id string) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.facts[id]
-	if !ok || f.Owner != owner || f.SupersededAt != nil {
+	if !ok || f.Owner != owner || (f.SupersededAt != nil) != history || history && (f.RetractionReason != "owner_correction" || f.SupersededByID == "") {
 		return contracts.ErrNotFound
 	}
 	st := m.studioStateLocked()
 	copies := make(map[string][]string)
 	for _, other := range m.facts {
-		if other.Owner == owner && other.DotID == f.DotID && other.Scope == f.Scope && other.AgentID == f.AgentID &&
+		if sameStudioScope(f, other) &&
 			other.RetractionReason == "duplicate" && other.SupersededByID != "" {
 			copies[other.SupersededByID] = append(copies[other.SupersededByID], other.ID)
 		}
@@ -448,12 +487,7 @@ func (m *Memory) ConsolidateStudio(ctx context.Context, owner api.Scope) (int, e
 	seen := make(map[factKey]string)
 	consolidated := 0
 	for _, f := range owned {
-		text := strings.Join(strings.Fields(strings.ToLower(f.Fact)), " ")
-		if strings.HasSuffix(text, "。") {
-			text = strings.TrimSuffix(text, "。")
-		} else {
-			text = strings.TrimSuffix(text, ".")
-		}
+		text := studioDuplicateKey(f.Fact)
 		if text == "" {
 			continue
 		}

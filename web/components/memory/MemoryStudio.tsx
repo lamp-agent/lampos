@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { agentName, defaultAgent, type AgentBinding, type AgentDefinition } from "../../lib/agents";
-import { api, errorMessage, jsonBody } from "../../lib/gateway";
+import { api, errorMessage, GatewayError, jsonBody } from "../../lib/gateway";
 import { StudioHeader } from "../workbench/StudioHeader";
 import { Icon } from "../workbench/Symbol";
 import { CoreProfile } from "./CoreProfile";
@@ -78,6 +78,7 @@ function MemoryBank({ agents, revision, onChange, notify }: {
 }) {
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [query, setQuery] = useState("");
+  const [sourceTitle, setSourceTitle] = useState("");
   const [kind, setKind] = useState<Kind | "">("");
   const [time, setTime] = useState(initialTime);
   const [evidenceAvailable, setEvidenceAvailable] = useState(false);
@@ -85,11 +86,14 @@ function MemoryBank({ agents, revision, onChange, notify }: {
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [composer, setComposer] = useState(false);
-  const [deleting, setDeleting] = useState<string>();
+  const [saving, setSaving] = useState<string>();
   const [retry, setRetry] = useState(0);
-  const filtered = !!query.trim() || !!kind || time.preset !== "any";
+  const title = sourceTitle.trim();
+  const filtered = !!query.trim() || !!title || !!kind || time.preset !== "any";
   const params = new URLSearchParams({ q: query.trim(), kind });
-  const problem = applyTime(params, time);
+  if (title) params.set("source_title", title);
+  const problem = new TextEncoder().encode(title).length > 256
+    ? "Use up to 256 UTF-8 bytes for the source title." : applyTime(params, time);
   const search = params.toString();
 
   useEffect(() => {
@@ -111,21 +115,50 @@ function MemoryBank({ agents, revision, onChange, notify }: {
       }).finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-    }, query ? 250 : 0);
+    }, query || title ? 250 : 0);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [query, search, problem, time.history, time.preset, revision, retry]);
+  }, [query, title, search, problem, time.history, time.preset, revision, retry]);
 
-  async function remove(id: string) {
-    setDeleting(id);
+  async function correct(item: MemoryItem, fact: string) {
+    if (!item.revision || item.superseded_at || saving) return;
+    setSaving(item.id);
     setActionError("");
     try {
-      await api<void>("/memory/items/" + encodeURIComponent(id), { method: "DELETE" });
+      const next = await api<MemoryItem>("/memory/items/" + encodeURIComponent(item.id) + "/correct", {
+        ...jsonBody({ expected_revision: item.revision, fact }), redirect: "error",
+      });
+      if (!next.revision || !next.id || next.id === item.id || next.fact !== fact ||
+          next.scope !== item.scope || next.agent_id !== item.agent_id || next.kind !== item.kind || next.superseded_at) {
+        throw new Error("Could not verify this correction. Reload your memories.");
+      }
       onChange();
-      notify("Memory and merged copies removed from recall.");
+      notify("Memory corrected. Previous sources are in history.");
+    } catch (err) {
+      if (err instanceof GatewayError && [404, 409].includes(err.status)) {
+        setActionError("This memory changed elsewhere. Review the updated list before editing.");
+        onChange();
+      } else {
+        setActionError(errorMessage(err));
+      }
+    } finally {
+      setSaving(undefined);
+    }
+  }
+
+  async function remove(id: string, historical: boolean) {
+    if (saving) return;
+    setSaving(id);
+    setActionError("");
+    try {
+      const path = "/memory/items/" + encodeURIComponent(id) + (historical ? "?history=true" : "");
+      await api<void>(path, { method: "DELETE", redirect: "error" });
+      onChange();
+      notify(historical ? "Previous version and its merged copies removed." : "Memory and merged copies removed from recall.");
     } catch (err) {
       setActionError(errorMessage(err));
+      if (err instanceof GatewayError && err.status === 404) onChange();
     } finally {
-      setDeleting(undefined);
+      setSaving(undefined);
     }
   }
 
@@ -139,14 +172,21 @@ function MemoryBank({ agents, revision, onChange, notify }: {
         setKind(item.kind);
         setTime(initialTime);
         setQuery("");
+        setSourceTitle("");
         setComposer(false);
         onChange();
         notify("Memory added.");
       }} />}
-      <label className="studio-field memory-search">
-        <span>Search memories</span>
-        <div><Icon name="search" size={16} /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a fact or procedure" /></div>
-      </label>
+      <div className="memory-search-fields">
+        <label className="studio-field memory-search">
+          <span>Search memories</span>
+          <div><Icon name="search" size={16} /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Fact, procedure or agent" /></div>
+        </label>
+        <label className="studio-field">
+          <span>Source title</span>
+          <input type="search" value={sourceTitle} onChange={event => setSourceTitle(event.target.value)} placeholder="Document or recording" />
+        </label>
+      </div>
       <div className="memory-kind-controls" role="group" aria-label="Filter by memory kind">
         {filters.map(([value, label]) => (
           <button key={value} className="studio-button" type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{label}</button>
@@ -163,7 +203,8 @@ function MemoryBank({ agents, revision, onChange, notify }: {
         ) : items.length ? (
           <ul>
             {items.map(item => (
-              <MemoryCard key={item.id} item={item} deleting={deleting} remove={remove} />
+              <MemoryCard key={item.id} item={item} saving={saving} remove={remove} correct={correct}
+                replacementVisible={!!item.superseded_by_id && items.some(next => next.id === item.superseded_by_id)} />
             ))}
             {items.length >= 50 && <li className="memory-limit">Showing the first 50 results. Narrow the query or date range to find older memories.</li>}
           </ul>

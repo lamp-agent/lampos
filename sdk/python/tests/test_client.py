@@ -167,6 +167,7 @@ class TestLamposClient(unittest.TestCase):
             case = cases.pop(0)
             prefix = "" if case["path"].startswith("/v1/") else "/v1/agent-api"
             path = case["path"].format(session_id=session, run_id=run, campaign_id=key, item_id=case.get("item_id"),
+                                       memory_id=case.get("memory_id"),
                                        agent_id="writer", operation_id="restore", job_id=FIXTURE["job"]["job_id"])
             self.assertEqual(req.selector, prefix + path + case.get("query", ""))
             self.assertEqual(req.get_method(), case.get("method", "POST"))
@@ -224,6 +225,9 @@ class TestLamposClient(unittest.TestCase):
             anchor = client.create_memory_evidence(source)
             self.assertEqual(anchor, FIXTURE["pageAnchor"])
             self.assertEqual(client.list_memory_evidence(anchor["memory_id"]), FIXTURE["evidencePage"])
+            corrected = client.correct_memory(anchor["memory_id"], "a" * 64, FIXTURE["correctedMemory"]["fact"])
+            self.assertEqual(corrected, FIXTURE["correctedMemory"])
+            client.forget_memory(anchor["memory_id"], history=True)
             suite = client.creator.publish_eval_suite("writer", [
                 {"id": "context", "prompt": "Remember project 42.", "followups": ["Use project_name to reply with its name only."],
                  "turn_checks": [{"turn": 1, "answer": "Acknowledged."}],
@@ -372,6 +376,12 @@ class TestLamposClient(unittest.TestCase):
                 client.list_inbox(limit=0)
             with self.assertRaises(ValueError):
                 client.list_memory_evidence("")
+            with self.assertRaises(ValueError):
+                client.correct_memory(FIXTURE["pageAnchor"]["memory_id"], "old", "new")
+            with self.assertRaises(ValueError):
+                client.correct_memory(FIXTURE["pageAnchor"]["memory_id"], "a" * 64, "界" * 683)
+            with self.assertRaises(ValueError):
+                client.forget_memory("../other")
             with self.assertRaises(TypeError):
                 client.send_message("s", "Hi", metadata={})
             with self.assertRaises(TypeError):
@@ -485,10 +495,19 @@ class TestLamposClient(unittest.TestCase):
         })
         self.assertEqual(anchor["start_ms"], 0)
         self.assertEqual(client.listMemoryEvidence(item["id"]), {"items": [anchor]})
-        delete = Request(req.full_url + "/" + item["id"], headers=req.headers, method="DELETE")
-        with urlopen(delete, timeout=10) as response:
-            self.assertEqual(response.status, 204)
+        self.assertEqual(client.list_memories(source_title="kickoff")["items"][0]["id"], item["id"])
+        corrected = client.correct_memory(item["id"], item["revision"], "Project 绿")
+        self.assertEqual(client.correct_memory(item["id"], item["revision"], "Project 绿"), corrected)
+        self.assertEqual(client.list_memories()["items"], [corrected])
+        self.assertEqual(client.list_memory_evidence(corrected["id"]), {"items": []})
+        self.assertEqual(client.list_memory_evidence(item["id"]), {"items": [anchor]})
+        self.assertEqual(client.list_memories(source_title="kickoff")["items"], [])
+        self.assertTrue(client.list_memories(history=True, source_title="kickoff")["items"][0]["corrected"])
+        client.forget_memory(item["id"], history=True)
         self.assertEqual(client.list_memory_evidence(item["id"]), {"items": []})
+        self.assertEqual(client.list_memories(history=True, source_title="kickoff")["items"], [])
+        self.assertEqual(client.list_memories(history=True)["items"], [corrected])
+        client.forget_memory(corrected["id"])
         with self.assertRaises(LamposError) as invalid_window:
             client.list_memories(window={"axis": "valid", "from": "2026-01-01T00:00:00Z", "until": "2025-01-01T00:00:00Z"})
         self.assertEqual(invalid_window.exception.status, 400)

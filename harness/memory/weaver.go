@@ -48,10 +48,29 @@ Use ADD_PROCEDURE with content or SUPERSEDE_PROCEDURE with content and target_me
 Use UPSERT_ENTITY with canonical_name, entity_type and optional summary. An optional aliases array may list up to 16 alternative names explicitly given for the same entity in the cited owner statement. Do not infer aliases from similarity.
 Then use ADD_EDGE with source_entity, target_entity, relation and content (the grounded fact). Use endpoint names of entities in the same scope. An optional source_memory_id may reference a directly supporting semantic candidate in that scope. For a new semantic fact with identical content, put ADD_FACT before ADD_EDGE to link the records. Each edge may have valid_from and valid_to in RFC3339 when established by evidence. Include target_edge_id in ADD_EDGE only when correcting the same source and relationship; this atomically supersedes the previous edge. Use INVALIDATE_EDGE with target_edge_id and optional valid_to for explicit retractions. Include evidence_seq from an owner statement for graph operations. Use NOOP for chatter.`
 
+// An owner edit can happen before the original turn is woven or during
+// takeover. Exclude its old statements and all merged observations without
+// discarding a later statement that deliberately reasserts the value.
+const correctedWeaveSources = `WITH RECURSIVE corrected AS (
+ SELECT m.id,m.dot_id,m.scope,m.agent_id,m.memory_kind,m.superseded_at AS cutoff
+ FROM sessions s JOIN memories m ON m.dot_id=s.dot_id
+ WHERE s.id=$1 AND m.retraction_reason='owner_correction' AND m.superseded_by_id IS NOT NULL
+   AND m.forgotten_at IS NULL AND (m.agent_id IS NULL OR m.agent_id=s.agent_id)
+ UNION
+ SELECT m.id,m.dot_id,m.scope,m.agent_id,m.memory_kind,c.cutoff
+ FROM corrected c JOIN memories m ON m.dot_id=c.dot_id AND m.superseded_by_id=c.id
+ WHERE m.scope=c.scope AND m.agent_id IS NOT DISTINCT FROM c.agent_id
+   AND m.memory_kind=c.memory_kind AND m.retraction_reason='duplicate' AND m.forgotten_at IS NULL
+) `
+
 const trustedWeaveEvidence = `
- AND NOT EXISTS (SELECT 1 FROM memories f WHERE f.dot_id=s.dot_id AND f.forgotten_at IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM memories f LEFT JOIN corrected c ON c.id=f.id AND c.dot_id=f.dot_id
+   WHERE f.dot_id=s.dot_id AND (f.forgotten_at IS NOT NULL OR c.id IS NOT NULL)
    AND ((f.source_session_id=e.session_id AND e.seq_no BETWEEN f.source_start_seq AND f.source_end_seq)
-     OR (e.created_at<=f.forgotten_at AND e.role='user' AND strpos(lower(e.text_content),lower(f.content))>0)))
+     OR (e.created_at<=coalesce(f.forgotten_at,c.cutoff) AND e.role='user' AND
+       (strpos(lower(e.text_content),lower(f.content))>0 OR
+        strpos(regexp_replace(lower(e.text_content),'[[:space:]]+',' ','g'),
+               nullif(regexp_replace(btrim(regexp_replace(lower(f.content),'[[:space:]]+',' ','g')), '[.。]$', ''),''))>0))))
  AND coalesce(e.tool_payload->>'lamp_untrusted_source','')=''
  AND coalesce(e.tool_payload#>>'{lamp_activity,untrusted_source}','')=''
  AND ((e.role='user' AND e.text_content<>'' AND e.bot_hop_count=0
@@ -108,7 +127,7 @@ func (w Weaver) Run(ctx context.Context, s harness.Session, f Lease, global bool
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT e.seq_no,
+		rows, err := tx.QueryContext(ctx, correctedWeaveSources+`SELECT e.seq_no,
  CASE WHEN e.role='user' THEN left(e.text_content,2000) ELSE '' END,
  CASE WHEN e.role='tool' THEN e.tool_payload#>>'{lamp_activity,verified_tool}' ELSE '' END,
  CASE WHEN e.role='assistant' THEN e.tool_payload->>'lamp_procedural_correction' ELSE '' END`+

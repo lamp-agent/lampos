@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"io/fs"
@@ -194,6 +193,9 @@ func (s *service) endSessionCall(w http.ResponseWriter, r *http.Request, owner a
 }
 
 func scopeAppMemoryRequest(q *memoryStudioRequest, p appPrincipal) error {
+	if q.Action == "correct_item" || q.Action == "delete_item" && q.History || q.SourceTitle != "" {
+		return api.ErrForbidden
+	}
 	allowed := func(agent string) bool { return slices.Contains(p.Policy.Allowed, agent) }
 	single := len(p.Policy.Allowed) == 1
 	switch q.Action {
@@ -223,37 +225,4 @@ func scopeAppMemoryRequest(q *memoryStudioRequest, p appPrincipal) error {
 		}
 	}
 	return nil
-}
-
-func (s *service) pgStudioListByAgent(ctx context.Context, owner api.Scope, agent, query, kind string, limit int, history bool, window *harness.MemoryRange) ([]studioItem, error) {
-	if window == nil {
-		window = &harness.MemoryRange{}
-	}
-	digest := sha256.Sum256([]byte(owner.TenantID))
-	rows, err := s.db.QueryContext(ctx, `WITH owner AS (`+pgStudioOwner+`)
- SELECT `+pgStudioItemFields+`,(SELECT count(*) FROM memory_evidence_anchors a
-   WHERE a.tenant_id=$10 AND a.user_id=$2 AND a.memory_id=m.id::text AND a.forgotten_at IS NULL)
- FROM owner JOIN memories m USING(dot_id)
- WHERE m.forgotten_at IS NULL AND m.agent_id=$11 AND ($6::boolean OR m.superseded_at IS NULL) AND ($4='' OR m.memory_kind=$4)
- AND ($3='' OR strpos(lower(m.content),lower($3))>0 OR strpos(lower(COALESCE(m.agent_id,'')),lower($3))>0)
- AND ($7::text='' OR
-   ($7='valid' AND m.valid_from<$9::timestamptz AND (m.superseded_at IS NULL OR m.superseded_at>$8::timestamptz)) OR
-   ($7='recorded' AND m.created_at>=$8 AND m.created_at<$9) OR
-   ($7='evidence' AND EXISTS (SELECT 1 FROM session_events ev JOIN sessions ss ON ss.id=ev.session_id
-     WHERE ss.dot_id=m.dot_id AND ev.session_id=m.source_session_id AND ev.seq_no BETWEEN m.source_start_seq AND m.source_end_seq
-       AND ev.created_at>=$8 AND ev.created_at<$9)))
- ORDER BY m.valid_from DESC,m.id DESC LIMIT $5`, digest[:], owner.UserID, query, kind, limit, history, window.Axis, window.From, window.Until, owner.TenantID, agent)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]studioItem, 0)
-	for rows.Next() {
-		item, err := scanPgStudioItem(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
 }

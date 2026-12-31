@@ -23,6 +23,10 @@ paths:
     $ref: './gateway.yaml#/paths/~1v1~1system~1Capabilities'
   '/memory/items':
     $ref: './agent-api.yaml#/paths/~1memory~1items'
+  '/memory/items/{memory_id}':
+    $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D'
+  '/memory/items/{memory_id}/correct':
+    $ref: './agent-api.yaml#/paths/~1memory~1items~1%7Bmemory_id%7D~1correct'
   '/triggers':
     $ref: './agent-api.yaml#/paths/~1triggers'
   '/triggers/{trigger_id}':

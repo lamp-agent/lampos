@@ -13,13 +13,49 @@ retain independent edges. A deletion suppresses their previous summaries and
 aliases until the owner supplies fresh evidence. Owner generation
 changes invalidate draft ranks and prior tool receipts. The weaver verifies
 the forget generation under the owner lock before persisting and applying a
-plan. New summaries omit memory tool arguments and results.
+plan. Owner corrections invalidate pending proposals as well. On retry the
+weaver skips the retired source ranges, merged observations and earlier
+copies of the corrected text. A fresh owner statement after the change
+can establish the value again. New summaries omit memory tool arguments and
+results.
 
 Deletion prevents recall of an item and its tracked derivatives. Canonical
 conversation events, prior generated summaries, separately maintained profile
 blocks, backups and independent statements follow their own retention rules.
 Use the owner erasure process for account-wide removal. A schema downgrade
 that would re-expose forgotten items fails closed.
+
+## Correct a fact
+
+In Memory Studio, choose **Correct** on a current fact. The new version
+starts when the old one ends and keeps the same scope, Agent, kind and
+salience. Its evidence starts empty. Earlier conversation references and
+attachments stay on their original versions. Matching active copies in
+that scope close under the same consolidation rule described below.
+
+Enable **Include superseded memories** to see earlier versions. **View
+replacement** moves between versions in the same result set. **Forget
+version** removes that version, its sources and its consolidated copies
+from recall and history. The current fact remains available. Deleting the
+current fact also preserves independently corrected earlier versions.
+
+An authenticated personal client reads `id` and `revision` from
+`GET /v1/agent-api/memory/items`, then submits the new text to
+`POST /v1/agent-api/memory/items/{memory_id}/correct`.
+
+```json
+{
+  "expected_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "fact": "The new meeting day is Thursday."
+}
+```
+
+Use the revision returned by the server. A successful response includes the
+new ID and revision. An identical retry returns that same version while it
+remains active. On HTTP 409, read the latest version before editing again.
+`DELETE /v1/agent-api/memory/items/{memory_id}?history=true` requires the
+exact ID of a previous owner-corrected version. Omitting `history` targets
+an active ID. Each request operates on a single version and its duplicates.
 
 ## Consolidation
 
@@ -50,9 +86,19 @@ without downloading the file. Use an `artifact://` reference or a stable
 
 `GET /v1/memory/{memory_id}/evidence` and
 `GET /v1/memory/evidence?memory_id=...` return live sources for the
-authenticated owner, newest first. Recall uses the latest citation for each
-authorized fact within the available context budget. Quotes, file contents
-and source URLs stay out of the citation.
+authenticated owner, newest first. When you know the source but have forgotten
+the wording, search **Source title** in Studio or pass `source_title` to
+`GET /v1/agent-api/memory/items`. This case-insensitive substring filter
+combines with the text, Agent, time and history filters. It searches live
+titles only. Business apps cannot use this filter or owner corrections.
+
+For each fact already retrieved, recall chooses a citation from the 16 newest
+live references. It uses the visible title and location, with hints such as
+`page 8`, `第8页`, `screenshot` or `录音 0:02.125`. A requested time includes
+the start of a clip and excludes its end. When the requested page or time is
+missing, recall omits the citation. Ties favor the newest reference. Quotes,
+file contents and source URLs stay out of both ranking and citation text.
+See the [six-month retrieval check](../../docs/MEMORY_BENCHMARK.md).
 
 ## Time ranges
 

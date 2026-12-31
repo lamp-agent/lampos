@@ -147,7 +147,8 @@ test("requests match the shared OpenAPI contract cases", async () => {
       const prefix = next.path.startsWith("/v1/") ? "" : "/v1/agent-api";
       const expected = next.path.replace("{session_id}", session).replace("{run_id}", run)
         .replace("{agent_id}", "writer").replace("{operation_id}", "restore").replace("{campaign_id}", key)
-        .replace("{job_id}", fixture.job.job_id).replace("{item_id}", next.item_id);
+        .replace("{job_id}", fixture.job.job_id).replace("{item_id}", next.item_id)
+        .replace("{memory_id}", next.memory_id);
       assert.equal(url, "http://localhost" + prefix + expected + (next.query ?? ""));
       assert.equal(init.method ?? "GET", next.method ?? "POST");
       assert.equal(init.headers.get("Authorization"), "Bearer fixture");
@@ -198,6 +199,9 @@ test("requests match the shared OpenAPI contract cases", async () => {
   const anchor = await client.createMemoryEvidence(source);
   assert.deepEqual(anchor, fixture.pageAnchor);
   assert.deepEqual(await client.listMemoryEvidence(anchor.memory_id), fixture.evidencePage);
+  const corrected = await client.correctMemory(anchor.memory_id, "a".repeat(64), fixture.correctedMemory.fact);
+  assert.deepEqual(corrected, fixture.correctedMemory);
+  await client.forgetMemory(anchor.memory_id, { history: true });
   const suite = await client.creator.publishEvalSuite("writer", [
     { id: "context", prompt: "Remember project 42.", followups: ["Use project_name to reply with its name only."],
       turn_checks: [{ turn: 1, answer: "Acknowledged." }],
@@ -335,6 +339,9 @@ test("invalid legacy payloads fail before submission", async () => {
   await assert.rejects(client.startCall({ sessionId: "s" }), /primary session/);
   await assert.rejects(client.triggerEvolution("writer", { idempotencyKey: "bad" }), /UUID/);
   await assert.rejects(client.listMemories({ window: { axis: "recorded" } }), /requires axis/);
+  await assert.rejects(client.correctMemory(fixture.pageAnchor.memory_id, "old", "new"), /correction/);
+  await assert.rejects(client.correctMemory(fixture.pageAnchor.memory_id, "a".repeat(64), "界".repeat(683)), /correction/);
+  await assert.rejects(client.forgetMemory("../other"), /deletion/);
   await assert.rejects(client.approveInboxItem("item", ""), /action hash/);
   await assert.rejects(client.approveInboxItem("item", "f".repeat(64), { idempotencyKey: "" }), /idempotency key/);
   await assert.rejects(client.listInbox({ limit: 0 }), /inbox limit/);
@@ -482,11 +489,19 @@ test("lampd Gateway + Runtime admits, parks, resumes, streams and branches", {
   });
   assert.deepEqual(anchor.bbox_json, [0.1, 0.2, 0.3, 0.4]);
   assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [anchor] });
-  const deleted = await fetch(res.url + "/" + item.id, {
-    method: "DELETE", headers: { Authorization: "Bearer " + client.getTokens().access_token },
-  });
-  assert.equal(deleted.status, 204);
+  assert.equal((await client.listMemories({ sourceTitle: "roadmap" })).items[0].id, item.id);
+  const corrected = await client.correctMemory(item.id, item.revision, "Project 绿");
+  assert.deepEqual(await client.correctMemory(item.id, item.revision, "Project 绿"), corrected);
+  assert.deepEqual((await client.listMemories()).items, [corrected]);
+  assert.deepEqual(await client.listMemoryEvidence(corrected.id), { items: [] });
+  assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [anchor] });
+  assert.deepEqual((await client.listMemories({ sourceTitle: "roadmap" })).items, []);
+  assert.equal((await client.listMemories({ history: true, sourceTitle: "roadmap" })).items[0].corrected, true);
+  await client.forgetMemory(item.id, { history: true });
   assert.deepEqual(await client.listMemoryEvidence(item.id), { items: [] });
+  assert.deepEqual((await client.listMemories({ history: true, sourceTitle: "roadmap" })).items, []);
+  assert.deepEqual((await client.listMemories({ history: true })).items, [corrected]);
+  await client.forgetMemory(corrected.id);
   await assert.rejects(client.listMemories({
     window: { axis: "valid", from: "2026-01-01T00:00:00Z", until: "2025-01-01T00:00:00Z" },
   }), err => err instanceof LamposError && err.status === 400);

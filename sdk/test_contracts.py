@@ -469,6 +469,10 @@ def verify_contracts():
     if sorted(states) != sorted(fixtures["eventReviewStates"]):
         raise AssertionError("Update both SDKs to handle the published batch review states")
     shared = {"/memory/items", "/triggers", "/triggers/{trigger_id}", "/triggers/{trigger_id}/events"}
+    correction = "/memory/items/{memory_id}/correct"
+    shared.update({correction, "/memory/items/{memory_id}"})
+    if agent["paths"][correction]["post"].get("security") != [{"bearer": []}]:
+        raise AssertionError("Only the personal owner can correct a memory")
     shared.update(verify_inbox_and_evidence(agent, fixtures))
     verify_inbox_metrics(agent, docs["gateway.yaml"], fixtures)
     verify_calendar_prep(agent, fixtures["calendarPrep"])

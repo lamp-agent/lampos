@@ -117,7 +117,7 @@ func (p *Postgres) SearchAgent(ctx context.Context, o api.Scope, dotID, agentID 
 	for i := range out {
 		ids[i] = out[i].ID
 	}
-	citations, err := memory.ReadCitations(ctx, tx, o, ids)
+	citations, err := memory.ReadQueryCitations(ctx, tx, o, ids, query)
 	if err != nil {
 		return nil, err
 	}

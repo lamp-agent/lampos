@@ -180,6 +180,10 @@ class MemoryEvidence(TypedDict):
 class _MemoryDetails(TypedDict, total=False):
     superseded_at: str
     merged: bool
+    revision: str
+    corrected: bool
+    superseded_by_id: str
+    evidence_count: int
     evidence: MemoryEvidence
 
 

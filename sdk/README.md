@@ -4,6 +4,27 @@ Use [TypeScript](typescript) or [Python](python) with the public Gateway. `Lampo
 
 See the [business integration guide](../examples/business-sdk) for developer and operator credentials, idempotent messages, group participants, signed callbacks and a runnable local inbox.
 
+## Correcting personal memories
+
+Use the personal client to find an active entry by source title. The result
+includes an opaque revision for the version you reviewed. For example, after
+confirming the selected item belongs to the right project, a Python client can
+save a change and check its source history.
+
+```python
+matches = client.list_memories(source_title="Project roadmap")["items"]
+item, = matches
+updated = client.correct_memory(item["id"], item["revision"], "Launch moves to May.")
+history = client.list_memories(source_title="Project roadmap", history=True)
+```
+
+TypeScript uses `listMemories({ sourceTitle: "Project roadmap" })` and
+`correctMemory(item.id, item.revision, fact)`. On HTTP 409, reload the entry
+before deciding whether to retry. The previous sources stay with the previous
+version. To forget a specific corrected version, use
+`forget_memory(old_id, history=True)` or `forgetMemory(oldId, { history: true })`.
+Calling either method without the history option targets an active version.
+
 ## Business PaaS capabilities
 
 `LamposBusinessClient` supports the full authenticated `/v1/agent-api/...` surface with `X-Lamp-App-Key` + `X-Lamp-User-ID` (or a service bearer token):

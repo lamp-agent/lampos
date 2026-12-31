@@ -68,6 +68,7 @@ type (
 	SessionWriteAdmission         = contracts.SessionWriteAdmission
 	SteerItem                     = contracts.SteerItem
 	StudioMemoryRecord            = contracts.StudioMemoryRecord
+	StudioFilter                  = contracts.StudioFilter
 	SwarmBudgetStore              = contracts.SwarmBudgetStore
 	SwarmBudgetWork               = contracts.SwarmBudgetWork
 	SwarmChild                    = contracts.SwarmChild

@@ -616,6 +616,15 @@
       "status": 200, "response": "evidencePage"
     },
     {
+      "path": "/memory/items/{memory_id}/correct", "memory_id": "51000000-0000-4000-8000-000000000001",
+      "body": {"expected_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fact": "Project 蓝 launches in May"},
+      "status": 200, "response": "correctedMemory"
+    },
+    {
+      "path": "/memory/items/{memory_id}", "method": "DELETE", "query": "?history=true",
+      "memory_id": "51000000-0000-4000-8000-000000000001", "status": 204
+    },
+    {
       "path": "/agents/{agent_id}/eval-suites",
       "body": {
         "operation_id": "60000000-0000-4000-8000-000000000006",
@@ -731,6 +740,12 @@
     }
   },
   "trial": {"baseline_runs": 0, "candidate_runs": 0, "archived": false},
+  "correctedMemory": {
+    "id": "51000000-0000-4000-8000-000000000002", "scope": "USER_GLOBAL", "agent_id": "",
+    "kind": "SEMANTIC", "fact": "Project 蓝 launches in May", "salience": 5,
+    "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "valid_from": "2026-01-05T00:00:00Z", "ingested_at": "2026-01-05T00:00:00Z"
+  },
   "memories": {
     "evidence_time_available": true,
     "items": [{

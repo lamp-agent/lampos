@@ -156,6 +156,7 @@ paths:
         In-memory workspaces cannot filter by evidence time and return no matches for that axis.
       parameters:
         - {in: query, name: q, schema: {type: string}, description: Literal case-insensitive substring of the fact or Agent ID.}
+        - {in: query, name: source_title, schema: {type: string, minLength: 1, maxLength: 256}, description: A personal owner can filter by a literal case-insensitive substring of a live evidence title. Up to 256 UTF-8 bytes. Excerpts and URIs are excluded.}
         - {in: query, name: kind, schema: {type: string, enum: [ALL, SEMANTIC, PROCEDURAL, FACT, '']}}
         - {in: query, name: agent_id, schema: {type: string}, description: Optional Agent ID filter.}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, default: 50}, description: Capped at 100.}
@@ -186,11 +187,33 @@ paths:
     delete:
       operationId: deleteMemoryItem
       summary: Forget a memory fact and its consolidated duplicates
+      description: By default the ID must name an active fact. A personal owner can set history=true to forget an exact previously corrected version and its duplicates while preserving its successor. Forgetting either version hides its evidence from recall and history.
       security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       parameters:
         - {in: path, name: memory_id, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: history, schema: {type: boolean, default: false}}
       responses:
         '204': {description: Memory forgotten.}
+        default: {$ref: '#/components/responses/Error'}
+  '/memory/items/{memory_id}/correct':
+    post:
+      operationId: correctMemoryItem
+      summary: Replace one active fact at its observed revision
+      description: The new assertion keeps the scope, Agent, kind and salience. Earlier evidence stays with the superseded version, which remains available in explicit history. An identical retry returns the same item while its replacement remains active.
+      security: [{bearer: []}]
+      parameters:
+        - {in: path, name: memory_id, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/MemoryCorrection'}}}
+      responses:
+        '200':
+          description: Active replacement with a new ID and revision.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MemoryItem'}}}
+        '400': {description: Invalid input or unchanged fact.}
+        '403': {description: An authenticated personal owner with write access is required.}
+        '404': {description: Fact missing or forgotten.}
+        '409': {description: Revision changed or fact no longer active. Reload before editing.}
         default: {$ref: '#/components/responses/Error'}
   /attachments:
     post:
@@ -2661,6 +2684,13 @@ components:
         scope: {type: string, enum: [USER_GLOBAL, AGENT_SCOPED, '']}
         agent_id: {type: string}
         salience: {type: integer, minimum: 1, maximum: 10}
+    MemoryCorrection:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, fact]
+      properties:
+        expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+        fact: {type: string, minLength: 1, maxLength: 2048, description: Nonblank replacement of at most 2048 UTF-8 bytes.}
     MemoryPage:
       type: object
       required: [items, evidence_time_available]
@@ -2681,6 +2711,9 @@ components:
         ingested_at: {type: [string, 'null'], format: date-time}
         superseded_at: {type: string, format: date-time}
         merged: {type: boolean, description: True only for a consolidated duplicate.}
+        revision: {type: string, pattern: '^[0-9a-f]{64}$', description: Opaque precondition for correcting an active fact.}
+        corrected: {type: boolean, description: Historical version replaced by its owner.}
+        superseded_by_id: {type: string, format: uuid, description: Same-scope replacement ID when still available.}
         evidence_count: {type: integer, minimum: 0, description: Number of attached evidence anchors.}
         evidence:
           type: object

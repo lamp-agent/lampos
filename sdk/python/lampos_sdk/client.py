@@ -36,6 +36,7 @@ from .types import (
     InboxPage,
     InboxStatus,
     MemoryEvidencePage,
+    MemoryItem,
     MemoryPage,
     MemoryRange,
     MeResponse,
@@ -69,6 +70,10 @@ def _key(value: str | None) -> dict[str, str]:
     if not value.strip() or len(value.encode()) > 200:
         raise ValueError("Invalid idempotency key")
     return {"Idempotency-Key": value}
+
+
+_MEMORY_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_MEMORY_REVISION = re.compile(r"[0-9a-f]{64}")
 
 
 def _id(value: str) -> str:
@@ -480,19 +485,41 @@ class LamposClient:
 
     def list_memories(
         self, *, query: str = "", kind: Literal["SEMANTIC", "PROCEDURAL"] | None = None,
-        history: bool = False, limit: int | None = None, window: MemoryRange | None = None,
+        history: bool = False, limit: int | None = None, window: MemoryRange | None = None, source_title: str | None = None,
     ) -> MemoryPage:
         """Search the owner's Memory Bank. History never returns deleted entries.
 
         A window requires axis and RFC 3339 from (inclusive) and until (exclusive).
         """
-        params = _body(q=query or None, kind=kind, history="true" if history else None, limit=limit)
+        params = _body(q=query or None, source_title=source_title, kind=kind, history="true" if history else None, limit=limit)
         if window is not None:
             if not (window.get("axis") and window.get("from") and window.get("until")):
                 raise ValueError("Memory window requires axis, from and until")
             params.update({"axis": window["axis"], "from": window["from"], "until": window["until"]})
         suffix = "?" + urllib.parse.urlencode(params) if params else ""
         return self._request_json(MemoryPage, "GET", f"{self.api_prefix}/memory/items{suffix}")
+
+    def correct_memory(self, memory_id: str, expected_revision: str, fact: str) -> MemoryItem:
+        """Replace the observed version. The previous sources stay with the original fact."""
+        if (not _MEMORY_ID.fullmatch(memory_id) or not _MEMORY_REVISION.fullmatch(expected_revision)
+                or not fact.strip() or "\0" in fact or len(fact.encode("utf-8")) > 2048):
+            raise ValueError("Invalid memory correction")
+        path = f"{self.api_prefix}/memory/items/{memory_id}/correct"
+        item = self._request_json(MemoryItem, "POST", path, {"expected_revision": expected_revision, "fact": fact})
+        if (not isinstance(item["id"], str) or not _MEMORY_ID.fullmatch(item["id"]) or item["id"] == memory_id
+                or not isinstance(item.get("revision"), str) or not _MEMORY_REVISION.fullmatch(item["revision"])
+                or item["fact"] != fact or item.get("superseded_at") or item.get("merged") or item.get("corrected")):
+            raise LamposError(502, "Invalid memory correction receipt", "invalid_response")
+        return item
+
+    def forget_memory(self, memory_id: str, *, history: bool = False) -> None:
+        """Set history only for the ID of a previous owner-corrected version."""
+        if not _MEMORY_ID.fullmatch(memory_id) or type(history) is not bool:
+            raise ValueError("Invalid memory deletion")
+        path = f"{self.api_prefix}/memory/items/{memory_id}" + ("?history=true" if history else "")
+        with self._open("DELETE", path, None) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected a memory deletion receipt", "invalid_response")
 
     def create_memory_evidence(self, request: CreateMemoryEvidenceRequest) -> EvidenceAnchor:
         anchor = self._request_json(EvidenceAnchor, "POST", f"{self.api_prefix}/memory/evidence", dict(request))
@@ -599,6 +626,8 @@ class LamposClient:
     dismissInboxItem = dismiss_inbox_item
     createMemoryEvidence = create_memory_evidence
     listMemoryEvidence = list_memory_evidence
+    correctMemory = correct_memory
+    forgetMemory = forget_memory
 
     def connector_catalog(self) -> ConnectorCatalog:
         return self._request_json(ConnectorCatalog, "GET", "/v1/connectors")

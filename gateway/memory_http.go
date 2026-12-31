@@ -14,6 +14,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
+	"github.com/lamp-agent/lampos/harness/memory"
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
@@ -65,18 +66,21 @@ type studioItemInput struct {
 }
 
 type studioItem struct {
-	ID            string          `json:"id"`
-	Scope         string          `json:"scope"`
-	AgentID       string          `json:"agent_id"`
-	Kind          string          `json:"kind"`
-	Fact          string          `json:"fact"`
-	Salience      float64         `json:"salience"`
-	ValidFrom     time.Time       `json:"valid_from"`
-	IngestedAt    *time.Time      `json:"ingested_at"`
-	SupersededAt  *time.Time      `json:"superseded_at,omitempty"`
-	Merged        bool            `json:"merged,omitempty"`
-	Evidence      *studioEvidence `json:"evidence,omitempty"`
-	EvidenceCount int             `json:"evidence_count,omitempty"`
+	ID             string          `json:"id"`
+	Scope          string          `json:"scope"`
+	AgentID        string          `json:"agent_id"`
+	Kind           string          `json:"kind"`
+	Fact           string          `json:"fact"`
+	Salience       float64         `json:"salience"`
+	ValidFrom      time.Time       `json:"valid_from"`
+	IngestedAt     *time.Time      `json:"ingested_at"`
+	SupersededAt   *time.Time      `json:"superseded_at,omitempty"`
+	Merged         bool            `json:"merged,omitempty"`
+	Revision       string          `json:"revision,omitempty"`
+	Corrected      bool            `json:"corrected,omitempty"`
+	SupersededByID string          `json:"superseded_by_id,omitempty"`
+	Evidence       *studioEvidence `json:"evidence,omitempty"`
+	EvidenceCount  int             `json:"evidence_count,omitempty"`
 }
 
 type studioEvidence struct {
@@ -96,33 +100,36 @@ type studioGraph struct {
 }
 
 type memoryStudioRequest struct {
-	Owner   api.Scope
-	Action  string
-	Core    studioCoreInput
-	Item    studioItemInput
-	Anchor  *api.CreateMemoryEvidenceRequest `json:",omitempty"`
-	Format  string
-	Query   string
-	Kind    string
-	AgentID string `json:",omitempty"`
-	ID      string
-	Limit   int
-	History bool                 `json:",omitempty"`
-	Window  *harness.MemoryRange `json:",omitempty"`
+	Owner       api.Scope
+	Action      string
+	Core        studioCoreInput
+	Item        studioItemInput
+	Correction  *api.MemoryCorrection            `json:",omitempty"`
+	Anchor      *api.CreateMemoryEvidenceRequest `json:",omitempty"`
+	Format      string
+	Query       string
+	Kind        string
+	AgentID     string `json:",omitempty"`
+	SourceTitle string `json:",omitempty"`
+	ID          string
+	Limit       int
+	History     bool                 `json:",omitempty"`
+	Window      *harness.MemoryRange `json:",omitempty"`
 }
 
 func (s *service) mountMemoryStudio(mux *http.ServeMux) {
 	s.mountMemoryEvidence(mux)
 	for route, action := range map[string]string{
-		"GET /core":                 "read_core",
-		"PUT /core":                 "write_core",
-		"GET /core/export":          "export_core",
-		"POST /core/import":         "import_core",
-		"GET /items":                "list_items",
-		"POST /items":               "create_item",
-		"DELETE /items/{memory_id}": "delete_item",
-		"GET /graph":                "graph",
-		"POST /consolidate":         "consolidate",
+		"GET /core":                       "read_core",
+		"PUT /core":                       "write_core",
+		"GET /core/export":                "export_core",
+		"POST /core/import":               "import_core",
+		"GET /items":                      "list_items",
+		"POST /items":                     "create_item",
+		"POST /items/{memory_id}/correct": "correct_item",
+		"DELETE /items/{memory_id}":       "delete_item",
+		"GET /graph":                      "graph",
+		"POST /consolidate":               "consolidate",
 	} {
 		method, path, _ := strings.Cut(route, " ")
 		mux.HandleFunc(method+" "+memoryStudioPrefix+path, s.authenticated(func(w http.ResponseWriter, r *http.Request, owner api.Scope) {
@@ -168,10 +175,23 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 		}
 	case "create_item":
 		err = decodeStudioJSON(w, r, &q.Item)
+	case "correct_item":
+		q.ID = r.PathValue("memory_id")
+		q.Correction = &api.MemoryCorrection{}
+		err = decodeStudioJSON(w, r, q.Correction)
+		if len(params) > 0 {
+			err = api.ErrInvalid
+		}
 	case "create_evidence", "list_evidence":
 		err = q.readEvidence(w, r, params)
 	case "delete_item":
 		q.ID = r.PathValue("memory_id")
+		if len(params) > 0 {
+			if len(params) != 1 || len(params["history"]) != 1 || (params.Get("history") != "true" && params.Get("history") != "false") {
+				err = api.ErrInvalid
+			}
+			q.History = params.Get("history") == "true"
+		}
 	}
 	if err != nil {
 		fail(w, api.ErrInvalid)
@@ -208,7 +228,7 @@ func (s *service) memoryStudioHTTP(w http.ResponseWriter, r *http.Request, owner
 func (q *memoryStudioRequest) readFilters(params url.Values) error {
 	for key, values := range params {
 		switch key {
-		case "q", "kind", "limit", "history", "axis", "from", "until", "agent_id":
+		case "q", "kind", "limit", "history", "axis", "from", "until", "agent_id", "source_title":
 		default:
 			return api.ErrInvalid
 		}
@@ -218,6 +238,12 @@ func (q *memoryStudioRequest) readFilters(params url.Values) error {
 	}
 	if params.Has("agent_id") && !api.ValidAgentID(params.Get("agent_id")) {
 		return api.ErrInvalid
+	}
+	if params.Has("source_title") {
+		q.SourceTitle = strings.TrimSpace(params.Get("source_title"))
+		if !validStudioText(q.SourceTitle, 256) {
+			return api.ErrInvalid
+		}
 	}
 	if params.Has("history") {
 		if v := params.Get("history"); v != "true" && v != "false" {
@@ -299,6 +325,18 @@ func (s *service) applyMemoryStudio(ctx context.Context, q memoryStudioRequest) 
 		return s.studioList(ctx, mem, q)
 	case "create_item":
 		return s.studioCreate(ctx, mem, q.Owner, q.Item)
+	case "correct_item":
+		if q.Correction == nil || !q.Correction.Valid() {
+			return nil, api.ErrInvalid
+		}
+		if !validCallID(q.ID) {
+			return nil, store.ErrNotFound
+		}
+		if s.db != nil {
+			return s.pgStudioCorrect(ctx, q.Owner, q.ID, *q.Correction)
+		}
+		rec, err := mem.CorrectFact(ctx, q.Owner, q.ID, *q.Correction)
+		return studioItemView(rec), err
 	case "create_evidence", "list_evidence":
 		return s.studioEvidence(ctx, mem, q)
 	case "delete_item":
@@ -306,7 +344,10 @@ func (s *service) applyMemoryStudio(ctx context.Context, q memoryStudioRequest) 
 			return nil, store.ErrNotFound
 		}
 		if s.db != nil {
-			return nil, s.pgStudioDelete(ctx, q.Owner, q.ID)
+			return nil, s.pgStudioDelete(ctx, q.Owner, q.ID, q.History)
+		}
+		if q.History {
+			return nil, mem.DeleteCorrectedFact(ctx, q.Owner, q.ID)
 		}
 		return nil, mem.DeleteFact(ctx, q.Owner, q.ID)
 	case "graph":
@@ -422,30 +463,17 @@ func (s *service) studioList(ctx context.Context, mem *store.Memory, q memoryStu
 	if err != nil || kind == "invalid" || !q.Window.Valid() {
 		return nil, api.ErrInvalid
 	}
-	query := strings.TrimSpace(q.Query)
+	filter := store.StudioFilter{Query: strings.TrimSpace(q.Query), Kind: kind, AgentID: q.AgentID,
+		SourceTitle: q.SourceTitle, Limit: limit, History: q.History, Window: q.Window}
 	var items []studioItem
 	if s.db != nil {
-		if q.AgentID != "" {
-			items, err = s.pgStudioListByAgent(ctx, q.Owner, q.AgentID, query, kind, limit, q.History, q.Window)
-		} else {
-			items, err = s.pgStudioList(ctx, q.Owner, query, kind, limit, q.History, q.Window)
-		}
+		items, err = s.pgStudioList(ctx, q.Owner, filter)
 	} else {
 		var records []store.StudioMemoryRecord
-		fetch := limit
-		if q.AgentID != "" {
-			fetch = 100
-		}
-		records, err = mem.ListFactsRange(ctx, q.Owner, query, kind, fetch, q.History, q.Window)
-		items = make([]studioItem, 0, min(len(records), limit))
+		records, err = mem.ListStudioFacts(ctx, q.Owner, filter)
+		items = make([]studioItem, 0, len(records))
 		for _, record := range records {
-			if q.AgentID != "" && record.AgentID != q.AgentID {
-				continue
-			}
 			items = append(items, studioItemView(record))
-			if len(items) == limit {
-				break
-			}
 		}
 	}
 	return studioPage{Items: items, EvidenceTimeAvailable: s.db != nil}, err
@@ -479,12 +507,22 @@ func (s *service) studioCreate(ctx context.Context, mem *store.Memory, owner api
 }
 
 func studioItemView(record store.StudioMemoryRecord) studioItem {
-	return studioItem{
+	item := studioItem{
 		ID: record.ID, Scope: record.Scope, AgentID: record.AgentID, Kind: record.Kind, Fact: record.Fact,
 		Salience: float64(record.Salience), ValidFrom: record.ValidFrom, IngestedAt: record.IngestedAt,
 		EvidenceCount: record.EvidenceCount,
 		SupersededAt:  record.SupersededAt, Merged: record.SupersededAt != nil && record.RetractionReason == "duplicate",
 	}
+	if record.SourceSessionID != "" {
+		item.Evidence = &studioEvidence{SessionID: record.SourceSessionID, Start: record.SourceStart, End: record.SourceEnd}
+	}
+	if item.SupersededAt == nil {
+		item.Revision = memory.FactRevision(record.ID, record.Fact)
+	} else if record.RetractionReason == "owner_correction" {
+		item.Corrected = true
+		item.SupersededByID = record.SupersededByID
+	}
+	return item
 }
 
 func studioLimit(q memoryStudioRequest, fallback, maxLimit int) (int, error) {

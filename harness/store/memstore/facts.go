@@ -96,7 +96,7 @@ func (m *Memory) SearchAgentRange(ctx context.Context, owner api.Scope, dotID, a
 			}
 		}
 		if anchors := m.evidenceLocked(owner, f.ID); len(anchors) > 0 {
-			f.Citation = memory.Citation(anchors[0])
+			f.Citation = memory.SelectCitation(query, anchors)
 		}
 		out = append(out, f)
 	}

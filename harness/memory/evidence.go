@@ -165,8 +165,7 @@ func (p Postgres) ListMemoryEvidence(ctx context.Context, owner api.Scope, id st
 
 var citationTitle = strings.NewReplacer("[", "(", "]", ")", "|", "/")
 
-// Citation keeps quotes, URLs and file contents out of the model projection.
-func Citation(a api.EvidenceAnchor) string {
+func citationLabel(a api.EvidenceAnchor) string {
 	title := citationTitle.Replace(a.Title)
 	if title == "" {
 		title = strings.ReplaceAll(a.Modality, "_", " ")
@@ -174,6 +173,12 @@ func Citation(a api.EvidenceAnchor) string {
 	if r := []rune(title); len(r) > 48 {
 		title = string(r[:47]) + "…"
 	}
+	return title
+}
+
+// Citation keeps quotes, URLs and file contents out of the model projection.
+func Citation(a api.EvidenceAnchor) string {
+	title := citationLabel(a)
 	switch {
 	case a.PageNumber != nil:
 		title += fmt.Sprintf("#p%d", *a.PageNumber)
@@ -189,20 +194,36 @@ func Citation(a api.EvidenceAnchor) string {
 // ReadCitations fetches the newest live citation for each already authorized
 // fact on the same snapshot as the recall query.
 func ReadCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, ids []string) (map[string]string, error) {
+	return ReadQueryCitations(ctx, tx, owner, ids, "")
+}
+
+// ReadQueryCitations ranks a bounded set of live references per authorized fact.
+func ReadQueryCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, ids []string, query string) (map[string]string, error) {
 	if err := owner.Validate(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (memory_id) memory_id,evidence_id,modality,title,page_number,bbox_json,start_ms,end_ms
- FROM memory_evidence_anchors WHERE tenant_id=$1 AND user_id=$2 AND memory_id=ANY($3::text[]) AND forgotten_at IS NULL
- ORDER BY memory_id,created_at DESC,evidence_id DESC`, owner.TenantID, owner.UserID, pq.Array(ids))
+	rows, err := tx.QueryContext(ctx, `SELECT a.memory_id,a.evidence_id,a.modality,a.title,a.page_number,a.bbox_json,a.start_ms,a.end_ms
+ FROM (SELECT DISTINCT unnest($3::text[]) AS id) r CROSS JOIN LATERAL (
+ SELECT memory_id,evidence_id,modality,title,page_number,bbox_json,start_ms,end_ms,created_at
+ FROM memory_evidence_anchors WHERE tenant_id=$1 AND user_id=$2 AND memory_id=r.id AND forgotten_at IS NULL
+ ORDER BY created_at DESC,evidence_id COLLATE "C" DESC LIMIT $4) a
+ ORDER BY a.memory_id,a.created_at DESC,a.evidence_id COLLATE "C" DESC`, owner.TenantID, owner.UserID, pq.Array(ids), citationWindow)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make(map[string]string)
+	q := newCitationQuery(query)
+	var group []api.EvidenceAnchor
+	flush := func() {
+		if len(group) > 0 {
+			out[group[0].MemoryID] = q.selectFrom(group)
+			group = group[:0]
+		}
+	}
 	for rows.Next() {
 		var a api.EvidenceAnchor
 		var box []byte
@@ -214,12 +235,16 @@ func ReadCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, ids []strin
 				return nil, err
 			}
 		}
-		out[a.MemoryID] = Citation(a)
+		if len(group) > 0 && a.MemoryID != group[0].MemoryID {
+			flush()
+		}
+		group = append(group, a)
 	}
+	flush()
 	return out, rows.Err()
 }
 
-func loadCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, groups ...[]rankedMemory) error {
+func loadCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, query string, groups ...[]rankedMemory) error {
 	var ids []string
 	for _, group := range groups {
 		for _, row := range group {
@@ -228,7 +253,7 @@ func loadCitations(ctx context.Context, tx *sql.Tx, owner api.Scope, groups ...[
 			}
 		}
 	}
-	citations, err := ReadCitations(ctx, tx, owner, ids)
+	citations, err := ReadQueryCitations(ctx, tx, owner, ids, query)
 	if err != nil {
 		return err
 	}
