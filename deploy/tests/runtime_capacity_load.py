@@ -10,6 +10,7 @@ import http.client
 from http.server import ThreadingHTTPServer
 import json
 import math
+import os
 import random
 import re
 import threading
@@ -36,6 +37,7 @@ class Offer:
     session: str = ""
     received: float = 0
     event: dict | None = None
+    replays: int = 0
     error: str = ""
 
     def result(self):
@@ -68,7 +70,7 @@ def plan(batch, count, seed):
 
 
 class Receipts:
-    """Only the current, bounded batch may contribute to its measurements."""
+    """Correlate only live offers, including a previous window still draining."""
 
     def __init__(self, keys, nodes, model_ms):
         self.keys, self.nodes = keys, nodes
@@ -93,6 +95,28 @@ class Receipts:
                 for q in rows:
                     if not q.error and not q.event:
                         q.error = "no_callback"
+
+    def register(self, rows):
+        with self.changed:
+            for q in rows:
+                if q.ticket in self.rows:
+                    raise ValueError("overlapping ticket")
+                self.rows[q.ticket] = q
+
+    def drain_batch(self, rows, deadline):
+        with self.changed:
+            self.changed.wait_for(lambda: all(q.error or q.event for q in rows),
+                                  max(0, deadline - time.monotonic()))
+            for q in rows:
+                if not q.error and (not q.event or q.received > deadline):
+                    q.error = "no_callback"
+
+    def retire(self, rows, elapsed, slo_ms):
+        with self.changed:
+            for q in rows:
+                if self.rows.pop(q.ticket) is not q:
+                    raise ValueError("receipt ownership changed")
+            return summarize(rows, elapsed, slo_ms, self, batch=True)
 
     def execution(self, body):
         user = [m["content"] for m in body["messages"] if m["role"] == "user"]
@@ -135,6 +159,7 @@ class Receipts:
                     self.violations["conflicting_delivery"] += 1
                     return 409
                 self.replays += 1
+                q.replays += 1
             else:
                 q.event, q.received = event, time.monotonic()
                 self.changed.notify_all()
@@ -245,7 +270,7 @@ def metrics(rows, slo_ms):
     }
 
 
-def summarize(rows, elapsed, slo_ms, evidence):
+def summarize(rows, elapsed, slo_ms, evidence, *, batch=False):
     result = metrics(rows, slo_ms)
     tenants = {tenant: metrics([q for q in rows if q.tenant == tenant], slo_ms) for tenant in TENANTS}
     rates = [t["within_slo_fraction"] for t in tenants.values()]
@@ -254,14 +279,39 @@ def summarize(rows, elapsed, slo_ms, evidence):
     deliveries = [q.event["event_id"] for q in rows if q.event]
     sessions = [q.session for q in rows if q.session]
     distinct = all(len(ids) == len(set(ids)) for ids in (unique, deliveries, sessions))
+    calls = Counter(q.worker for q in rows if q.worker) if batch else evidence.model_calls
     result.update({
         "elapsed_s": round(elapsed, 6),
         "confirmed_per_s": round(result["confirmed"] / elapsed, 3),
         "per_tenant": tenants, "jain_within_slo": round(sum(rates) ** 2 / (len(rates) * total), 6) if total else None,
-        "per_worker_model_calls": {node: evidence.model_calls[node] for node in evidence.nodes},
-        "serving_replicas": len(evidence.model_calls),
-        "replayed_deliveries": evidence.replays, "protocol_errors": dict(evidence.violations),
+        "per_worker_model_calls": {node: calls[node] for node in evidence.nodes},
+        "serving_replicas": len(calls),
+        "replayed_deliveries": sum(q.replays for q in rows) if batch else evidence.replays,
+        "protocol_errors": dict(evidence.violations),
         "distinct_receipts": distinct,
         "passed": not result["errors"] and not evidence.violations and distinct,
     })
     return result
+
+
+def attach_samples(result, samples):
+    result["wal_bytes"] = samples[-1]["wal"] - samples[0]["wal"]
+    result["service_cpu_s"] = round((samples[-1]["cpu_ticks"] - samples[0]["cpu_ticks"])
+                                    / os.sysconf("SC_CLK_TCK"), 3)
+    fields = samples[0].keys() - {"wal", "cpu_ticks"}
+    result["sampled_peak"] = {k: max(s[k] for s in samples) for k in fields}
+    result["final_sample"] = {k: samples[-1][k] for k in fields}
+    result["sample_count"] = len(samples)
+
+
+def gate(result, opts, replicas):
+    failures = []
+    if not result["passed"]:
+        failures.append("receipts")
+    if not all(n == result["accepted"] for n in result["database"].values()):
+        failures.append("database")
+    if any(t["within_slo_fraction"] < opts.min_on_time / 100 for t in result["per_tenant"].values()):
+        failures.append("tenant_slo")
+    if opts.require_all_workers and result["serving_replicas"] != replicas:
+        failures.append("worker_coverage")
+    result.update(passed=not failures, failed_checks=failures)

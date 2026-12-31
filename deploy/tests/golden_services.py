@@ -122,7 +122,7 @@ def minio_image():
 
 
 @contextlib.contextmanager
-def services(*, objects=True):
+def services(*, objects=True, soak_slots=0):
     tag = "lamp-golden-" + secrets.token_hex(6)
     private = {**os.environ, "POSTGRES_USER": "lamp_test", "POSTGRES_DB": "lamp_test",
                "POSTGRES_PASSWORD": secrets.token_hex(24), "MINIO_ROOT_USER": "lampfixture",
@@ -141,6 +141,12 @@ def services(*, objects=True):
                 binding = f"127.0.0.1:{loopback_port()}"
                 args = ["run", "-d", "--name", name, "--label", "lamp.golden=" + tag,
                         "-p", f"{binding}:{port}"]
+                if soak_slots:
+                    args += ["--log-driver", "local", "--log-opt", "max-size=8m", "--log-opt", "max-file=2"]
+                    if role == "pg":
+                        # Keep canonical rows on a private, anonymous Docker volume.
+                        # The same ownership-checked rm -v releases it on exit.
+                        args += ["--mount", "type=volume,dst=/var/lib/postgresql/data"]
                 for key in variables:
                     args.extend(["-e", key])
                 try:
@@ -179,7 +185,14 @@ def services(*, objects=True):
         pg, pgaddr = start("pg", "pgvector/pgvector:pg17", 5432,
                            ("POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"),
                            internal_ready=lambda cid: bool(docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "lamp_test", timeout=5)))
-        _, vkaddr = start("cache", "valkey/valkey:8-alpine", 6379, (),
+        cache_command = []
+        if soak_slots:
+            # Allow 4 KiB per ticket plus fixed headroom. Never evict a live
+            # quota receipt or fork an RDB writer on this disposable cache.
+            budget_mib = max(512, 256 + (soak_slots + 255) // 256)
+            cache_command = ["valkey-server", "--save", "", "--appendonly", "no",
+                             "--maxmemory", f"{budget_mib}mb", "--maxmemory-policy", "noeviction"]
+        _, vkaddr = start("cache", "valkey/valkey:8-alpine", 6379, (), *cache_command,
                           internal_ready=lambda cid: docker("exec", cid, "valkey-cli", "ping", timeout=5) == "PONG")
         storage = {}
         if objects:

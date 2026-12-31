@@ -58,14 +58,48 @@ By default a [separate two-Runtime exercise](../deploy/tests/runtime_capacity_re
 
 The test operator checks the committed ledger, then approves replay with the same operation ID. Passing requires two wire attempts, one committed credit and the original receipt consumed by the survivor. This guarantee depends on receiver-side idempotency. `to_recovery_review_ms` ends when the fresh review is visible. The exercise uses a three-second lease and a local RPC switch. `--skip-recovery` explicitly marks the exercise as skipped.
 
-## Bounded soak
+## Continuous soak
+
+Use a single Runtime replica count and a single round. Try a one-minute diagnostic on the intended host first. Run in Bash so that a failing pipeline stage fails the command. Keep the unmodified JSONL file outside the checkout.
 
 ```sh
-python3 deploy/tests/runtime_capacity.py \
-  --replicas 4 --soak-seconds 259200 --runs 100 --rate 2 \
-  --model-ms 180 --timeout 90 > soak.jsonl
+set -euo pipefail
+export GOMAXPROCS=2
+python3 deploy/tests/test_runtime_soak.py
+profile=(--replicas 2 --rate 1 --workers 2 --clients 8 --model-ms 180
+         --timeout 90 --slo-ms 5000 --min-on-time 95 --skip-recovery)
+python3 deploy/tests/runtime_capacity.py "${profile[@]}" --soak-seconds 60 --runs 15 \
+  | tee /tmp/lamp-short.jsonl \
+  | python3 deploy/tests/verify_runtime_soak.py - --watch --allow-short
 ```
 
-A soak keeps the same services and databases for consecutive windows, including their drains. It requires one replica count, one round and a budget of at most 72 hours and two million scheduled offers. The last window finishes in full, so wall time also allows for that window, setup, recovery and teardown. A failed window stops the soak. `--timeout` bounds the callback drain after HTTP submissions finish. Check disk headroom with a shorter run first. Inspect RSS, connection counts, queue depth and both tenants' tail latencies over `live_seconds`. Idle memory weaving is deferred during this workload.
+A diagnostic can pass its checks and still has `qualified_72h=false`. Run the [crash exercise](#crash-at-a-committed-side-effect) separately when using `--skip-recovery`. Keep a final report on durable storage with enough headroom for the test. Disable sleep, suspend and automatic restarts during a real measurement.
+
+```sh
+# Use the same shell and profile as above. Choose a fresh output directory.
+reports="$(mktemp -d "$HOME/lampos-soak.XXXXXXXX")"
+python3 deploy/tests/runtime_capacity.py "${profile[@]}" --soak-seconds 259200 --runs 300 \
+  | tee "$reports/soak.jsonl" \
+  | python3 deploy/tests/verify_runtime_soak.py - --watch > "$reports/witness.json"
+python3 deploy/tests/verify_runtime_soak.py "$reports/soak.jsonl"
+```
+
+The example uses 864 five-minute windows, 259,200 scheduled turns and five additional warm-up admissions. Each window has 240 busy and 60 quiet offers. The sample objective requires at least 95% of each tenant's replies within five seconds in **every** window. Change the profile before starting a new experiment. Compare matching rates, window sizes, limits, model delays, binary hashes and host allocations. The runner also accepts shorter durations, one to seven offers per second at 72 hours, and at most two million scheduled offers overall. Complete windows round the slot count up to a multiple of `--runs`.
+
+### What a pass means
+
+- [The sender](../deploy/tests/runtime_capacity_soak.py) assigns every slot from one monotonic origin. It sends the next window while checking the previous window's callbacks and SQL rows. Boundaries never wait for an earlier reply. Pending receipts and verification work have finite limits. Exceeding them fails the run.
+- `scheduled_seconds` covers all offered slots. `measured_seconds` ends at the last injection boundary and includes the sample taken there. Setup, final drain, the full database audit, optional crash recovery and teardown are excluded. `offered_per_s` uses the measured duration. Per-window `confirmed_per_s` includes each window's own trailing receipts, so adjacent measurements can overlap.
+- Each service must remain in its original process generation. The monitor checks liveness on each sample and all readiness endpoints about every five seconds. It checks the PostgreSQL primary, postmaster and observer connection, Valkey generation, host boot, monotonic time, database time and cache uptime. A sender delay above two seconds, sample gap above five seconds, readiness gap above 15 seconds, suspended clock, cache eviction or unexpected reset invalidates the measurement. Brief outages between probes may escape detection.
+- A full pass requires 259,200 requested seconds and at least that much measured coverage, all scheduled offers, every original Runtime serving at least once, each tenant gate and matching final SQL counts. Add `--require-all-workers` to require every replica in every window. Any interruption requires a new run. Separate reports cannot be added together.
+- The [reader](../deploy/tests/verify_runtime_soak.py) checks the record chain, unique exercise, ordered windows, seeded stimulus, clocks, generation, counts, latencies and final summary. Its default mode rejects short reports. `--watch` also compares each arriving window with the reader's own elapsed time, rejecting a rapid replay of a saved file. Retain the witness on a separately trusted system and pass its digest as `--sha256 HEX` to verify the exact original bytes later. A local checksum alone cannot authenticate a host or an operator who controls both the runner and the evidence.
+
+### Storage and memory planning
+
+The soak keeps all canonical PostgreSQL rows in one private anonymous Docker volume through the final audit. It never restarts the database or trims history between windows. Check both physical host space and the Docker volume. Virtual disk free space can exceed physical capacity. Reserve roughly 64 KiB per offer plus several GiB for WAL, indexes, temporary files and growth until a longer pilot establishes the workload's actual slope. This planning allowance suggests about 24 GiB at one offer per second and 40 GiB at two. Inspect `database_bytes`, periodically refreshed `volume_free_bytes` and `wal_bytes`. Cumulative WAL traffic differs from retained WAL space. The volume guard stops below 512 MiB free.
+
+The disposable Valkey instance disables persistence and eviction. Its budget is 4 KiB per scheduled offer plus 256 MiB with a 512 MiB minimum, about 1,269 MiB at one offer per second and 2,281 MiB at two. Account for allocator overhead, PostgreSQL, the runner, Go processes and host page cache separately. The soak sets the session cache TTL to five minutes for this fresh-room workload. The normal quota ledger retains per-run charges for 90 days, so its keys still accumulate. Static fixture app keys and generated service signing keys remain available throughout. The daily token quota is one billion per app.
+
+The runner retains one window of samples at a time and records peak and final RSS including the Python sender. Soak processes discard ordinary output, use a private temporary security audit directory and cap Docker logs. Containers, anonymous volumes and service files are removed on normal or handled exit. The operator keeps the report. Inspect resource trends over time before making a capacity claim.
 
 The topology is `single_host_loopback`. CPU, disk, the load generator and the model fixture share a host. For a multi-node capacity claim, repeat the same offered mix in an isolated deployment with separate load generators, fixed pod resources, actual ingress and database routing, recorded image digests, network latency, node-loss tests and per-node resource telemetry. Publish the deployment evidence separately from these local measurements.
