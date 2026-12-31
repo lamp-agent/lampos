@@ -63,6 +63,9 @@ def check(manifest, version=None, mcp_servers=()):
 
     pods = resources("Deployment")
     services = resources("Service")
+    autoscalers = resources("HorizontalPodAutoscaler")
+    budgets = resources("PodDisruptionBudget")
+    assert set(autoscalers) == {"gateway", "runtime", "realtime", "app", "web"}
     assert set(pods) == set(services) == {"gateway", "runtime", "realtime", "app", "scheduler", "evolved", "web"}
     origin = check_ingress(docs, services, mcp_servers)
     monitor, = [doc["spec"] for doc in docs if doc and doc["kind"] == "ServiceMonitor"]
@@ -79,6 +82,28 @@ def check(manifest, version=None, mcp_servers=()):
     for role, deployment in pods.items():
         spec = deployment["spec"]["template"]["spec"]
         container, = spec["containers"]
+        selector = deployment["spec"]["selector"]
+        assert selector == {"matchLabels": services[role]["spec"]["selector"]}
+        assert set(selector["matchLabels"]) == {"app.kubernetes.io/instance", LABEL}
+        spread = spec["topologySpreadConstraints"]
+        assert {s["topologyKey"] for s in spread} == {"kubernetes.io/hostname", "topology.kubernetes.io/zone"}
+        assert all(s["labelSelector"] == selector and s["whenUnsatisfiable"] == "ScheduleAnyway"
+                   and s["maxSkew"] == 1 for s in spread)
+        assert not spec["automountServiceAccountToken"] and spec["securityContext"]["runAsNonRoot"]
+        assert spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+        sandbox = container["securityContext"]
+        assert sandbox["readOnlyRootFilesystem"] and not sandbox["allowPrivilegeEscalation"]
+        assert sandbox["capabilities"]["drop"] == ["ALL"]
+        assert ("replicas" in deployment["spec"]) == (role not in autoscalers)
+        if role in autoscalers:
+            hpa = autoscalers[role]["spec"]
+            assert hpa["scaleTargetRef"] == {"apiVersion": "apps/v1", "kind": "Deployment",
+                                             "name": deployment["metadata"]["name"]}
+            cpu, = hpa["metrics"]
+            assert cpu["type"] == "Resource" and cpu["resource"]["name"] == "cpu"
+            assert cpu["resource"]["target"]["type"] == "Utilization" and container["resources"]["requests"]["cpu"]
+            assert budgets[role]["spec"]["selector"] == selector
+            assert budgets[role]["spec"]["minAvailable"] < hpa["minReplicas"] <= hpa["maxReplicas"]
         repo, tag = container["image"].rsplit(":", 1)
         assert tag == version, (role, tag, version)
         shared = role in {"gateway", "runtime", "realtime"}

@@ -3,6 +3,11 @@ config:
   drainWindow: "5s"
   terminationGracePeriodSeconds: 60
 
+scheduling:
+  topologySpread:
+    topologyKeys: [topology.kubernetes.io/zone, kubernetes.io/hostname]
+    whenUnsatisfiable: ScheduleAnyway
+
 # Example sizing only. Reserve capacity separately for transaction clients,
 # listeners, operators and upgrades. 720 / 120 limits each pod to six locks.
 database:

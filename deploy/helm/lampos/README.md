@@ -74,6 +74,55 @@ when setting `database.lockPool.peakReplicas`. The template rejects budgets
 below the configured autoscaling maxima plus default rolling surges. A
 database can still have insufficient capacity even if the chart renders.
 
+## Placement and automatic scaling
+
+The base chart leaves placement to the scheduler. The production example
+asks Kubernetes to spread each workload across zones and hosts. Replicas of
+the same role in this release count together during a rollout. A second
+release and other service roles have independent selectors. Check that the
+nodes expose both labels before relying on zone placement.
+
+```sh
+kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname
+kubectl get deployment,hpa,pdb -n lampos -l app.kubernetes.io/instance=lamp
+kubectl describe hpa -n lampos -l app.kubernetes.io/component=gateway
+```
+
+The default `ScheduleAnyway` preference permits a rollout during a capacity
+shortage. Set `scheduling.topologySpread.topologyKeys: []` to disable it, or
+choose `whenUnsatisfiable: DoNotSchedule` after checking spare capacity and
+labels on every eligible node. A hard rule can leave a pod Pending. Neither
+rule creates more failure domains.
+
+Gateway, Runtime, Realtime, App and Web use CPU utilization from
+`metrics.k8s.io`. Install a resource metrics provider such as Metrics Server
+and verify `kubectl top pods -n lampos`. A ServiceMonitor alone does not
+supply CPU usage to the autoscaler. Set a positive CPU request for every
+workload container, including injected sidecars. The utilization target is
+relative to that request. Check `ScalingActive`, current utilization and
+available replicas under load. CPU can stay low while a model request or a
+queue is waiting on I/O.
+
+An autoscaled Deployment omits `spec.replicas`. Keep its minimum above the
+disruption budget's `minAvailable` when a node needs to drain, and check the
+upper bound against downstream capacity. To reduce scale-down churn, set
+the native autoscaling policy for just the affected role.
+
+```yaml
+services:
+  gateway:
+    hpa:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+```
+
+All seven workload pods run as a non-root user with the runtime's default
+seccomp profile. Containers drop all capabilities and use a read-only root
+filesystem. The chart disables automatic ServiceAccount token mounts.
+Health and readiness use separate endpoints on the Go services. Readiness
+allows three seconds for App's database and Gateway checks.
+
 ## Routing and observability
 
 Set `ingress.host`, `ingress.tls.secretName` and `ingress.controllerNamespace`

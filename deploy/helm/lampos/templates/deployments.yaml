@@ -1,5 +1,7 @@
 {{- $root := . -}}
 {{- $full := include "lampos.fullname" . -}}
+{{- $spread := default (dict "topologyKeys" (list)) (default dict .Values.scheduling).topologySpread -}}
+{{- include "lampos.validateSpread" $spread -}}
 {{- $tag := default .Chart.AppVersion .Values.global.imageTag -}}
 {{- $pins := .Values.global.imageDigests -}}
 {{- if not (kindIs "map" $pins) -}}
@@ -27,7 +29,7 @@
   {{- range $role := list "runtime" "realtime" -}}
     {{- $service := index $root.Values.services $role -}}
     {{- if $service.enabled -}}
-      {{- $n := int (ternary $service.hpa.maxReplicas $service.replicas $service.hpa.enabled) -}}
+      {{- $n := int (ternary (default 10 $service.hpa.maxReplicas) (default 1 $service.replicas) $service.hpa.enabled) -}}
       {{- /* Default Deployment maxSurge is 25 percent, rounded up per role. */ -}}
       {{- $required = add $required $n (div (add $n 3) 4) -}}
     {{- end -}}
@@ -41,6 +43,10 @@
 {{- $signer := and $go (ne $name "app") }}
 {{- $metrics := and $go $root.Values.monitoring.serviceMonitor.enabled }}
 {{- if $svc.enabled }}
+{{- $selector := include "lampos.componentSelector" (dict "root" $root "name" $name) }}
+{{- if and $svc.hpa $svc.hpa.enabled }}
+  {{- include "lampos.validateHPA" (dict "name" $name "service" $svc) }}
+{{- end }}
 {{- $ref := printf "%s/%s" $root.Values.global.imageRegistry $svc.image }}
 {{- if $pins }}
   {{- $digest := index $pins $svc.image }}
@@ -65,8 +71,7 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/instance: {{ $root.Release.Name }}
-      app.kubernetes.io/component: {{ $name }}
+      {{- $selector | nindent 6 }}
   template:
     metadata:
       labels:
@@ -74,6 +79,17 @@ spec:
         app.kubernetes.io/component: {{ $name }}
     spec:
       automountServiceAccountToken: false
+      {{- with $spread.topologyKeys }}
+      topologySpreadConstraints:
+        {{- range . }}
+        - topologyKey: {{ . | quote }}
+          maxSkew: {{ $spread.maxSkew }}
+          whenUnsatisfiable: {{ $spread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- $selector | nindent 14 }}
+        {{- end }}
+      {{- end }}
       {{- with $root.Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- range . }}
@@ -83,6 +99,8 @@ spec:
       serviceAccountName: {{ include "lampos.serviceAccountName" $root }}
       terminationGracePeriodSeconds: {{ $root.Values.config.terminationGracePeriodSeconds | default 45 }}
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
@@ -215,12 +233,14 @@ spec:
               port: http
             initialDelaySeconds: 10
             periodSeconds: 10
+            timeoutSeconds: 2
           readinessProbe:
             httpGet:
               path: {{ if eq $name "web" }}/{{ else }}/readyz{{ end }}
               port: http
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 3
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -288,8 +308,7 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/instance: {{ $root.Release.Name }}
-    app.kubernetes.io/component: {{ $name }}
+    {{- $selector | nindent 4 }}
   ports:
     - name: http
       port: {{ $svc.port }}
@@ -324,6 +343,10 @@ spec:
         target:
           type: Utilization
           averageUtilization: {{ $svc.hpa.targetCPUUtilizationPercentage | default 70 }}
+  {{- with $svc.hpa.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}
 {{- if and $svc.pdb $svc.pdb.enabled }}
 ---
@@ -338,8 +361,7 @@ spec:
   minAvailable: {{ $svc.pdb.minAvailable | default 1 }}
   selector:
     matchLabels:
-      app.kubernetes.io/instance: {{ $root.Release.Name }}
-      app.kubernetes.io/component: {{ $name }}
+      {{- $selector | nindent 6 }}
 {{- end }}
 {{- end }}
 {{- end }}
