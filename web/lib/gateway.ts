@@ -327,7 +327,8 @@ export interface ProactiveInboxItem {
   summary: string;
   urgency: "LOW" | "NORMAL" | "HIGH";
   status: "INFO_ONLY" | "PENDING_APPROVAL" | "APPROVED" | "DISMISSED" | "EXPIRED";
-  action_kind?: "foreground_task" | "connector_action";
+  action_kind?: "foreground_task" | "connector_action" | "calendar_prep";
+  execution_status?: "QUEUED" | "VERIFIED" | "STALE" | "UNCERTAIN" | "FAILED";
   target_connector?: string;
   target_account_label?: string;
   draft_payload?: Record<string, unknown>;
@@ -353,13 +354,18 @@ export function listInbox(status?: ProactiveInboxItem["status"], limit = 50, sig
   return api<{ items: ProactiveInboxItem[] }>("/inbox?" + query, { signal, redirect: "error" });
 }
 
-export function approveInboxItem(itemID: string, expectedActionHash: string, idempotencyKey: string, signal?: AbortSignal) {
+export async function approveInboxItem(itemID: string, expectedActionHash: string, idempotencyKey: string, signal?: AbortSignal): Promise<InboxActionResponse> {
   const init = jsonBody({ expected_action_hash: expectedActionHash });
   const headers = new Headers(init.headers);
   headers.set("Idempotency-Key", idempotencyKey);
-  return api<InboxActionResponse>("/inbox/" + encodeURIComponent(itemID) + "/approve", {
+  const response = await request("/inbox/" + encodeURIComponent(itemID) + "/approve", {
     ...init, headers, signal, redirect: "error",
   });
+  if (response.status !== 202) {
+    await response.body?.cancel();
+    throw new Error("Unexpected approval response.");
+  }
+  return response.json();
 }
 
 export function dismissInboxItem(itemID: string, signal?: AbortSignal) {

@@ -50,6 +50,8 @@ Use desktop Chrome with the Playwright version in the lockfile. Override the ins
 node tests/lumi-browser.cjs
 node tests/pwa-browser.cjs
 node tests/interactive-browser.cjs
+node --experimental-strip-types --test tests/calendar-prep.mjs
+node tests/calendar-prep-browser.cjs
 node tests/call-browser.cjs
 node tests/agent-hub-browser.cjs
 node tests/specialists-browser.cjs
@@ -73,3 +75,7 @@ node tests/automations-live-browser.cjs
 ```
 
 The memory suite checks profile scope, search, local calendar days across a daylight-saving change, superseded facts and deletion. The automation suite saves a temporary configuration through the live BFF. A separate browser fixture checks the Google snapshot form, including over-scoped, revoked and denied accounts. It never contacts Google or schedules a real task.
+
+For the calendar preparation test, run `npm run build` first. It serves the built page inside Playwright, so it needs no running server or Google account. The test covers permission selection, schedule changes, paused connections and the difference between accepting a proposal and verifying a calendar block.
+
+Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the same local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.

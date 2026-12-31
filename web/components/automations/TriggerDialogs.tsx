@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { agentName, defaultAgent, type AgentBinding } from "../../lib/agents";
+import { emptySnapshot } from "../../lib/connectorSnapshots";
 import { api, GatewayError, jsonBody } from "../../lib/gateway";
 import { Icon } from "../workbench/Symbol";
 import { SnapshotFields, useSnapshotAccounts } from "./SnapshotFields";
@@ -13,6 +14,11 @@ const cronPresets = [
   { label: "Hourly", value: "0 * * * *" },
   { label: "Weekdays 18:00", value: "0 18 * * 1-5" },
 ] as const;
+const prepPresets = [
+  { label: "Every 5 minutes", value: "*/5 * * * *" },
+  { label: "Every 15 minutes", value: "*/15 * * * *" },
+  cronPresets[1],
+];
 
 export function PulseDialog({ title, busy, onClose, children }: {
   title: string;
@@ -62,7 +68,7 @@ function initialDraft(primary: string, trigger?: Trigger): Draft {
     kind: trigger?.kind ?? "CRON",
     instruction: trigger?.instruction ?? "",
     cron: trigger?.cron ?? cronPresets[0].value,
-    snapshot: trigger?.snapshot,
+    snapshot: trigger?.pause_reason && trigger.snapshot ? emptySnapshot(trigger.snapshot.kind) : trigger?.snapshot,
     timezone: trigger?.timezone || "UTC",
     misfire_policy: trigger?.misfire_policy ?? "FIRE_ONCE_NOW",
     fire_at: trigger?.fire_at ? localDateInput(new Date(trigger.fire_at)) : "",
@@ -125,12 +131,13 @@ function operationID(operation: { current: { content: string; id: string } }, co
   return operation.current.id;
 }
 
-export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot, bindings, onClose, onSave, onReload }: {
+export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot, allowPrep, bindings, onClose, onSave, onReload }: {
   trigger?: Trigger;
   primary: string;
   personal: boolean;
   mode: PulseMode;
   allowSnapshot: boolean;
+  allowPrep: boolean;
   bindings: AgentBinding[];
   onClose: () => void;
   onSave: (row: Trigger) => void;
@@ -140,8 +147,12 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
-  const accounts = useSnapshotAccounts(allowSnapshot && draft.kind === "CRON" ? draft.snapshot : undefined);
-  const blocked = mode === "unverified" || (!!draft.snapshot && (!allowSnapshot || !accounts.valid || draft.kind !== "CRON"));
+  const prep = draft.snapshot?.kind === "google_calendar_prep";
+  const paused = trigger?.pause_reason === "CONNECTION_UNAVAILABLE";
+  const enabled = allowSnapshot && draft.kind === "CRON" && (!prep || allowPrep);
+  const accounts = useSnapshotAccounts(enabled ? draft.snapshot : undefined);
+  const blocked = mode === "unverified" || (!!draft.snapshot && (!enabled || !accounts.valid)) ||
+    (paused && (!draft.snapshot || draft.snapshot.kind !== trigger.snapshot?.kind));
   const operation = useRef({ content: "", id: "" });
   const installed = Array.from(new Set([defaultAgent, draft.agent_id, ...bindings.map((binding) => binding.agent_id)]));
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((old) => ({ ...old, [key]: value }));
@@ -160,6 +171,12 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
           ...request, method: "PUT", headers: { ...request.headers, ...ifMatch(trigger.revision) },
         })
         : await api<Trigger>("/triggers", request);
+      if (spec.snapshot?.kind === "google_calendar_prep" && (
+        !saved?.id || (trigger && saved.id !== trigger.id) || saved.agent_id !== spec.agent_id ||
+        saved.session_id !== spec.session_id || saved.kind !== "CRON" ||
+        saved.snapshot?.kind !== spec.snapshot.kind || saved.snapshot.connection_id !== spec.snapshot.connection_id ||
+        saved.snapshot.prep_connection_id !== spec.snapshot.prep_connection_id
+      )) throw new Error("Couldn’t confirm the calendar connections. Refresh your triggers before trying again.");
       onSave(saved);
     } catch (cause) {
       if (draft.snapshot && cause instanceof GatewayError && cause.status === 403) {
@@ -191,7 +208,9 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
     <PulseDialog title={trigger ? "Edit trigger" : "Create trigger"} busy={busy} onClose={onClose}>
       <form className="pulse-form" onSubmit={save}>
         {mode === "configuration" && <p className="pulse-notice">{configurationNotice}</p>}
-        {mode === "scheduled" && personal && <p className="pulse-notice">{personalNotice}</p>}
+        {mode === "scheduled" && personal && <p className="pulse-notice">{prep
+          ? "Check every 5 minutes to catch changes in time. The schedule only reads your calendar."
+          : personalNotice}</p>}
         <fieldset className="pulse-form-grid" disabled={busy}>
           <label className="studio-field">
             <span>Target agent</span>
@@ -227,7 +246,7 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
                   <input className="pulse-mono" value={draft.cron} onChange={(event) => set("cron", event.target.value)} spellCheck={false} required />
                 </label>
                 <div className="pulse-presets" role="group" aria-label="Schedule presets">
-                  {cronPresets.map(({ label, value }) => (
+                  {(prep ? prepPresets : cronPresets).map(({ label, value }) => (
                     <button type="button" className="studio-button" key={value} aria-pressed={draft.cron === value} onClick={() => set("cron", value)}>{label}</button>
                   ))}
                 </div>
@@ -243,16 +262,16 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
                   <option value="SKIP_MISSED">Skip missed runs</option>
                 </select>
               </label>
-              {allowSnapshot && (
-                <SnapshotFields selected={draft.snapshot} state={accounts} onChange={snapshot => {
+              {enabled && (
+                <SnapshotFields selected={draft.snapshot} state={accounts} allowPrep={allowPrep} paused={paused} onChange={snapshot => {
                   set("snapshot", snapshot);
                   setError("");
                 }} />
               )}
-              {!allowSnapshot && draft.snapshot && (
+              {!enabled && draft.snapshot && (
                 <div className="pulse-form-wide pulse-snapshot">
-                  <p role="alert">This workspace cannot verify the saved read-only snapshot.</p>
-                  <button type="button" className="studio-button" onClick={() => set("snapshot", undefined)}>Remove snapshot</button>
+                  <p role="alert">{prep ? "Meeting preparation is unavailable in this workspace." : "This workspace cannot verify the saved read-only snapshot."}</p>
+                  {!paused && <button type="button" className="studio-button" onClick={() => set("snapshot", undefined)}>Remove snapshot</button>}
                 </div>
               )}
             </>
@@ -276,9 +295,10 @@ export function TriggerEditor({ trigger, primary, personal, mode, allowSnapshot,
             </>
           )}
           <label className="studio-field pulse-form-wide">
-            <span>Instruction</span>
+            <span>{prep ? "Schedule label" : "Instruction"}</span>
             <textarea value={draft.instruction} onChange={(event) => set("instruction", event.target.value)} maxLength={8192}
-              placeholder={personal ? "What should your briefing cover?" : "Tell the agent what to do when this trigger runs."} rows={3} required />
+              placeholder={prep ? "Watch for meeting changes" : personal ? "What should your briefing cover?" : "Tell the agent what to do when this trigger runs."} rows={prep ? 1 : 3} required />
+            {prep && <small>The label helps you find this schedule. It cannot change the rule or grant permission.</small>}
           </label>
         </fieldset>
         {error && <p className="pulse-error" role="alert">{error}</p>}

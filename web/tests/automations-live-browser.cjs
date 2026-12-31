@@ -12,7 +12,9 @@ function loopback(value) {
 }
 
 async function main() {
-  const origin = loopback(process.env.LAMP_WORKBENCH_TEST_URL || "http://127.0.0.1:3000");
+  const built = process.argv.includes("--built-page");
+  if (built) assert(process.env.LAMP_AUTOMATIONS_BFF_URL, "Set LAMP_AUTOMATIONS_BFF_URL to a disposable loopback BFF");
+  const origin = loopback(built ? process.env.LAMP_AUTOMATIONS_BFF_URL : process.env.LAMP_WORKBENCH_TEST_URL || "http://127.0.0.1:3000");
   const browser = await chromium.launch({ channel: process.env.LAMP_UI_BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage({ viewport: { width: 1366, height: 990 } });
   page.setDefaultTimeout(10000);
@@ -25,6 +27,7 @@ async function main() {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   try {
+    if (built) await require("./built-workbench.cjs")(page, origin.origin);
     if (process.env.LAMP_AUTOMATIONS_BFF_URL) {
       const upstream = loopback(process.env.LAMP_AUTOMATIONS_BFF_URL);
       await page.route(origin.origin + "/bff/v1/**", route => {

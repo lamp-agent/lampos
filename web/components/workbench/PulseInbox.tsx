@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bell, BellRing, Check, Clock3, RefreshCw, Search, X } from "lucide-react";
 import { agentName } from "../../lib/agents";
+import { calendarChange, isCalendarItem, matchingApproval, matchingCalendarResult } from "../../lib/calendarPrep";
+import { CalendarProposal } from "./CalendarProposal";
 import {
   api, approveInboxItem, dismissInboxItem, GatewayError, listInbox,
   type HistoryEvent, type ProactiveInboxItem, type Session,
@@ -19,6 +21,15 @@ type Props = {
 const tabs = ["This Conversation", "Global Inbox & Approvals"];
 const urgency = { HIGH: "High priority", NORMAL: "Normal priority", LOW: "Low priority" };
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function formatted(value: string) {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? date.format(at) : "Time unavailable";
+}
+
+function expired(item: ProactiveInboxItem) {
+  return item.status === "PENDING_APPROVAL" && !!item.expires_at && !(Date.parse(item.expires_at) > Date.now());
+}
 
 // Render the exact prompt and draft as text, including any markup in the source.
 function Draft({ item }: { item: ProactiveInboxItem }) {
@@ -44,26 +55,30 @@ function GlobalItem({ item, busy, act }: {
   act: (action: Action) => void;
 }) {
   const pendingAction = item.status === "PENDING_APPROVAL";
-  const expired = pendingAction && item.expires_at && Date.parse(item.expires_at) <= Date.now();
+  const past = expired(item);
+  const calendar = isCalendarItem(item);
+  const change = calendar ? calendarChange(item) : undefined;
   return <article className="pulse-item" aria-busy={busy === item.item_id}>
     <div className="pulse-source">
       <span>{agentName(item.agent_id)}</span>
-      <time dateTime={item.created_at}>{date.format(new Date(item.created_at))}</time>
+      <time dateTime={item.created_at}>{formatted(item.created_at)}</time>
     </div>
     <h3 dir="auto">{item.title}</h3>
     <div className="pulse-tags">
       <span data-urgency={item.urgency}>{urgency[item.urgency]}</span>
-      {item.target_connector && <span dir="auto">{item.target_connector}</span>}
-      {item.target_account_label && <span dir="auto">{item.target_account_label}</span>}
+      {item.target_connector && <span dir="auto">{calendar ? "Google Calendar" : item.target_connector}</span>}
+      {!calendar && item.target_account_label && <span dir="auto">{item.target_account_label}</span>}
     </div>
-    <p dir="auto">{item.summary}</p>
-    {pendingAction && <Draft item={item} />}
-    {pendingAction && item.expires_at && <small>{expired ? "Expired" : "Approve by " + date.format(new Date(item.expires_at))}</small>}
-    {item.status === "APPROVED" && <strong role="status"><Check size={16} /> Approved and queued</strong>}
+    {calendar ? <CalendarProposal change={change} account={item.target_account_label} /> : <>
+      <p dir="auto">{item.summary}</p>
+      {pendingAction && <Draft item={item} />}
+      {item.status === "APPROVED" && <strong role="status"><Check size={16} /> Approved and queued</strong>}
+    </>}
+    {pendingAction && item.expires_at && <small>{past ? "Expired" : "Approve by " + formatted(item.expires_at)}</small>}
     <div className="pulse-controls">
-      {pendingAction && !expired && <button type="button" className="primary" disabled={!!busy || !item.action_hash}
-        onClick={() => act("approve")}><Check size={16} />Approve &amp; Run</button>}
-      {(pendingAction || item.status === "INFO_ONLY") && !expired && <button type="button" className="secondary"
+      {pendingAction && !past && (!calendar || change) && <button type="button" className="primary" disabled={!!busy || !item.action_hash}
+        onClick={() => act("approve")}><Check size={16} />{calendar ? "Approve 15-minute block" : "Approve & Run"}</button>}
+      {(pendingAction || item.status === "INFO_ONLY") && !past && <button type="button" className="secondary"
         disabled={!!busy} onClick={() => act("dismiss")}>Dismiss</button>}
       {item.session_id && <button type="button" className="text-btn" disabled={!!busy}
         onClick={() => act("open")}>Open conversation <ArrowUpRight size={14} /></button>}
@@ -82,6 +97,7 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [resultError, setResultError] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   const operation = useRef<AbortController | null>(null);
@@ -94,13 +110,24 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
       if (open) setLoading(true);
       try {
         // Fetch pending actions separately so a busy feed cannot bury a request.
-        const [actions, reports] = await Promise.all([
+        const [actions, reports, approved] = await Promise.all([
           listInbox("PENDING_APPROVAL", 100, c.signal),
           open ? listInbox("INFO_ONLY", 100, c.signal) : { items: [] },
+          open ? listInbox("APPROVED", 100, c.signal).catch(() => null) : { items: [] },
         ]);
         if (c.signal.aborted) return;
-        setPending(actions.items.length);
-        if (open) setRows([...actions.items, ...reports.items]);
+        // Approval may commit between these reads. Show it only once and
+        // never leave the older Approve button alongside the receipt.
+        const results = new Map((approved?.items ?? []).filter(item => item.status === "APPROVED" && isCalendarItem(item))
+          .map(item => [item.item_id, item]));
+        const requests = actions.items.filter(item => item.status === "PENDING_APPROVAL" && !results.has(item.item_id));
+        setPending(requests.filter(item => !expired(item)).length);
+        if (open) {
+          const feed = [...results.values(), ...reports.items.filter(item => item.status === "INFO_ONLY")];
+          feed.sort((a, b) => Date.parse(b.decided_at ?? b.created_at) - Date.parse(a.decided_at ?? a.created_at));
+          setRows([...requests, ...feed]);
+          setResultError(!approved);
+        }
         setLoadError(false);
       } catch {
         if (c.signal.aborted) return;
@@ -116,6 +143,47 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
     return () => { c.abort(); if (timer) clearInterval(timer); };
   }, [open, revision]);
 
+  useEffect(() => {
+    if (!open || busy || loading) return;
+    const next = Math.min(...rows.flatMap(item => item.status === "PENDING_APPROVAL" && item.expires_at
+      && !expired(item) ? [Date.parse(item.expires_at)] : []));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setRevision(n => n + 1), Math.min(86_400_000, next - Date.now() + 1));
+    return () => clearTimeout(timer);
+  }, [open, rows, busy, loading]);
+
+  // Read receipts only while visible. Never replay a write to learn its result.
+  useEffect(() => {
+    if (!open || tab !== 1 || busy || loading) return;
+    const queued = rows.filter(item => item.execution_status === "QUEUED" && calendarChange(item));
+    if (!queued.length) return;
+    const c = new AbortController();
+    let delay = 3000;
+    let timer = setTimeout(check, delay);
+    async function check() {
+      if (!document.hidden) {
+        try {
+          const { items } = await listInbox("APPROVED", 100, c.signal);
+          if (c.signal.aborted) return;
+          const updated = new Map<string, ProactiveInboxItem>();
+          let missing = false;
+          for (const item of queued) {
+            const result = items.find(next => next.item_id === item.item_id);
+            if (!result || !matchingCalendarResult(item, result)) missing = true;
+            else if (result.execution_status !== "QUEUED") updated.set(item.item_id, result);
+          }
+          setResultError(missing);
+          if (updated.size) setRows(current => current.map(item => updated.get(item.item_id) ?? item));
+        } catch {
+          if (!c.signal.aborted) setResultError(true);
+        }
+        delay = Math.min(30_000, delay * 2);
+      }
+      if (!c.signal.aborted) timer = setTimeout(check, delay);
+    }
+    return () => { c.abort(); clearTimeout(timer); };
+  }, [open, tab, rows, busy, loading, revision]);
+
   function changeTab(index: number) {
     setTab(index);
     setFilter("");
@@ -124,6 +192,11 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
 
   async function act(item: ProactiveInboxItem, action: Action) {
     if (operation.current) return;
+    if (action !== "open" && expired(item)) {
+      setNotice("This proposal expired. Refreshing the inbox.");
+      setRevision(n => n + 1);
+      return;
+    }
     const c = new AbortController();
     operation.current = c;
     setBusy(item.item_id);
@@ -141,21 +214,29 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
         approvalKeys.current.set(proposal, key);
         const result = await approveInboxItem(item.item_id, item.action_hash, key, c.signal);
         if (c.signal.aborted) return;
+        if (!matchingApproval(item, result)) throw new Error("Invalid approval receipt.");
         approvalKeys.current.delete(proposal);
         setRows(previous => previous.map(row => row.item_id === item.item_id ? result.item : row));
-        setPending(n => n - 1);
+        setPending(n => Math.max(0, n - 1));
         onApproved(result.session_id);
       } else if (action === "dismiss") {
-        await dismissInboxItem(item.item_id, c.signal);
+        const result = await dismissInboxItem(item.item_id, c.signal);
         if (c.signal.aborted) return;
+        if (result.item.status !== "DISMISSED" || result.item.item_id !== item.item_id ||
+          result.session_id !== item.session_id || result.item.session_id !== item.session_id) throw new Error("Invalid dismissal.");
         setRows(previous => previous.filter(row => row.item_id !== item.item_id));
-        if (item.status === "PENDING_APPROVAL") setPending(n => n - 1);
+        if (item.status === "PENDING_APPROVAL") setPending(n => Math.max(0, n - 1));
         setNotice("Item dismissed.");
       }
     } catch (err) {
       if (c.signal.aborted) return;
-      if (action !== "open" && err instanceof GatewayError && [404, 409].includes(err.status)) {
+      if (action !== "open" && err instanceof GatewayError && [404, 409, 410].includes(err.status)) {
         setNotice("This item changed or expired. Check the latest inbox before trying again.");
+        setRevision(n => n + 1);
+      } else if (action !== "open" && isCalendarItem(item)) {
+        setNotice(err instanceof GatewayError && err.status === 403
+          ? "Access denied. Check your calendar connections and agent permissions."
+          : "Couldn’t verify the response. Check the refreshed calendar status before trying again.");
         setRevision(n => n + 1);
       } else {
         setNotice(action === "open" ? "Couldn’t open this conversation." : "Couldn’t update this item. Please try again.");
@@ -172,7 +253,8 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
   const matches = query ? items.filter(item => item.text?.toLowerCase().includes(query)) : items;
   const globalMatches = query ? rows.filter(item => [
     item.title, item.summary, agentName(item.agent_id), item.foreground_prompt, item.target_connector,
-    item.target_account_label, JSON.stringify(item.draft_payload),
+    item.target_account_label, item.execution_status, isCalendarItem(item) ? "Google Calendar preparation" : undefined,
+    JSON.stringify(item.draft_payload),
   ].some(field => field?.toLowerCase().includes(query))) : rows;
   const global = tab === 1;
   const count = global ? globalMatches.length : matches.length;
@@ -216,10 +298,11 @@ export function PulseInbox({ items, onLocate, onManage, onSession, onApproved }:
         <div key={tab} className="pulse-panel" role="tabpanel" id="pulse-panel" aria-labelledby={"pulse-tab-" + tab}>
           {(global ? rows.length : items.length) > 0 && <label className="pulse-filter">
             <Search size={16} />
-            <input aria-label="Search updates" placeholder={global ? "Search updates, drafts or accounts" : "Search updates"} type="search"
+            <input aria-label="Search updates" placeholder={global ? "Search inbox" : "Search updates"} type="search"
               value={filter} maxLength={256} onChange={e => { setFilter(e.target.value); setLimit(12); }} />
           </label>}
           {global && notice && <p className="pulse-message" role="status">{notice}</p>}
+          {global && ready && resultError && <p className="pulse-message" role="alert">Calendar results may be out of date. Refresh your inbox to check again.</p>}
           <section aria-label="Automation updates" className="pulse-results">
             {global && loading && <p role="status">Loading inbox…</p>}
             {global && !loading && loadError && <p role="alert">Couldn’t load your inbox. Refresh to try again.</p>}

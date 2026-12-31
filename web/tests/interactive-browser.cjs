@@ -274,6 +274,7 @@ async function main() {
   assert(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname), "Use a local workbench");
   const browser = await chromium.launch(process.env.LAMP_UI_BROWSER_EXECUTABLE ? { executablePath: process.env.LAMP_UI_BROWSER_EXECUTABLE } : { channel: process.env.LAMP_UI_BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
+  if (process.argv.includes("--built-page")) await require("./built-workbench.cjs")(page, origin.origin);
   const ui = await installFixture(page);
   page.setDefaultTimeout(8000);
   const errors = [], direct = [];

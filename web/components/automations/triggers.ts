@@ -12,7 +12,7 @@ type MisfirePolicy = "FIRE_ONCE_NOW" | "SKIP_MISSED";
 export type PulseMode = "scheduled" | "configuration" | "unverified";
 
 export const configurationNotice = "Configuration only. These triggers never run, cannot receive events and disappear on restart.";
-export const personalNotice = "Personal subscriptions analyze your instruction, an optional snapshot or an event. They cannot send email or write to connected apps.";
+export const personalNotice = "Personal subscriptions run in the background. They cannot send email or write to connected apps. Review proposed actions in your Pulse inbox.";
 
 export interface TriggerSpec {
   agent_id: string;
@@ -34,6 +34,7 @@ export interface TriggerSpec {
 export interface Trigger extends Omit<TriggerSpec, "hmac_secret_ref"> {
   id: string;
   status: "ACTIVE" | "COMPLETED" | "CANCELED";
+  pause_reason?: "CONNECTION_UNAVAILABLE";
   revision: number;
   signed_events: boolean;
   next_fire_at?: string;

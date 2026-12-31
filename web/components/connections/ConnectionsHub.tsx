@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { agentName, defaultAgent, type AgentDefinition } from "../../lib/agents";
 import { api, errorMessage, jsonBody } from "../../lib/gateway";
-import { googleRead, type ConnectorCatalog, type OAuthConnection } from "../../lib/connectorSnapshots";
+import { googleEvents, googleOwnedEvents, googleRead, type ConnectorCatalog, type OAuthConnection } from "../../lib/connectorSnapshots";
 import { changeExtension, inventory, manifestLimit, pluginError, slots, type PluginScope } from "../../lib/plugins";
 import { Icon } from "../workbench/Symbol";
 import { StudioHeader } from "../workbench/StudioHeader";
@@ -141,14 +141,16 @@ function oauthDestination(value: string) {
 
 type OAuthProvider = (typeof oauthProviders)[number];
 
-function AddAccount({ provider, accounts, busy, onConnect }: {
+function AddAccount({ provider, accounts, busy, onConnect, allowPrep }: {
   provider: OAuthProvider;
   accounts: OAuthConnection[];
   busy: string;
+  allowPrep: boolean;
   onConnect: (provider: OAuthProvider, label: string, replaceID?: string, scopes?: string[]) => Promise<void>;
 }) {
   const [label, setLabel] = useState("");
   const [scope, setScope] = useState("");
+  const prep = scope === googleOwnedEvents || scope === googleEvents;
   const value = label.trim();
   const duplicate = accounts.some(account => account.account_label === value);
   const invalid = new TextEncoder().encode(value).length > 160 || /[\p{Cc}\p{Cf}]/u.test(value);
@@ -157,7 +159,8 @@ function AddAccount({ provider, accounts, busy, onConnect }: {
     : value ? "Use this label when asking Lumi to select an account." : "Leave blank to use as the default account.";
   return <form className="connection-add-account" onSubmit={event => {
     event.preventDefault();
-    if (!busy && !duplicate && !invalid) void onConnect(provider, value, undefined, scope ? [scope] : undefined);
+    if (busy || duplicate || invalid || (prep && !allowPrep)) return;
+    void onConnect(provider, value, undefined, prep ? [googleRead.calendar, scope] : scope ? [scope] : undefined);
   }}>
     <label htmlFor={`account-label-${provider.id}`}>Account label</label>
     <input id={`account-label-${provider.id}`} maxLength={160} value={label} autoComplete="off"
@@ -172,13 +175,20 @@ function AddAccount({ provider, accounts, busy, onConnect }: {
           <option value={googleRead.events}>Calendar events · Read only</option>
           <option value={googleRead.calendar}>Calendar · Read only</option>
           <option value={googleRead.mail}>Gmail · Read only</option>
+          {(allowPrep || prep) && <optgroup label="Calendar preparation" disabled={!allowPrep}>
+            <option value={googleOwnedEvents}>Calendar · Preparation (owned)</option>
+            <option value={googleEvents}>Calendar · Preparation (all editable)</option>
+          </optgroup>}
         </select>
       </label>
-      <small>{scope
+      <small>{prep && !allowPrep ? "Calendar preparation is unavailable. Refresh to check permissions." : prep ? <>
+        Grants calendar read access and event editing on {scope === googleOwnedEvents
+          ? "calendars you own." : "all editable calendars. Choose owned calendars if possible."} Connect the same Google account separately with Calendar · Read only.
+      </> : scope
         ? "The workspace must allow this permission. Review Google's consent screen before connecting."
         : "To use a scheduled snapshot, connect a separate read-only account."}</small>
     </>}
-    <button type="submit" className="studio-button" disabled={Boolean(busy) || duplicate || invalid}
+    <button type="submit" className="studio-button" disabled={Boolean(busy) || duplicate || invalid || (prep && !allowPrep)}
       aria-label={`Connect ${provider.label}`}>
       <Icon name="plug" size={16} /> {busy === provider.id ? "Opening…" : accounts.length ? "Add account" : "Connect"}
     </button>
@@ -297,8 +307,19 @@ function useOAuthActions(reload: () => Promise<void>, connections?: AccountSumma
   return { busy, connect, revoke, feedback };
 }
 
-function OAuthConnectors() {
+function OAuthConnectors({ personal }: { personal: boolean }) {
   const { data, loading, error, reload } = useCatalog(loadConnectors);
+  const [allowPrep, setAllowPrep] = useState(false);
+  useEffect(() => {
+    if (!personal || !data?.configured_providers.includes("google")) return;
+    const controller = new AbortController();
+    api<{ available: string[] }>("/system/Capabilities", { signal: controller.signal }).then(({ available }) => {
+      if (!controller.signal.aborted) setAllowPrep(available.includes("pulse_calendar_prep"));
+    }).catch(() => {
+      if (!controller.signal.aborted) setAllowPrep(false);
+    });
+    return () => controller.abort();
+  }, [personal, data]);
   const { busy, connect, revoke, feedback } = useOAuthActions(reload, data?.connections);
   const delegated = data?.connections.filter(row => row.provider.startsWith("mcp.") && row.status === "ACTIVE") ?? [];
   return <>
@@ -350,7 +371,8 @@ function OAuthConnectors() {
           </ul>}
           <footer className="connection-card-foot">
             {configured
-              ? <AddAccount key={accounts.length} provider={provider} accounts={accounts} busy={busy} onConnect={connect} />
+              ? <AddAccount key={accounts.length} provider={provider} accounts={accounts} busy={busy} onConnect={connect}
+                allowPrep={personal && allowPrep && provider.id === "google"} />
               : <p>Ask your administrator to set up {provider.label}.</p>}
           </footer>
         </article>;
@@ -677,9 +699,10 @@ function Plugins({ definitions, userId }: { definitions: AgentDefinition[]; user
   </>;
 }
 
-export function ConnectionsHub({ definitions, userId, onDock }: {
+export function ConnectionsHub({ definitions, userId, personal, onDock }: {
   definitions: AgentDefinition[];
   userId: string;
+  personal: boolean;
   onDock: () => void;
 }) {
   const [active, setActive] = useState<(typeof tabs)[number]["id"]>("oauth");
@@ -711,7 +734,7 @@ export function ConnectionsHub({ definitions, userId, onDock }: {
       </div>
       {tabs.map(tab => <div className="connection-tab-panel" role="tabpanel" id={`connection-panel-${tab.id}`} key={tab.id}
         aria-labelledby={`connection-tab-${tab.id}`} hidden={active !== tab.id}>
-        {active === tab.id && (tab.id === "oauth" ? <OAuthConnectors /> : tab.id === "channels" ? <MessagingChannels /> :
+        {active === tab.id && (tab.id === "oauth" ? <OAuthConnectors personal={personal} /> : tab.id === "channels" ? <MessagingChannels /> :
           <Plugins definitions={definitions} userId={userId} />)}
       </div>)}
     </div>

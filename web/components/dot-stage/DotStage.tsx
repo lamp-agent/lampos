@@ -554,7 +554,8 @@ export function DotStage() {
         ) : view === "memory" ? (
           <MemoryStudio bindings={bindings} definitions={agents} onDock={() => setDock(true)} />
         ) : view === "connections" ? (
-          <ConnectionsHub userId={me.user.id} definitions={agents} onDock={() => setDock(true)} />
+          <ConnectionsHub userId={me.user.id} definitions={agents} onDock={() => setDock(true)}
+            personal={!me.primary_session.app_id && !me.user.tenant_id.startsWith("app.")} />
         ) : view === "automations" ? (
           <AutomationsHub me={me} bindings={bindings} onDock={() => setDock(true)} />
         ) : view === "settings" ? (

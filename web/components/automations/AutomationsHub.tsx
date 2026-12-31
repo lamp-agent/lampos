@@ -31,6 +31,9 @@ function TriggerDetails({ trigger, mode }: { trigger: Trigger; mode: PulseMode }
           {trigger.snapshot && <div><dt>Read-only snapshot</dt><dd>
             {snapshots[trigger.snapshot.kind]?.title ?? "Unsupported snapshot"} · {trigger.snapshot.connection_id.slice(-8)}
           </dd></div>}
+          {trigger.snapshot?.kind === "google_calendar_prep" && <div><dt>After approval</dt><dd>
+            Private 15-minute block · {trigger.snapshot.prep_connection_id?.slice(-8) || "Connection unavailable"}
+          </dd></div>}
         </>
       )}
       {trigger.fire_at && (
@@ -54,6 +57,7 @@ function TriggerDetails({ trigger, mode }: { trigger: Trigger; mode: PulseMode }
 
 function TriggerRow({ trigger, mode, show }: { trigger: Trigger; mode: PulseMode; show: (dialog: Dialog) => void }) {
   const active = trigger.status === "ACTIVE";
+  const paused = active && trigger.pause_reason === "CONNECTION_UNAVAILABLE";
   return (
     <li className="studio-panel pulse-row">
       <div className="pulse-row-main">
@@ -61,14 +65,15 @@ function TriggerRow({ trigger, mode, show }: { trigger: Trigger; mode: PulseMode
         <div className="pulse-row-heading">
           <h2>{triggerKinds[trigger.kind]} <span>· {agentName(trigger.agent_id)}</span></h2>
           <div className="pulse-badges">
-            <span className="studio-badge" data-tone={active && mode === "scheduled" ? "success" : undefined}>
-              {mode === "configuration" ? "Configuration only" : mode === "unverified" ? "Execution unverified" : statuses[trigger.status]}
+            <span className="studio-badge" data-tone={paused ? "warning" : active && mode === "scheduled" ? "success" : undefined}>
+              {paused ? "Paused" : mode === "configuration" ? "Configuration only" : mode === "unverified" ? "Execution unverified" : statuses[trigger.status]}
             </span>
             {trigger.signed_events && <span className="studio-badge"><Icon name="shield" size={13} /> Signed webhook</span>}
           </div>
         </div>
       </div>
       <p className="pulse-instruction">{trigger.instruction}</p>
+      {paused && <p className="pulse-notice">A Google connection is unavailable. Reconnect in Connections, then edit this trigger and select your accounts again.</p>}
       <div className="pulse-row-footer">
         <TriggerDetails trigger={trigger} mode={mode} />
         {active && (
@@ -239,6 +244,7 @@ export function AutomationsHub({ me, bindings, onDock }: {
           personal={personal}
           mode={mode}
           allowSnapshot={personal && mode === "scheduled" && available.includes("pulse_personal_snapshots")}
+          allowPrep={available.includes("pulse_calendar_prep")}
           bindings={bindings}
           onClose={close}
           onSave={(row) => {

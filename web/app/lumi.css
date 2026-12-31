@@ -336,6 +336,18 @@ dialog.pulse-inbox[open] {
 .pulse-draft dt { color: var(--sub); }
 .pulse-draft dd { white-space: pre-wrap; }
 .pulse-item strong { color: var(--accent-text); font-size: 13px; }
+.pulse-calendar dl + h4 { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px; }
+.pulse-calendar time { font-variant-numeric: tabular-nums; }
+.pulse-calendar dl > div { grid-template-columns: minmax(60px, 24%) minmax(0, 1fr); }
+@media (max-width: 420px) {
+  .pulse-calendar { padding: 10px; gap: 6px; }
+  .pulse-calendar dl { font-size: 12px; gap: 4px; }
+  .pulse-calendar dl > div { gap: 4px; }
+}
+.pulse-calendar small, .pulse-outcome { line-height: 1.5; }
+.pulse-outcome { display: grid; gap: 4px; }
+.pulse-outcome[data-state="QUEUED"] strong { color: var(--sub); }
+.pulse-outcome:is([data-state="FAILED"], [data-state="STALE"], [data-state="UNCERTAIN"]) strong { color: var(--warning); }
 .pulse-controls .text-btn { margin-left: auto; }
 .pulse-results > .secondary { margin-top: 12px; width: 100%; }
 .turn-block.located { outline: 2px solid var(--accent-ring); outline-offset: 4px; border-radius: 14px; }

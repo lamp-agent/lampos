@@ -6,6 +6,10 @@ export const googleRead = {
   mail: "https://www.googleapis.com/auth/gmail.readonly",
 };
 
+// pulse.CalendarWriteScope accepts exactly one of these beside calendar.readonly.
+export const googleOwnedEvents = "https://www.googleapis.com/auth/calendar.events.owned";
+export const googleEvents = "https://www.googleapis.com/auth/calendar.events";
+
 export interface OAuthConnection {
   id: string;
   provider: string;
@@ -32,18 +36,46 @@ export const snapshots = {
     tool: "gmail_list_messages",
     grants: [googleRead.mail],
   },
+  google_calendar_prep: {
+    title: "Calendar · Meeting changes",
+    detail: "The first scan records the next 24 hours. When a meeting moves by 15 minutes or more, review a private 15-minute block in your Pulse inbox.",
+    tool: "gcal_list_events",
+    grants: [googleRead.calendar],
+  },
 };
 
 export type SnapshotKind = keyof typeof snapshots;
-export type Snapshot = { kind: SnapshotKind; connection_id: string };
+export type Snapshot =
+  | { kind: Exclude<SnapshotKind, "google_calendar_prep">; connection_id: string }
+  | { kind: "google_calendar_prep"; connection_id: string; prep_connection_id: string };
+
+export function emptySnapshot(kind: SnapshotKind): Snapshot {
+  return kind === "google_calendar_prep" ? { kind, connection_id: "", prep_connection_id: "" }
+    : { kind, connection_id: "" };
+}
 
 const permitted = new Set(Object.values(googleRead));
+const connectionID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function activeGoogle(catalog: ConnectorCatalog) {
+  if (!catalog.configured_providers.includes("google")) return [];
+  return catalog.connections.filter(account => account.provider === "google" && account.status === "ACTIVE" &&
+    typeof account.id === "string" && account.id && Array.isArray(account.scopes));
+}
 
 export function eligibleAccounts(catalog: ConnectorCatalog, kind: SnapshotKind) {
-  if (!catalog.configured_providers.includes("google") || !Object.hasOwn(snapshots, kind)) return [];
-  return catalog.connections.filter(account =>
-    account.provider === "google" && account.status === "ACTIVE" && account.id &&
-    Array.isArray(account.scopes) && account.scopes.every(scope => permitted.has(scope)) &&
+  if (!Object.hasOwn(snapshots, kind)) return [];
+  return activeGoogle(catalog).filter(account =>
+    (kind !== "google_calendar_prep" || (connectionID.test(account.id) && account.scopes.length === 1)) &&
+    account.scopes.every(scope => permitted.has(scope)) &&
     snapshots[kind].grants.some(scope => account.scopes.includes(scope))
+  );
+}
+
+export function prepAccounts(catalog: ConnectorCatalog, readID: string) {
+  return activeGoogle(catalog).filter(({ id, scopes }) =>
+    connectionID.test(id) && id.toLowerCase() !== readID.toLowerCase() &&
+    scopes.length === 2 && scopes.includes(googleRead.calendar) &&
+    (scopes.includes(googleOwnedEvents) || scopes.includes(googleEvents))
   );
 }
