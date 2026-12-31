@@ -80,10 +80,27 @@ Read the matching item from `GET /v1/agent-api/inbox?status=APPROVED`. Check `ex
 
 The worker checks the live trigger revision, owner, Agent, both grants and the run lease. It compares the foreground primary calendar identity with the background scan before reading meeting details. It checks the meeting and the availability of the slot again before creating a private event with a stable ID. Calendar checks and event insertion are separate requests, so another appointment can still arrive between them. The worker records the write attempt before dispatch. Recovery can read the event by ID without repeating the POST. A subsequent meeting change never deletes or moves a block that was already created.
 
+## Understand the last 30 days
+
+When `proactive_inbox_metrics` is available, call `GET /v1/agent-api/inbox/metrics` with the owner's credentials. It takes no parameters. The response covers all items created from `window_start` through `as_of`, a rolling 720 hours, across all pages. It includes only active personal sessions and Agents the owner can currently access. Removing an Agent or archiving a session can change past counts.
+
+| Measure | How to read it |
+| --- | --- |
+| `proposed` | One count per action in the inbox. It equals `pending + approved + dismissed + expired`. A retry of the same approval still counts once. |
+| `info_only` | Reports, including reports the owner dismissed. These do not enter either rate. |
+| `adoption_rate` | `approved / (approved + dismissed)`. Only an explicit decision counts. Expiration and silence do not count as a refusal. |
+| `calendar_approved` | Approved calendar proposals, split into `queued`, `verified`, `stale`, `uncertain` and `failed`. An approved ordinary task has no calendar receipt and stays outside these counts. |
+| `conflicts` | A subset of `stale`. The meeting was still at the approved time, but the final check found another event in the preparation slot. This excludes clashes detected before approval and old receipts with no specific reason. |
+| `verified_rate` | `verified / (calendar_approved - queued)`. This is the share of finished calendar approvals with confirmed creation. Uncertain and stale outcomes stay in the denominator. |
+
+Rates are fractions from 0 to 1, or `null` when no qualifying cases exist. A user who approved three proposals and declined one has an adoption rate of 0.75, even if two other proposals expired. The inbox alone cannot reveal meetings the system missed, so the live response omits a miss rate.
+
 ## Reproduce locally
 
 Set `LAMP_TEST_POSTGRES_DSN` to a disposable PostgreSQL 17 database with pgvector installed in `public`. The [HTTP acceptance test](../gateway/calendar_prep_test.go) isolates its schema, replaces Google with an in-process transport and runs the real Gateway, scheduler and durable worker. It requires no Google account or paid model.
 
 ```sh
-go test -race -count=1 -v -run '^TestCalendarPrep' ./gateway ./gateway/connectors ./api/pulse
+go test -race -count=1 -v -run '^Test(CalendarPrep|InboxMetrics|ProactiveInboxSplitGateway)' ./gateway ./gateway/connectors ./api/pulse
 ```
+
+Check for `PASS` on `TestCalendarPrepThroughAgentAPI`. With no database it skips. The `calendar_reference` line compares proposals returned by the authenticated inbox with [12 expected changes](../gateway/inbox_metrics_test.go) in a synthetic calendar. Each before-and-after pair can match once. The report shows missing, duplicate or unexpected proposals, and computes `miss_rate = missing / expected` for that fixture only. It uses no personal calendar data.

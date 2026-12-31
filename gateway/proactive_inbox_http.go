@@ -17,6 +17,7 @@ func (s *service) mountProactiveInbox(mux *http.ServeMux) {
 	for _, base := range []string{"/v1/inbox", agentAPIPrefix + "/inbox"} {
 		for pattern, action := range map[string]string{
 			"GET " + base:                         "inbox.list",
+			"GET " + base + "/metrics":            "inbox.metrics",
 			"POST " + base + "/{item_id}/approve": "inbox.approve",
 			"POST " + base + "/{item_id}/dismiss": "inbox.dismiss",
 		} {
@@ -30,7 +31,12 @@ func (s *service) mountProactiveInbox(mux *http.ServeMux) {
 func (s *service) inboxHTTP(w http.ResponseWriter, r *http.Request, owner api.Scope, action string) {
 	q := workbenchRequest{Owner: owner, Action: action, ItemID: r.PathValue("item_id")}
 	status := http.StatusOK
-	if action == "inbox.list" {
+	if action == "inbox.metrics" {
+		if r.URL.RawQuery != "" || r.ContentLength != 0 {
+			fail(w, api.ErrInvalid)
+			return
+		}
+	} else if action == "inbox.list" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			fail(w, api.ErrInvalid)
@@ -74,6 +80,14 @@ func (s *service) inboxHTTP(w http.ResponseWriter, r *http.Request, owner api.Sc
 		workbenchError(w, err)
 		return
 	}
+	if action == "inbox.metrics" {
+		if reply.InboxMetrics == nil {
+			workbenchError(w, errWorkbenchUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, reply.InboxMetrics)
+		return
+	}
 	if action == "inbox.list" {
 		if reply.InboxItems == nil {
 			reply.InboxItems = []api.ProactiveInboxItem{}
@@ -104,6 +118,14 @@ func (s *service) localInbox(ctx context.Context, q workbenchRequest) (out workb
 	}
 	var item api.ProactiveInboxItem
 	switch q.Action {
+	case "inbox.metrics":
+		reader, ok := inbox.(store.InboxMetricsStore)
+		if !ok {
+			return out, errWorkbenchUnavailable
+		}
+		metrics, err := reader.InboxMetrics(ctx, q.Owner)
+		out.InboxMetrics = &metrics
+		return out, err
 	case "inbox.list":
 		out.InboxItems, err = inbox.ListInbox(ctx, q.Owner, q.InboxStatus, q.Limit)
 		return out, err

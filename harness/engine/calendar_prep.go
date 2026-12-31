@@ -51,6 +51,8 @@ func (s *runStep) calendarTurn(ctx context.Context) error {
 	switch status {
 	case api.PrepVerified:
 		text = "I verified the private 15-minute preparation block on your calendar."
+	case api.PrepConflict:
+		text = "Another event occupies the approved preparation time. I did not create a block."
 	case api.PrepStale:
 		text = "The approved meeting or time slot is no longer available. I did not create a block."
 	case api.PrepFailed:

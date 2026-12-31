@@ -151,17 +151,22 @@ func dismissedInstances(ctx context.Context, tx *sql.Tx, owner api.Scope, calend
 }
 
 func pgCalendarResult(ctx context.Context, tx *sql.Tx, r contracts.Run, outcome string) error {
+	conflict := outcome == api.PrepConflict
+	if conflict {
+		outcome = api.PrepStale
+	}
 	switch outcome {
 	case api.PrepVerified, api.PrepStale, api.PrepFailed, api.PrepUncertain:
 	default:
 		return api.ErrInvalid
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE proactive_inbox_items
-    SET draft_payload=jsonb_set(draft_payload,'{calendar,outcome}',to_jsonb($4::text))
+    SET draft_payload=jsonb_set(draft_payload,'{calendar}',(draft_payload->'calendar') ||
+       jsonb_build_object('outcome',$4::text) || CASE WHEN $5::boolean THEN '{"slot_conflict":true}'::jsonb ELSE '{}'::jsonb END)
     WHERE tenant_id=$1 AND user_id=$2 AND approval_run_id=$3 AND action_kind='calendar_prep'
       AND status='APPROVED' AND draft_payload ? 'calendar' AND draft_payload#>>'{calendar,outcome}' IS NULL
       AND (COALESCE(draft_payload#>>'{calendar,attempted}','false')='true')=($4 IN ('VERIFIED','UNCERTAIN'))`,
-		r.Owner.TenantID, r.Owner.UserID, r.ID, outcome)
+		r.Owner.TenantID, r.Owner.UserID, r.ID, outcome, conflict)
 	if err != nil {
 		return pgError(err)
 	}

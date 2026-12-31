@@ -92,15 +92,16 @@ const pgInboxStatus = `CASE
  ) THEN 'EXPIRED'
  ELSE status END`
 
-const pgInboxCols = `item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,` + pgInboxStatus + `,
-	action_kind,target_connector,target_account_label,COALESCE(draft_payload->>'foreground_prompt',''),COALESCE(draft_payload->'preview','{}'::jsonb),
-	source_events,action_hash,approval_run_id,created_at,expires_at,decided_at,
-    CASE WHEN action_kind='calendar_prep' AND status='APPROVED' THEN
+const pgInboxExecution = `CASE WHEN action_kind='calendar_prep' AND status='APPROVED' THEN
         COALESCE(draft_payload#>>'{calendar,outcome}',
             CASE WHEN EXISTS(SELECT FROM agent_runs r WHERE r.id=NULLIF(approval_run_id,'')::uuid AND r.status IN ('QUEUED','RUNNING')) THEN 'QUEUED'
             WHEN draft_payload#>>'{calendar,attempted}'='true' THEN 'UNCERTAIN'
             ELSE 'FAILED' END)
         ELSE '' END`
+
+const pgInboxCols = `item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,` + pgInboxStatus + `,
+	action_kind,target_connector,target_account_label,COALESCE(draft_payload->>'foreground_prompt',''),COALESCE(draft_payload->'preview','{}'::jsonb),
+	source_events,action_hash,approval_run_id,created_at,expires_at,decided_at,` + pgInboxExecution
 
 const pgInboxOwner = `tenant_id=$1 AND user_id=$2 AND EXISTS(SELECT 1 FROM users WHERE tenant_id=$3 AND subject=$2 AND NOT erasing)`
 

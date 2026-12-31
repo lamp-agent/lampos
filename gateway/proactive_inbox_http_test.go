@@ -92,6 +92,13 @@ func testProactiveInbox(t *testing.T, db interface {
 	owner := splitAgentClient{t, front.URL, "owner"}
 	const path = "/v1/inbox"
 	requestAPI(t, front.Config.Handler, "GET", path, "", "", "", 401)
+	requestAPI(t, front.Config.Handler, "GET", path+"/metrics", "", "", "", 401)
+	owner.request("GET", path+"/metrics?user_id=bob", "", nil, nil, 400)
+	owner.request("GET", path+"/metrics?limit=1", "", nil, nil, 400)
+	empty := readInboxMetrics(t, owner, path+"/metrics")
+	if empty.Proposed != 0 || empty.AdoptionRate != nil || empty.VerifiedRate != nil {
+		t.Fatal("invented decisions in empty account")
+	}
 	for _, query := range []string{"?status=UNKNOWN", "?limit=0", "?limit=201", "?limit=2&limit=1", "?user_id=bob"} {
 		owner.request("GET", path+query, "", nil, nil, 400)
 	}
@@ -127,6 +134,9 @@ func testProactiveInbox(t *testing.T, db interface {
 		other := splitAgentClient{t, front.URL, who}
 		if len(list(other, api.InboxPendingApproval)) != 0 {
 			t.Fatal("proposal visible outside owner scope")
+		}
+		if m := readInboxMetrics(t, other, path+"/metrics"); m.Proposed != 0 || m.InfoOnly != 0 {
+			t.Fatal("cross-owner metric")
 		}
 		other.request("POST", approve, "first", req, nil, 404)
 		other.request("POST", dismiss, "", nil, nil, 404)
@@ -191,6 +201,11 @@ func testProactiveInbox(t *testing.T, db interface {
 		t.Fatal("foreground task lost its source conversation")
 	}
 	owner.verifyTurns(agentRunReceipt{Run: taskReceipt.ExecutionRunID, Session: task.ID}, "Review complete.")
+	m := readInboxMetrics(t, owner, agentAPIPrefix+"/inbox/metrics")
+	if m.Proposed != 3 || m.Approved != 2 || m.Dismissed != 1 || m.InfoOnly != 1 || m.AdoptionRate == nil ||
+		*m.AdoptionRate != 2.0/3 || m.CalendarApproved != 0 || m.VerifiedRate != nil {
+		t.Fatalf("misclassified approved turns or dismissed information: %+v", m)
+	}
 }
 
 func TestInboxConnectorOverrides(t *testing.T) {

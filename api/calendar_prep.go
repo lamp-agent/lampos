@@ -3,10 +3,12 @@ package api
 import "time"
 
 const (
-	CalendarPrep  = "calendar_prep"
-	PrepQueued    = "QUEUED"
-	PrepVerified  = "VERIFIED"
-	PrepStale     = "STALE"
+	CalendarPrep = "calendar_prep"
+	PrepQueued   = "QUEUED"
+	PrepVerified = "VERIFIED"
+	PrepStale    = "STALE"
+	// PrepConflict is private execution evidence. The public status remains STALE.
+	PrepConflict  = "SLOT_CONFLICT"
 	PrepFailed    = "FAILED"
 	PrepUncertain = "UNCERTAIN"
 	PrepDuration  = 15 * time.Minute

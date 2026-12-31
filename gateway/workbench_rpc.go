@@ -54,6 +54,7 @@ type workbenchSession struct {
 }
 
 type workbenchReply struct {
+	InboxMetrics    *api.InboxMetrics        `json:"inbox_metrics,omitempty"`
 	InboxItems      []api.ProactiveInboxItem `json:"inbox_items,omitempty"`
 	InboxAction     *api.InboxActionResponse `json:"inbox_action,omitempty"`
 	TraceTree       *api.TraceTree           `json:"trace_tree,omitempty"`
@@ -131,7 +132,7 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	role := "member"
 	switch q.Action {
-	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "interactive.plan", "canvas.read", "canvas.history", "inbox.list":
+	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "interactive.plan", "canvas.read", "canvas.history", "inbox.list", "inbox.metrics":
 		role = "viewer"
 	}
 	if err := s.guardOrgRole(ctx, q.Owner, role); err != nil {

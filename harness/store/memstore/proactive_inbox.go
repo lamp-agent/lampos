@@ -68,6 +68,46 @@ func (m *Memory) ListInbox(ctx context.Context, owner api.Scope, status string, 
 	return out, ctx.Err()
 }
 
+func (m *Memory) InboxMetrics(ctx context.Context, owner api.Scope) (api.InboxMetrics, error) {
+	var metrics api.InboxMetrics
+	if err := contracts.CheckMetricsOwner(owner); err != nil {
+		return metrics, err
+	}
+	// Capture just the active personal items under the store lock. Consult
+	// current installations after releasing it, preserving registry lock order.
+	groups := make(map[string]map[contracts.InboxGroup]int64)
+	m.mu.RLock()
+	now := time.Now().UTC()
+	start := now.Add(-contracts.InboxMetricsWindow)
+	for _, item := range m.inbox[owner] {
+		if item.CreatedAt.Before(start) || item.CreatedAt.After(now) {
+			continue
+		}
+		h := m.sessions[item.SessionID]
+		if h == nil || h.archived || h.session.Owner != owner || h.session.AppID != "" || h.session.AgentID != item.AgentID || api.IsSystemAgentID(item.AgentID) {
+			continue
+		}
+		if groups[item.AgentID] == nil {
+			groups[item.AgentID] = make(map[contracts.InboxGroup]int64)
+		}
+		i := inboxAt(item, now)
+		groups[item.AgentID][contracts.InboxGroup{Action: i.ActionKind, Status: i.Status, Execution: i.ExecutionStatus}]++
+	}
+	m.mu.RUnlock()
+	bindings, err := m.AgentRegistry().Bindings(ctx, owner)
+	if err != nil {
+		return metrics, err
+	}
+	for _, b := range bindings {
+		for group, count := range groups[b.AgentID] {
+			if err := group.Count(&metrics, count); err != nil {
+				return api.InboxMetrics{}, err
+			}
+		}
+	}
+	return contracts.FinishInboxMetrics(metrics, now), ctx.Err()
+}
+
 func (m *Memory) inboxLocked(ctx context.Context, owner api.Scope, id string) (api.ProactiveInboxItem, error) {
 	if err := owner.Validate(); err != nil {
 		return api.ProactiveInboxItem{}, err

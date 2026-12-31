@@ -434,10 +434,14 @@ func TestCalendarPrepThroughAgentAPI(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("calendar check never started")
 		}
+		if m := readInboxMetrics(t, owner, "/inbox/metrics"); m.Queued != 1 || m.CalendarApproved != 7 || m.VerifiedRate == nil || *m.VerifiedRate != 1.0/6 {
+			t.Fatalf("in-flight action miscounted: %+v", m)
+		}
 		accounts.request("DELETE", "/"+freshRead.ID, "", nil, nil, 204)
 	}()
 	wait(inFlight.ExecutionRunID, store.RunFailed)
 	owner.request("POST", approvePath(pending), "in-flight", approveRequest(pending), &inFlight, 202)
+	checkCalendarMetrics(t, owner, other, original)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if inFlight.Item.ExecutionStatus != api.PrepFailed || fake.writes != 3 || fake.verified != 3 {

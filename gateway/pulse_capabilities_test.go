@@ -56,7 +56,7 @@ func TestPulseDeploymentCapabilities(t *testing.T) {
 			if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 				t.Fatalf("invalid deployment report: HTTP %d", w.Code)
 			}
-			for _, key := range []string{"proactive_inbox", "memory_evidence"} {
+			for _, key := range []string{"proactive_inbox", "proactive_inbox_metrics", "memory_evidence"} {
 				if slices.Contains(got.Available, key) != (tc.local || tc.remote) {
 					t.Fatalf("unexpected %q in %v", key, got.Available)
 				}

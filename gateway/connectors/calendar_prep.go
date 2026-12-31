@@ -167,8 +167,8 @@ func (s *Vault) ExecuteCalendarPrep(ctx context.Context, item api.ProactiveInbox
 			if err != nil {
 				return err
 			}
-			if !freePreparation(draft, g.Instance, slots) {
-				result = api.PrepStale
+			if reason := preparationBlocker(draft, g.Instance, slots); reason != "" {
+				result = reason
 				return nil
 			}
 			if err := guard(); err != nil {

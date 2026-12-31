@@ -14,6 +14,7 @@ import (
 type inboxRepository interface {
 	runRepository
 	ProactiveInboxStore
+	InboxMetricsStore
 }
 
 func TestMemoryProactiveInbox(t *testing.T) {
@@ -191,6 +192,11 @@ func exerciseProactiveInbox(t *testing.T, a, b inboxRepository) {
 	}
 	if _, err := b.DismissInboxItem(ctx, owner, item.ItemID); !errors.Is(err, api.ErrConflict) {
 		t.Fatal("dismissed an approved item", err)
+	}
+	metrics, err := b.InboxMetrics(ctx, owner)
+	if err != nil || metrics.Proposed != 3 || metrics.Approved != 1 || metrics.Dismissed != 1 || metrics.Expired != 1 ||
+		metrics.InfoOnly != 1 || metrics.AdoptionRate == nil || *metrics.AdoptionRate != 0.5 || metrics.VerifiedRate != nil {
+		t.Fatalf("proposal, expiry or report classification: %+v %v", metrics, err)
 	}
 	edit := "do something else"
 	if _, err := a.EditQueue(ctx, owner, s.ID, run.ID, QueuePatch{Text: &edit}); !errors.Is(err, api.ErrConflict) {

@@ -180,15 +180,27 @@ func (s calendarSlot) available(slots []calendarSlot) bool {
 }
 
 func freePreparation(d api.CalendarPrepDraft, key string, slots []calendarSlot) bool {
-	found := false
+	return preparationBlocker(d, key, slots) == ""
+}
+
+// Count a conflict only when the exact meeting is still present. If it
+// moved again or vanished, an unrelated busy slot cannot explain why.
+func preparationBlocker(d api.CalendarPrepDraft, key string, slots []calendarSlot) string {
+	found, busy := false, false
 	for _, s := range slots {
 		if s.key == key {
 			found = s.eligible && s.start.Equal(d.Start)
 			continue
 		}
 		if s.busy && (s.allDay && !s.end.After(s.start) || s.start.Before(d.PrepEnd) && s.end.After(d.PrepStart)) {
-			return false
+			busy = true
 		}
 	}
-	return found
+	if !found {
+		return api.PrepStale
+	}
+	if busy {
+		return api.PrepConflict
+	}
+	return ""
 }

@@ -49,6 +49,7 @@ type (
 	PostgresAdmission             = admission.PostgresAdmission
 	PostgresFenceAdmission        = admission.PostgresFenceAdmission
 	ProactiveInboxStore           = contracts.ProactiveInboxStore
+	InboxMetricsStore             = contracts.InboxMetricsStore
 	Question                      = contracts.Question
 	QuestionOption                = contracts.QuestionOption
 	QueueItem                     = contracts.QueueItem
