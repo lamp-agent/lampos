@@ -107,7 +107,9 @@ func (split *routeSplit) checkTrials(a, b eval.RunResult, categories map[string]
 				return "dataset_trial_coverage_mismatch"
 			}
 			sid, rid := t.Episode.SessionID, t.Episode.RunID
-			if t.Category == q.Workload && plan.EvidenceKind == "local_model" {
+			// A permission control can finish before inference. Its session and
+			// environment still come from the same driver as the workload.
+			if plan.EvidenceKind == "local_model" {
 				if strings.TrimSpace(sid) == "" {
 					return "missing_trial_session"
 				}

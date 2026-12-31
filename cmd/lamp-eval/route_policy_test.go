@@ -303,10 +303,19 @@ func TestRoutePolicyRequiresDistinctMeasuredSessions(t *testing.T) {
 	if r.Holdout.Role != "dot.chat" || r.Winner != "strong" || r.Storage != "hermetic" {
 		t.Fatal("wrong measured role")
 	}
-	event := &f.trial("strong", "order-03", 1).Episode.Trace[0]
-	raw := event.Data
-	event.Data = bytes.ReplaceAll(raw, []byte("configured-provider"), []byte("deterministic-fixture"))
-	runPolicy(t, f.files(t), runner.InsufficientRoute, "unverified_or_mixed_trial_environment")
-	event.Data = bytes.ReplaceAll(raw, []byte("hermetic"), []byte("postgres-valkey"))
-	runPolicy(t, f.files(t), runner.InsufficientRoute, "unverified_or_mixed_trial_environment")
+	for _, id := range []string{"order-03", "tenant-read-boundary", "sandbox-passport-owner"} {
+		t.Run(id, func(t *testing.T) {
+			ep := &f.trial("strong", id, 1).Episode
+			event := &ep.Trace[0]
+			raw, sid := event.Data, ep.SessionID
+			defer func() { event.Data, ep.SessionID = raw, sid }()
+			event.Data = bytes.ReplaceAll(raw, []byte("configured-provider"), []byte("deterministic-fixture"))
+			runPolicy(t, f.files(t), runner.InsufficientRoute, "unverified_or_mixed_trial_environment")
+			event.Data = bytes.ReplaceAll(raw, []byte("hermetic"), []byte("postgres-valkey"))
+			runPolicy(t, f.files(t), runner.InsufficientRoute, "unverified_or_mixed_trial_environment")
+			event.Data = raw
+			ep.SessionID = ""
+			runPolicy(t, f.files(t), runner.InsufficientRoute, "missing_trial_session")
+		})
+	}
 }

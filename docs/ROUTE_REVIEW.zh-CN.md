@@ -61,7 +61,7 @@ go run ./cmd/lamp-eval route-review \
 ### 如何复核自己的报告
 
 1. 查看结果前，先固定任务类别、角色、原始 JSONL 题集和[实验方案](../cmd/lamp-eval/testdata/route/policy.json)。方案可指定一到两个目的层级和对应变体，目的层级必须互异且与原层级不同。设置正数 `max_trial_cost_usd`。为基线和每个候选登记输入、输出单价，免费也要显式填 0。命令按每步 token 和单价复算每次任务费用，与报告逐条核对，失败尝试也受预算约束。事后核算只能核实支出，无法证明部署时强制执行了哪种预算。
-2. 使用获授权的 `lamp-personal-bench` 本地报告，固定 Agent 和修订。保留原始 JSONL，可通过 `--candidate` 指定单独的候选报告。每次目标任务都要有独立会话，实际执行角色须与 `--from-tier` 一致。`episode.environment` 须记录已配置的模型服务、实际模型、Agent 修订和一致的存储后端。方案已列明候选和目标层级，省略 `--candidate-variant`、`--to-tier`。本地文件不能自证来源。确认报告来自真实模型后才可将 `evidence_kind` 设为 `local_model`。`synthetic` 即使通过两轮筛选，也只会得到 `insufficient_evidence`。
+2. 使用获授权的 `lamp-personal-bench` 本地报告，固定 Agent 和修订。保留原始 JSONL，可通过 `--candidate` 指定单独的候选报告。目标任务的实际执行角色须与 `--from-tier` 一致。每次试验都要有独立会话，`episode.environment` 须记录已配置的模型服务、模型、Agent 修订和一致的存储后端。即使权限检查在首次调用模型前就结束，也要保留这些记录。方案已列明候选和目标层级，省略 `--candidate-variant`、`--to-tier`。本地文件不能自证来源。确认报告来自真实模型后才可将 `evidence_kind` 设为 `local_model`。`synthetic` 即使通过两轮筛选，也只会得到 `insufficient_evidence`。
 3. 至少准备 10 个不同的目标问题和 2 个独立权限题，每题至少重复 2 次。命令核对原始题集摘要及完整覆盖，把问题转为小写并合并空白，拒绝改编号后重复出现的问题。各类别按规范化问题的 SHA-256 排序，从训练集开始，逐题交替分入训练和留出两组。所有权限题合并为一类。请提前排除同源改写和近义重复，工具无法自动识别这些关联。
 4. 查看 `training`、`training_winner`、`holdout`。两组独立执行前述门槛。通过训练筛选的候选依次比较新增全通过任务数、新增通过次数、每完成一个任务的费用和 p95，前两项取多，后两项取低。仍相同时按变体名字典序选取。训练证据不足则停止。只有赢家进入复核，且必须复现同类收益。`comparison` 中的差值均为候选减基线。只有顶层 `review_for_canary` 表示值得人工审查灰度方案。
 
