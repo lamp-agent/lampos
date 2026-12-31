@@ -124,6 +124,11 @@ func (g *gate) wrap(signal context.Context, next http.Handler, defaults bool) ht
 		g.Lock()
 		if g.draining || signal.Err() != nil {
 			g.Unlock()
+			// A request may already be on the wire when idle connections
+			// retire. Do not let the caller pool this draining HTTP/1 peer.
+			if r.ProtoMajor == 1 {
+				w.Header().Set("Connection", "close")
+			}
 			if probe && r.URL.Path == "/healthz" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -222,6 +227,10 @@ func Serve(ctx context.Context, server *http.Server, listener net.Listener, opts
 		window = 0
 	}
 	finished := g.begin(window, opts.StopAdmission)
+	// Removing a pod from Service endpoints only affects new connections.
+	// Release idle HTTP/1 clients now, and retire in-flight connections after
+	// their current response. Keep the listener and stream drain window intact.
+	server.SetKeepAlivesEnabled(false)
 	base := context.WithoutCancel(ctx)
 	if opts.Drain != nil {
 		serveErr = errors.Join(serveErr, opts.Drain(base))
