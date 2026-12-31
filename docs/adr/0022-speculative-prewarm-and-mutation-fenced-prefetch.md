@@ -28,10 +28,12 @@ Runtime detaches accepted work from the short HTTP request. Each stage allows on
 | Stage | Work | Reuse rule |
 | --- | --- | --- |
 | Window | Run the ordinary authorized recall. Concurrent misses share a fill from the latest canonical summary and its ordered uncovered tail, or from the beginning. | Recheck owner, head and lineage on recall. A cache hit avoids rebuilding the window. Storage round trips still contribute to elapsed time. |
-| Memory | For an eligible personal draft of at least eight trimmed characters, compute the local lexical leg of hybrid reciprocal rank fusion. | Reuse only a matching memory generation, scope and exact token set or Jaccard similarity of at least 0.7. At submission recheck access, read current facts and merge the vector ranking when configured. |
+| Memory | For an eligible personal draft of at least eight trimmed characters, compute the local lexical leg of hybrid reciprocal rank fusion. | Require the same memory generation, scope and full query digest. At submission recheck access, read current facts and merge the vector ranking when configured. |
 | Computer | Require personal computer policy, effective computer access and an operator specialist or actionable local workspace, code or browser intent. | A signed hold can bring a cold or warm workspace to hot. A real lease or desktop activity takes priority. An abandoned hold expires and the lifecycle sweep releases idle resources. |
 
-The memory cache retains normalized token hashes and ranked identifiers for at most 30 seconds. The key binds the tenant, user, Agent, session, authorization scope and memory generation. Valkey shares the rank across PostgreSQL workers. The local fallback is bounded. An embedding request runs only for a committed query. This preserves the no-charge rule and keeps the unsent draft out of model services. A miss runs ordinary recall. Shared business rooms do not trigger private memory or personal computer work.
+The memory cache retains a scoped hash of the complete input and ranked identifiers for at most 30 seconds. The key binds the tenant, user, Agent, session and authorization scope. The entry records the memory generation. Valkey shares the rank across PostgreSQL workers. The local fallback is bounded. An embedding request runs only for a committed query. This preserves the no-charge rule and keeps the unsent draft out of model services. A miss runs ordinary recall. Shared business rooms do not trigger private memory or personal computer work.
+
+Since v1.8, an edit triggers a fresh lexical search. The previous overlap test could treat two questions about different cities as equivalent. With cached IDs replacing the lexical search, the model could receive the booking for the first city alone. The new cache namespace separates the formats during upgrades. Finish updating all Runtime workers before relying on this behavior.
 
 Runtime configuration accepts the following defaults.
 

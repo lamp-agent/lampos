@@ -22,13 +22,27 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestDraftRecallOverlapBoundsAndExpiry(t *testing.T) {
-	match := func(a, b string) bool { return similarRecall(recallTokens("scope", a), recallTokens("scope", b)) }
-	if !match("ONE two THREE! two", "one two three") || !match("1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8 9 10") ||
-		match("1 2 3 4 5 6", "1 2 3 4 5 6 7 8 9 10") || match("", "") ||
-		!match("需要检查这个项目的测试覆盖率", "需要检查这个项目的测试覆盖率吗") {
-		t.Fatal("expected Jaccard threshold 0.7 on normalized unique tokens")
+func TestDraftRecallInputAndScope(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"the guide", "the guide?"},
+		{"Where did Mei meet Eli?", "Where did Eli meet Mei?"},
+		{"Where was our client meeting in Valencia?", "Where was our client meeting in Seville?"},
+		{"帮我找一下上一次在杭州开会的记录", "帮我找一下上一次在杭州开会的记录附件"},
+	} {
+		hash := recallDigest("scope", pair[0])
+		if hash == "" || hash != recallDigest("scope", pair[0]) || hash == recallDigest("scope", pair[1]) ||
+			hash == recallDigest("other", pair[0]) {
+			t.Fatal("cache identity must bind the complete query and scope")
+		}
 	}
+	for _, text := range []string{"", "   ", "\xff", strings.Repeat("x", 8193)} {
+		if recallDigest("scope", text) != "" {
+			t.Fatal("an ineligible draft acquired a cache identity")
+		}
+	}
+}
+
+func TestDraftRecallBoundsAndExpiry(t *testing.T) {
 	var c draftRecallCache
 	defer c.clear()
 	// All admissions deliberately share one deadline, even on a precision clock.
@@ -130,8 +144,11 @@ func TestDraftRecallFormalTurnAndScopedInvalidation(t *testing.T) {
 	if h.lookupDraftRecall(ctx, s, denied, draft) != nil {
 		t.Fatal("narrowed tool grants ignored")
 	}
-	if err = h.RunTurn(ctx, owner, s.ID, TurnInput{Text: draft + " now"}, nil); err != nil || modelCalls != 1 || repo.reads.Load() != reads {
+	if err = h.RunTurn(ctx, owner, s.ID, TurnInput{Text: draft}, nil); err != nil || modelCalls != 1 || repo.reads.Load() != reads {
 		t.Fatalf("formal turn missed prefetch, calls=%d reads=%d/%d err=%v", modelCalls, repo.reads.Load(), reads, err)
+	}
+	if err = h.RunTurn(ctx, owner, s.ID, TurnInput{Text: draft + " now"}, nil); err != nil || modelCalls != 2 || repo.reads.Load() <= reads {
+		t.Fatalf("edited draft skipped the foreground search, calls=%d reads=%d/%d err=%v", modelCalls, repo.reads.Load(), reads, err)
 	}
 	fact.Fact = "notebook saved in Palermo"
 	if err = repo.Put(ctx, fact); err != nil {
@@ -223,7 +240,11 @@ func TestDraftRecallPostgresValkeyAcrossReplicas(t *testing.T) {
 		t.Fatal("unexpected shared cache contents")
 	}
 	rows, err := b.relevantMemory(ctx, s, p, []string{draft + " now"})
-	if err != nil || !slices.Equal(rows.facts, []string{fact.Fact}) || reader.merged.Load() != 1 || embed.calls.Load() != 1 {
+	if err != nil || !slices.Equal(rows.facts, []string{fact.Fact}) || reader.merged.Load() != 0 || embed.calls.Load() != 1 {
+		t.Fatal("edited draft must do a fresh search on a different replica", err, rows, reader.merged.Load(), embed.calls.Load())
+	}
+	rows, err = b.relevantMemory(ctx, s, p, []string{draft})
+	if err != nil || !slices.Equal(rows.facts, []string{fact.Fact}) || reader.merged.Load() != 1 || embed.calls.Load() != 2 {
 		t.Fatal("cross-replica fast merge failed", err, rows, reader.merged.Load(), embed.calls.Load())
 	}
 	fact.Fact = "notebook moved upstairs"

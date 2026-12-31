@@ -63,6 +63,16 @@ cross-owner deletes and archive access. Separate calls to the public
 active ranks and a draft invalidated by deletion. These probes use the
 runtime's local cache and do not count as extra questions.
 
+### Editing an unsent question
+
+The [edited draft check](../gateway/memory_edited_draft_test.go) saves two
+appointments in separate sessions. A user types a question about Valencia
+and changes just the city to Seville before submitting. With the old
+overlap rule the first model request received July 12 in Valencia. A fresh
+search returned July 15 in Seville. The check compares the submitted
+question with a cold search, then repeats it unchanged to verify reuse.
+This check is separate from the 44 questions above.
+
 ### Where the reader still misses
 
 The lexical and graph reader has no embedding or reranking model in this

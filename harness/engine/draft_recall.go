@@ -31,12 +31,12 @@ const (
 )
 
 // A single replaceable draft per authorization scope keeps abandoned
-// keystrokes bounded. Only the digest, token fingerprints and lexical IDs
+// keystrokes bounded. Only scope, a whole-query digest and lexical IDs
 // can cross a process boundary. Literal-store facts stay local.
 type draftRecall struct {
 	Scope      string
 	Generation uint64
-	Tokens     []string
+	QueryHash  string
 	LexicalIDs []string
 	Expires    time.Time
 	projected  memoryProjection
@@ -115,52 +115,23 @@ func (c *draftRecallCache) clear() {
 }
 
 func recallScope(s harness.Session, p HarnessProfile) string {
-	raw, _ := json.Marshal([]any{s.Owner.TenantID, s.Owner.UserID, s.DotID, s.AgentID, s.ID, s.AppID,
+	raw, _ := json.Marshal([]any{"exact-v1", s.Owner.TenantID, s.Owner.UserID, s.DotID, s.AgentID, s.ID, s.AppID,
 		s.LineageRevision, p.AgentVersion, p.authorizationVersion, p.MemoryPolicy, p.MaxContextTokens})
 	sum := sha256.Sum256(raw)
 	return ownerkeys.MemoryRecall(s.Owner, hex.EncodeToString(sum[:]))
 }
 
-// Compare the full normalized draft, including CJK spans without word
-// separators. Decline excessively long inputs instead of prefix matching.
-func recallTokens(scope, text string) []string {
-	if len(text) > 8192 || !utf8.ValidString(text) {
-		return nil
+// A cached ranking replaces the lexical search, so even a one-word edit can
+// select the wrong evidence. A punctuation change may also change whether
+// the reader interprets the text as a question. Use one scoped digest for
+// the complete input and let edited drafts fall back to ordinary recall.
+func recallDigest(scope, text string) string {
+	if len(text) > 8192 || !utf8.ValidString(text) || strings.TrimSpace(text) == "" ||
+		len(memory.LexicalTerms(text)) > maxRecallTokens {
+		return ""
 	}
-	seen := make(map[string]struct{})
-	for _, word := range memory.LexicalTerms(text) {
-		seen[word] = struct{}{}
-		if len(seen) > maxRecallTokens {
-			return nil
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for token := range seen {
-		sum := sha256.Sum256([]byte(scope + "\x00" + token))
-		out = append(out, hex.EncodeToString(sum[:16]))
-	}
-	slices.Sort(out)
-	return out
-}
-
-func similarRecall(a, b []string) bool {
-	if len(a) == 0 || len(b) == 0 || len(a) > maxRecallTokens || len(b) > maxRecallTokens {
-		return false
-	}
-	common := 0
-	for i, j := 0, 0; i < len(a) && j < len(b); {
-		switch {
-		case a[i] == b[j]:
-			common++
-			i++
-			j++
-		case a[i] < b[j]:
-			i++
-		default:
-			j++
-		}
-	}
-	return common*10 >= 7*(len(a)+len(b)-common)
+	sum := sha256.Sum256([]byte(scope + "\x00" + text))
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *draftRecall) current(ctx context.Context, m harness.AgentMemoryStore, s harness.Session) bool {
@@ -214,15 +185,15 @@ func (h *DynamicHarness) PrewarmMemory(ctx context.Context, owner api.Scope, ses
 	}
 	terms := callMemoryTerms([]string{draft})
 	scope := recallScope(s, p)
-	tokens := recallTokens(scope, draft)
-	if len(terms) == 0 || len(tokens) == 0 {
+	digest := recallDigest(scope, draft)
+	if len(terms) == 0 || digest == "" {
 		return false, nil
 	}
 	gen, err := reader.MemoryGeneration(ctx, s)
 	if err != nil {
 		return false, err
 	}
-	entry := &draftRecall{Scope: scope, Generation: gen, Tokens: tokens, Expires: time.Now().Add(draftRecallTTL)}
+	entry := &draftRecall{Scope: scope, Generation: gen, QueryHash: digest, Expires: time.Now().Add(draftRecallTTL)}
 	if ranker, ok := h.cfg.TemporalMemory.(lexicalRanker); ok {
 		entry.LexicalIDs, err = ranker.PrefetchLexical(ctx, s, p.MemoryPolicy == registry.GlobalAndAgent, draft)
 		if entry.LexicalIDs == nil || len(entry.LexicalIDs) > 100 {
@@ -266,11 +237,11 @@ func (h *DynamicHarness) lookupDraftRecall(ctx context.Context, s harness.Sessio
 	if r == nil && (!canShare || !canMerge) {
 		return nil
 	}
-	tokens := recallTokens(scope, text)
-	if len(tokens) == 0 {
+	digest := recallDigest(scope, text)
+	if digest == "" {
 		return nil
 	}
-	if r != nil && (!similarRecall(r.Tokens, tokens) || !r.current(ctx, h.cfg.Memory, s)) {
+	if r != nil && (r.QueryHash != digest || !r.current(ctx, h.cfg.Memory, s)) {
 		// Another runtime may have received a newer draft.
 		r = nil
 	}
@@ -284,7 +255,7 @@ func (h *DynamicHarness) lookupDraftRecall(ctx context.Context, s harness.Sessio
 		cancel()
 		if len(data) == 0 || json.Unmarshal(data, &r) != nil || r == nil || r.Scope != scope || r.LexicalIDs == nil ||
 			len(r.LexicalIDs) > 100 || time.Until(r.Expires) > draftRecallTTL || slices.ContainsFunc(r.LexicalIDs, func(id string) bool { return !rankID.MatchString(id) }) ||
-			!similarRecall(r.Tokens, tokens) || !r.current(ctx, h.cfg.Memory, s) {
+			r.QueryHash != digest || !r.current(ctx, h.cfg.Memory, s) {
 			return nil
 		}
 		h.recallCache.put(r)
