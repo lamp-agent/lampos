@@ -24,6 +24,15 @@ jobs:
       - run: python -m pip install -r sdk/requirements-test.txt
       - run: python sdk/test_contracts.py
       - run: python sdk/test_compatibility.py
+      - name: Take over active and queued turns across two application versions
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          python deploy/tests/test_application_rollout.py
+          docker pull pgvector/pgvector:pg17
+          docker pull valkey/valkey:8-alpine
+          bash deploy/tests/rollout_from_sources.sh | tee "$RUNNER_TEMP/rollout.jsonl"
 
   delivery:
     runs-on: ubuntu-24.04

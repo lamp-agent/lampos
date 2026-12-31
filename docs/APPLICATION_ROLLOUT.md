@@ -8,6 +8,13 @@ outgoing process still owns a run.
 
 ## Run locally
 
+The Linux SDK job also runs [the source rehearsal](../deploy/tests/rollout_from_sources.sh).
+It checks the previous release tag against the SDK compatibility matrix and
+builds both programs from source. With the tags and Python dependencies from
+the [SDK guide](SDK_COMPATIBILITY.md), use
+`bash deploy/tests/rollout_from_sources.sh > rollout.jsonl` from the repository
+root. To check the exact binaries you intend to deploy, supply them below.
+
 Use a Linux worker with Python 3.10 or newer, a local Docker socket and the images
 `pgvector/pgvector:pg17` and `valkey/valkey:8-alpine` already available. Supply two
 trusted Linux executables built for the worker. Record the source revisions and use
