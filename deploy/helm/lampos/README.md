@@ -147,6 +147,34 @@ Add `-f image-pins.json` to the command below. Every enabled workload
 must have a digest when pinning. Leave `global.imageTag` empty. A private
 registry can use the same pins if it preserved the original indexes.
 
+If the cluster cannot pull the published images, you can build the five
+images from the matching source tag in a clean checkout. Set `REGISTRY`
+to a registry and namespace where you have push access, for example
+`registry.example.com/agents`. Set `VERSION` to the chart version without
+the leading `v`. The following commands publish both Linux architectures
+using a multi-platform Buildx builder.
+
+```sh
+set -eu
+test "$(git rev-parse HEAD)" = "$(git rev-parse "v${VERSION}^{commit}")"
+test -z "$(git status --porcelain)"
+build() {
+  name=$1
+  shift
+  docker buildx build --platform linux/amd64,linux/arm64 --push \
+    -t "${REGISTRY:?}/$name:$VERSION" "$@"
+}
+build lampos --target allinone --build-arg SERVICE=lampd .
+for role in app scheduler evolved; do
+  build "lampos-$role" --target service --build-arg "SERVICE=lamp-$role" .
+done
+build lampos-web --target runner ./web
+```
+
+Use `global.imageRegistry` with your registry path. Pin your own registry's
+index digests or set `global.imageTag` to your version. Rebuilding from
+source can produce different digests from the release.
+
 ## Install and check
 
 ```sh
