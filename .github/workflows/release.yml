@@ -48,21 +48,19 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build cross-platform service binaries
+        # Reuse the full service build's compiled packages when linking the
+        # three stripped public commands for each target.
+        env:
+          GOFLAGS: -trimpath
         run: |
           make cross-build
           mkdir -p release-dist
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             os="${target%/*}"
             arch="${target#*/}"
-            ext=""
-            if [ "$os" = "windows" ]; then ext=".exe"; fi
             mkdir -p "release-stage/lampos-${os}-${arch}"
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-              -o "release-stage/lampos-${os}-${arch}/lampd${ext}" ./cmd/lampd
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-              -o "release-stage/lampos-${os}-${arch}/lamp-edge${ext}" ./cmd/lamp-edge
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-              -o "release-stage/lampos-${os}-${arch}/lamp-eval${ext}" ./cmd/lamp-eval
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -ldflags="-s -w" \
+              -o "release-stage/lampos-${os}-${arch}/" ./cmd/lampd ./cmd/lamp-edge ./cmd/lamp-eval
             if [ "$os" = "windows" ]; then
               (cd release-stage && zip -rq "../release-dist/lampos-${os}-${arch}.zip" "lampos-${os}-${arch}")
             else
