@@ -501,6 +501,7 @@ async function main() {
     await button("Pulse inbox").click();
     const inbox = page.getByRole("dialog", { name: "Pulse inbox" });
     await inbox.getByText(plain, { exact: true }).waitFor();
+    await inbox.getByRole("tab", { name: "This Conversation", selected: true }).waitFor();
     assert.equal(await inbox.locator("a,img,order").count(), 0);
     await inbox.getByLabel("Search updates").fill("unrelated");
     await text("No matching updates").waitFor();
@@ -519,9 +520,10 @@ async function main() {
         draft_payload: { subject: "New release", body: plain }, expires_at: new Date(Date.now() + 3600000).toISOString() },
     );
     await button("Pulse inbox").click();
-    await inbox.getByRole("tab", { name: "This Conversation", selected: true }).press("ArrowRight");
     const globalTab = inbox.getByRole("tab", { name: "Global Inbox & Approvals", selected: true });
     await globalTab.getByText("1").waitFor();
+    await globalTab.press("ArrowLeft");
+    await inbox.getByRole("tab", { name: "This Conversation", selected: true }).press("ArrowRight");
     await inbox.getByText("High priority").waitFor();
     await inbox.getByText("gmail", { exact: true }).waitFor();
     await inbox.getByText("Work", { exact: true }).waitFor();

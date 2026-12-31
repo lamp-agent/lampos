@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { api, errorMessage, isActive, type HistoryEvent, type Me, type Session } from "../../lib/gateway";
 import { feedbackRun, joinMessages, joinReceipts } from "../../lib/im";
 import { agentName, agentPath, defaultAgent, edgeWorkspaceTools, type AgentSnapshot } from "../../lib/agents";
@@ -14,7 +14,7 @@ import { ComputerDrawer } from "../computer-viewport/ComputerDrawer";
 import { EdgeDevices } from "../computer-viewport/EdgeDevices";
 import { TimelineDialog, BranchSwitcher, recentOperation, type TimelineChoice } from "./Timeline";
 import { Composer } from "./Composer";
-import { PulseInbox } from "./PulseInbox";
+import { PulseInbox, type InboxLauncher } from "./PulseInbox";
 import { ReplyFeedback } from "./ReplyFeedback";
 import { LumiField } from "../lumi/LumiField";
 import { Icon } from "./Symbol";
@@ -99,6 +99,7 @@ export function Thread({
   onOpenVoiceStudio,
   onOpenComputerWorkspace,
   onOpenAutomations,
+  inboxRef,
 }: {
   loopback?: boolean;
   viewer: Pick<Me, "user" | "dot">;
@@ -112,6 +113,7 @@ export function Thread({
   onOpenVoiceStudio?: () => void;
   onOpenComputerWorkspace?: () => void;
   onOpenAutomations: () => void;
+  inboxRef?: Ref<InboxLauncher>;
 }) {
   const thread = useConversation(session.id, onRefresh, session.lineage_revision, onSession, session.active_head_seq_no);
   const [computer, setComputer] = useState(false);
@@ -267,12 +269,15 @@ export function Thread({
             )}
           </div>
           <div className="spacer" />
-          {!session.app_id && <PulseInbox
-            items={updates}
-            onLocate={id => {
-              follow.current = false;
-              setCount(n => Math.max(n, events.length - events.findIndex(event => event.id === id)));
-              setLocated(id);
+          {inboxRef && !session.app_id && <PulseInbox
+            ref={inboxRef}
+            conversation={{
+              items: updates,
+              onLocate: id => {
+                follow.current = false;
+                setCount(n => Math.max(n, events.length - events.findIndex(event => event.id === id)));
+                setLocated(id);
+              },
             }}
             onManage={onOpenAutomations}
             onSession={onSession}

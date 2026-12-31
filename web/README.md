@@ -31,6 +31,7 @@ For browser single sign-on, register `https://<workbench-host>/sso/v1/auth/oidc/
 
 ## Core Surfaces
 
+- **Inbox & approvals** — Open your personal inbox from the sidebar or the Command Palette. Pending actions with the nearest deadlines appear first. The chat bell goes straight to approvals when a decision is waiting. Otherwise, it shows updates from the current conversation when available.
 - **Lumi Chat (`/`)** — Primary personal companion workspace with streaming Markdown, syntax-framed code & HTML/JSON previews, rich cards, inline HITL approvals, Turn Queue, mid-run `Steer now` (`Shift+Enter`), zero-copy **Fork** & **Rewind**, co-editing **Canvas**, and 350 ms speculative prewarming.
 - **Voice & Video Studio** — LiveKit WebRTC with direct WebSocket fallback, camera and screen share, captions, interruption and saved recordings. The [Three.js scene](components/lumi/field.ts) follows call state without collecting audio. It loads on demand, pauses offscreen, respects reduced motion and falls back to CSS when WebGL 2 is unavailable.
 - **Cloud Computer & Edge** — Full-stage isolated cloud desktop viewport (noVNC live takeover, wake/pause controls) paired with local workstation management (`lamp-edge`).
@@ -52,6 +53,7 @@ node tests/pwa-browser.cjs
 node tests/interactive-browser.cjs
 node --experimental-strip-types --test tests/calendar-prep.mjs
 node tests/calendar-prep-browser.cjs
+node tests/inbox-entry-browser.cjs
 node --experimental-strip-types --test tests/inbox-metrics.mjs
 node tests/inbox-activity-browser.cjs
 node tests/call-browser.cjs
@@ -80,7 +82,7 @@ The memory suite checks profile scope, search, local calendar days across a dayl
 
 For the calendar preparation test, run `npm run build` first. It serves the built page inside Playwright, so it needs no running server or Google account. The test covers permission selection, schedule changes, paused connections and the difference between accepting a proposal and verifying a calendar block.
 
-The inbox activity test uses the same built page and verifies the 30-day report, including empty decision windows, queued checks and lost access. Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.
+The inbox entry and activity tests use the same built page. They check cross-conversation approvals, account changes, incomplete reads and the 30-day report. Pass `--built-page` to `interactive-browser.cjs` or `automations-live-browser.cjs` to use the local build without starting Next. The automation suite still requires `LAMP_AUTOMATIONS_BFF_URL`.
 
 Run `node tests/automations-live-browser.cjs --built-page --metrics` against a disposable local BFF to check that anonymous reads fail and a new personal workspace has no measured rates.
 

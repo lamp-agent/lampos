@@ -35,6 +35,7 @@ export function SessionDock({
   onWorkspace,
   onAgent,
   onLumi,
+  onInbox,
   onPalette,
 }: {
   me: Me;
@@ -63,6 +64,7 @@ export function SessionDock({
   onWorkspace: (view: WorkspaceView) => void;
   onAgent: (id: string) => void;
   onLumi: () => void;
+  onInbox?: () => void;
   onPalette: () => void;
 }) {
   const [create, setCreate] = useState(false);
@@ -167,6 +169,10 @@ export function SessionDock({
           <Icon name="dot" size={16} />
           <span>{me.lumi_home ? "Original conversation" : "Lumi"}</span>
         </button>
+        {onInbox && <button title="Inbox & approvals" className="nav-item" aria-haspopup="dialog" onClick={onInbox}>
+          <Icon name="inbox" size={16} />
+          <span>Inbox &amp; approvals</span>
+        </button>}
         <button title="Voice Studio" className={"nav-item" + (voice ? " selected" : "")} onClick={onVoice}>
           <Icon name="headphones" size={16} />
           <span>Voice Studio</span>

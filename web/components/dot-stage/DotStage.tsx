@@ -10,6 +10,7 @@ import { ComputerWorkspace } from "../computer-viewport/ComputerWorkspace";
 import { Brand } from "../workbench/Symbol";
 import { Login } from "../workbench/Login";
 import { Thread } from "../workbench/Thread";
+import { PulseInbox, type InboxLauncher } from "../workbench/PulseInbox";
 import { Fleet } from "../workbench/Fleet";
 import { CommandPalette, type PaletteAction } from "../workbench/CommandPalette";
 import { useTheme } from "../workbench/ThemeToggle";
@@ -59,6 +60,13 @@ export function DotStage() {
   const [hubTarget, setHubTarget] = useState<string>(defaultAgent);
   const [opening, setOpening] = useState("");
   const [palette, setPalette] = useState(false);
+  const [inbox, setInbox] = useState<InboxLauncher | null>(null);
+  const personal = !!me && !!selected && !me.user.tenant_id.startsWith("app.") &&
+    !me.primary_session.app_id && !selected.app_id && !opening;
+  const openInbox = useCallback(() => {
+    setDock(false);
+    inbox?.openGlobal();
+  }, [inbox]);
   const [agents, setAgents] = useState<AgentDefinition[]>([]);
   const [bindings, setBindings] = useState<AgentBinding[]>([]);
   const [catalogError, setCatalogError] = useState("");
@@ -268,6 +276,7 @@ export function DotStage() {
       if (e.key === "Escape" && !document.querySelector("dialog[open]")) setDock(false);
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        if (document.querySelector("dialog.pulse-inbox[open]")) return;
         setDock(false);
         setPalette((v) => !v);
       }
@@ -294,6 +303,7 @@ export function DotStage() {
       setError("");
       setDock(false);
       setPalette(false);
+      setInbox(null);
       setLoading(false);
     };
     setView(readView());
@@ -364,6 +374,14 @@ export function DotStage() {
         icon: "dot",
         run: () => void openKnown(me.primary_session),
       },
+      ...(personal && inbox ? [{
+        id: "inbox",
+        label: "Inbox & approvals",
+        hint: "Review pending actions, personal briefings and calendar results",
+        section: "Companion",
+        icon: "inbox",
+        run: openInbox,
+      }] : []),
       {
         id: "voice",
         label: "Voice & Video Studio",
@@ -442,7 +460,7 @@ export function DotStage() {
       });
     }
     return base;
-  }, [me, navigateView, openKnown, showEvolution, showHub, showWorkspace, tasks, theme, toggleTheme]);
+  }, [me, navigateView, openKnown, showEvolution, showHub, showWorkspace, tasks, theme, toggleTheme, personal, inbox, openInbox]);
 
   if (loading)
     return (
@@ -473,6 +491,7 @@ export function DotStage() {
   });
 
   const isHub = view === "hub" || view === "evolution";
+  const sessionKey = JSON.stringify([me.user.tenant_id, me.user.id, me.dot.id, selected.id, selected.lineage_revision ?? 0]);
 
   return (
     <div className="workbench">
@@ -502,6 +521,7 @@ export function DotStage() {
         bindings={bindings}
         definitions={agents}
         onAgent={switchAgent}
+        onInbox={personal && inbox ? openInbox : undefined}
         onLumi={() => {
           const id = me.lumi_home?.agent_id;
           if (id && bindings.some(b => b.agent_id === id)) void switchAgent(id);
@@ -603,7 +623,8 @@ export function DotStage() {
               )}
               <Thread
                 loopback={me.loopback_chat}
-                key={JSON.stringify([me.user.tenant_id, me.user.id, me.dot.id, selected.id, selected.lineage_revision ?? 0])}
+                key={sessionKey}
+                inboxRef={personal ? setInbox : undefined}
                 viewer={me}
                 session={selected}
                 branches={[me.primary_session, ...tasks]}
@@ -628,6 +649,13 @@ export function DotStage() {
           </>
         )}
       </div>
+      {personal && view !== "chat" && <PulseInbox
+        key={sessionKey + view}
+        ref={setInbox}
+        onManage={() => navigateView("automations")}
+        onSession={choose}
+        onApproved={refresh}
+      />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} actions={paletteActions} />
     </div>
   );

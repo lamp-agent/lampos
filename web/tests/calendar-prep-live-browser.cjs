@@ -115,7 +115,7 @@ async function exercise(browser, config, input) {
   const open = async () => {
     await page.goto(origin);
     await button("Pulse inbox").click();
-    await inbox.getByRole("tab", { name: "Global Inbox & Approvals" }).click();
+    await inbox.getByRole("tab", { name: "Global Inbox & Approvals", selected: true }).waitFor();
   };
   await open();
   await inbox.getByText("Moved 20 min earlier", { exact: true }).waitFor();

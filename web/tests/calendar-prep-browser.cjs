@@ -193,7 +193,7 @@ async function main() {
     const inbox = page.getByRole("dialog", { name: "Pulse inbox" });
     async function open() {
       await button("Pulse inbox").click();
-      await inbox.getByRole("tab", { name: "Global Inbox & Approvals" }).click();
+      await inbox.getByRole("tab", { name: "Global Inbox & Approvals", selected: true }).waitFor();
     }
     const approve = button("Approve 15-minute block");
     const verified = inbox.getByText("Block verified", { exact: true });
@@ -274,8 +274,9 @@ async function main() {
     assert.equal(new Set(approvals).size, 4);
     ui.inbox.splice(0, ui.inbox.length, proposal("8"));
     await refresh();
+    await inbox.getByText(/Dismissing also mutes later changes to this meeting/).waitFor();
     await button("Dismiss", inbox).click();
-    await inbox.getByText("Item dismissed.", { exact: true }).waitFor();
+    await inbox.getByText("Dismissed. Later changes to this occurrence are muted.", { exact: true }).waitFor();
     assert.equal(ui.inbox[0].status, "DISMISSED");
     assert.deepEqual([...errors, ...ui.errors], []);
     console.log("Calendar preparation passed. Exact OAuth grants, create, edit, reconnect, approvals, readback, recovery and mobile layout.");
