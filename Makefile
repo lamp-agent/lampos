@@ -49,6 +49,11 @@ evolution-e2e:
 platform-e2e:
 	python3 deploy/tests/creator_platform.py
 
+.PHONY: order-ledger-e2e
+order-ledger-e2e:
+	python3 -B -m unittest discover -s examples/order-ledger
+	python3 -B deploy/tests/order_ledger.py
+
 .PHONY: browser-workflow-e2e
 browser-workflow-e2e:
 	@test "$$(uname -s)" = Linux && test "$$(id -u)" = 0 || { echo 'Use an isolated Linux guest as root for this fixture.' >&2; exit 1; }

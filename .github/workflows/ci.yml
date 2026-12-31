@@ -278,6 +278,13 @@ jobs:
           LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
           LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: make platform-e2e
+      - name: Reconcile refunds, inventory and notifications after a lost acknowledgement
+        timeout-minutes: 10
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: make order-ledger-e2e
       - name: Verify the business inbox example through restart, replay and revocation
         timeout-minutes: 15
         env:
