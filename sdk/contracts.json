@@ -2,6 +2,47 @@
   "session": "10000000-0000-4000-8000-000000000001",
   "run": "20000000-0000-4000-8000-000000000002",
   "key": "30000000-0000-4000-8000-000000000003",
+  "calendarPrep": {
+    "spec": {
+      "session_id": "b512da56-4424-4dca-bdd2-ab374e616eb0", "agent_id": "lumi",
+      "kind": "CRON", "cron": "*/15 * * * *", "timezone": "UTC",
+      "operation_id": "calendar-prep-v1", "instruction": "Check meeting changes.",
+      "snapshot": {
+        "kind": "google_calendar_prep",
+        "connection_id": "fac8694b-42f0-4b95-b632-ff663507a101",
+        "prep_connection_id": "fac8694b-42f0-4b95-b632-ff663507a102"
+      }
+    },
+    "metadata": {
+      "id": "40000000-0000-4000-8000-000000000014",
+      "status": "ACTIVE", "revision": 1, "signed_events": false,
+      "misfire_policy": "FIRE_ONCE_NOW", "max_catchup_seconds": 3600,
+      "created_at": "2026-04-03T08:14:30Z", "updated_at": "2026-04-03T08:14:30Z", "next_fire_at": "2026-04-03T08:15:00Z"
+    },
+    "pending": {
+      "item_id": "prep-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "session_id": "b512da56-4424-4dca-bdd2-ab374e616eb0", "agent_id": "lumi", "agent_version": 2,
+      "source_run_id": "20000000-0000-4000-8000-000000000018", "source_events": [],
+      "title": "A meeting moved", "summary": "Reserve 15 minutes before the new start?",
+      "urgency": "NORMAL", "status": "PENDING_APPROVAL", "action_kind": "calendar_prep",
+      "target_connector": "gcal", "target_account_label": "Prepare",
+      "action_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "draft_payload": {
+        "previous_start": "2026-04-03T10:30:00Z", "start": "2026-04-03T10:15:00Z",
+        "prep_start": "2026-04-03T10:00:00Z", "prep_end": "2026-04-03T10:15:00Z", "shift_minutes": -15
+      },
+      "created_at": "2026-04-03T08:30:00Z", "expires_at": "2026-04-03T10:00:00Z"
+    },
+    "execution_run_id": "20000000-0000-4000-8000-000000000019",
+    "statuses": ["QUEUED", "VERIFIED", "STALE", "UNCERTAIN", "FAILED"],
+    "invalidDrafts": [
+      {"shift_minutes": -14}, {"shift_minutes": 15}, {"shift_minutes": -15.5},
+      {"previous_start": "2026-04-03T10:29:59.999999999Z"},
+      {"prep_start": "2026-04-03T10:00:00.000000001Z"},
+      {"prep_end": "2026-04-03T10:14:00Z"}, {"prep_start": "2026-02-30T10:00:00Z"},
+      {"start": "not a timestamp"}, {"calendar": "private"}
+    ]
+  },
   "eventTrigger": {
     "id": "40000000-0000-4000-8000-000000000004",
     "session_id": "10000000-0000-4000-8000-000000000001",

@@ -231,11 +231,59 @@ class MemoryEvidencePage(TypedDict):
     items: list[EvidenceAnchor]
 
 
+CalendarPrepStatus = Literal["QUEUED", "VERIFIED", "STALE", "UNCERTAIN", "FAILED"]
+
+
+class CalendarPrepDraft(TypedDict):
+    previous_start: str
+    start: str
+    prep_start: str
+    prep_end: str
+    shift_minutes: int
+
+
+class CalendarPrepSnapshot(TypedDict):
+    kind: Literal["google_calendar_prep"]
+    connection_id: str
+    prep_connection_id: str
+
+
+class _CalendarOptions(TypedDict, total=False):
+    operation_id: str
+    timezone: str
+    misfire_policy: Literal["FIRE_ONCE_NOW", "SKIP_MISSED"]
+    max_catchup_seconds: int
+
+
+class CalendarPrepSpec(_CalendarOptions):
+    session_id: str
+    agent_id: str
+    kind: Literal["CRON"]
+    instruction: str
+    cron: str
+    snapshot: CalendarPrepSnapshot
+
+
+class _CalendarFire(TypedDict, total=False):
+    next_fire_at: str
+    pause_reason: Literal["CONNECTION_UNAVAILABLE"]
+
+
+class CalendarPrepTrigger(CalendarPrepSpec, _CalendarFire):
+    id: str
+    status: Literal["ACTIVE", "CANCELED", "COMPLETED"]
+    revision: int
+    signed_events: Literal[False]
+    created_at: str
+    updated_at: str
+
+
 InboxStatus = Literal["INFO_ONLY", "PENDING_APPROVAL", "APPROVED", "DISMISSED", "EXPIRED"]
 
 
 class _InboxAction(TypedDict, total=False):
-    action_kind: Literal["foreground_task", "connector_action"]
+    action_kind: Literal["foreground_task", "connector_action", "calendar_prep"]
+    execution_status: CalendarPrepStatus
     target_connector: str
     target_account_label: str
     foreground_prompt: str
@@ -255,7 +303,7 @@ class ProactiveInboxItem(_InboxAction):
     summary: str
     urgency: Literal["LOW", "NORMAL", "HIGH"]
     status: InboxStatus
-    draft_payload: dict[str, Any]
+    draft_payload: dict[str, Any] | CalendarPrepDraft
     source_events: list[str]
     created_at: str
 

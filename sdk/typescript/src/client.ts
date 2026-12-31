@@ -1,5 +1,7 @@
 import { CreatorAPI, suiteReference, type EvalSuiteRef } from "./creator.js";
 import { LamposError } from "./errors.js";
+import { positive, uuid } from "./business-events.js";
+import { calendarSpec, validItem, validTrigger } from "./calendar-prep.js";
 import { businessFeedbackReasons, businessOutcomes, feedbackReasons, type BusinessFeedbackReason } from "./types.js";
 import type {
   LamposClientOptions,
@@ -27,6 +29,8 @@ import type {
   EvidenceAnchor,
   MemoryEvidencePage,
   InboxStatus,
+  CalendarPrepSpec,
+  CalendarPrepTrigger,
   InboxPage,
   InboxActionResponse,
   ConnectorMetadata,
@@ -399,6 +403,44 @@ export class LamposClient {
     return page;
   }
 
+  /** Reuse the same operation_id when retrying a schedule creation. */
+  createCalendarPrepTrigger(spec: CalendarPrepSpec): Promise<CalendarPrepTrigger> {
+    return this.calendarTrigger("POST", "", spec);
+  }
+
+  async getCalendarPrepTrigger(triggerId: string): Promise<CalendarPrepTrigger> {
+    return this.calendarTrigger("GET", uuid(triggerId));
+  }
+
+  async replaceCalendarPrepTrigger(
+    triggerId: string, spec: CalendarPrepSpec, { revision }: { revision: number },
+  ): Promise<CalendarPrepTrigger> {
+    return this.calendarTrigger("PUT", uuid(triggerId), spec, positive(revision));
+  }
+
+  async cancelCalendarPrepTrigger(triggerId: string, { revision }: { revision: number }): Promise<void> {
+    const response = await this.rawFetch(this.apiPrefix + "/triggers/" + uuid(triggerId), {
+      method: "DELETE", headers: { "If-Match": `"${positive(revision)}"` },
+    });
+    if (response.status !== 204) throw new LamposError(502, "Expected cancellation of the schedule", "invalid_response");
+  }
+
+  private async calendarTrigger(
+    method: "POST" | "GET" | "PUT", id: string, spec?: CalendarPrepSpec, revision?: number,
+  ): Promise<CalendarPrepTrigger> {
+    const body = method === "GET" ? undefined : calendarSpec(spec!);
+    const headers = new Headers();
+    if (body) headers.set("Content-Type", "application/json");
+    if (revision !== undefined) headers.set("If-Match", `"${revision}"`);
+    const response = await this.rawFetch(this.apiPrefix + "/triggers" + (id ? "/" + id : ""),
+      { method, headers, body: JSON.stringify(body) });
+    const row = await readJSON<CalendarPrepTrigger>(response);
+    if (response.status !== (method === "POST" ? 201 : 200) || !validTrigger(row, id, body, revision)) {
+      throw new LamposError(502, "Invalid calendar preparation trigger", "invalid_response");
+    }
+    return row;
+  }
+
   async listInbox({ status, limit }: { status?: InboxStatus; limit?: number } = {}): Promise<InboxPage> {
     const params = new URLSearchParams();
     if (status !== undefined) params.set("status", status);
@@ -408,7 +450,7 @@ export class LamposClient {
     }
     const path = this.apiPrefix + "/inbox" + (params.size ? "?" + params : "");
     const page = await this.json<InboxPage>(path);
-    if (!Array.isArray(page.items) || page.items.some(i => !i?.item_id || (status && i.status !== status))) {
+    if (!Array.isArray(page.items) || page.items.some(i => !validItem(i) || (status && i.status !== status))) {
       throw new LamposError(502, "Invalid inbox list", "invalid_response");
     }
     return page;
@@ -422,7 +464,7 @@ export class LamposClient {
     const result = await this.post<InboxActionResponse>(`${this.apiPrefix}/inbox/${encodeURIComponent(itemId)}/approve`,
       { expected_action_hash: expectedActionHash }, options.idempotencyKey ?? crypto.randomUUID());
     const { item, session_id, execution_run_id } = result;
-    if (item?.item_id !== itemId || item.status !== "APPROVED" || item.action_hash !== expectedActionHash ||
+    if (!validItem(item) || item.item_id !== itemId || item.status !== "APPROVED" || item.action_hash !== expectedActionHash ||
         !session_id || item.session_id !== session_id || !execution_run_id || item.approval_run_id !== execution_run_id) {
       throw new LamposError(502, "Invalid inbox approval receipt", "invalid_response");
     }
@@ -432,7 +474,7 @@ export class LamposClient {
   async dismissInboxItem(itemId: string): Promise<InboxActionResponse> {
     const path = `${this.apiPrefix}/inbox/${encodeURIComponent(itemId)}/dismiss`;
     const result = await this.json<InboxActionResponse>(path, { method: "POST" });
-    if (result.item?.item_id !== itemId || result.item.status !== "DISMISSED" || result.execution_run_id ||
+    if (!validItem(result.item) || result.item.item_id !== itemId || result.item.status !== "DISMISSED" || result.execution_run_id ||
         !result.session_id || result.item.session_id !== result.session_id) {
       throw new LamposError(502, "Invalid inbox dismissal receipt", "invalid_response");
     }

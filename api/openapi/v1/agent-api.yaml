@@ -2056,7 +2056,10 @@ paths:
       security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: >
         Personal subscriptions can analyze instructions and a fixed read-only snapshot or incoming event.
-        They cannot send mail or write to connected services. Check system capabilities before scheduling.
+        The background check cannot send mail or write to connected services.
+        With pulse_calendar_prep, a meeting shift of at least 15 minutes may create an inbox proposal.
+        Only explicit approval can start the separate foreground calendar operation.
+        Check system capabilities before scheduling.
         In pulse_config_only mode trigger configuration is temporary and never runs.
         Developer-managed apps must use DeveloperEventStreamSpec.
         Use the bound Agent and an existing accessible DIRECT room where this HUMAN actor
@@ -2066,9 +2069,22 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/TriggerSpec'}
+            schema: {$ref: '#/components/schemas/TriggerSpec', not: {required: [pause_reason]}}
             x-developer-managed-schema: {$ref: '#/components/schemas/DeveloperEventStreamSpec'}
             examples:
+              calendarPrep:
+                value:
+                  session_id: 'b512da56-4424-4dca-bdd2-ab374e616eb0'
+                  agent_id: lumi
+                  kind: CRON
+                  cron: '*/15 * * * *'
+                  timezone: UTC
+                  operation_id: calendar-prep-v1
+                  instruction: Check meeting changes.
+                  snapshot:
+                    kind: google_calendar_prep
+                    connection_id: 'fac8694b-42f0-4b95-b632-ff663507a101'
+                    prep_connection_id: 'fac8694b-42f0-4b95-b632-ff663507a102'
               developerStream:
                 value:
                   session_id: 'b512da56-4424-4dca-bdd2-ab374e616eb0'
@@ -2105,18 +2121,20 @@ paths:
       operationId: replaceTrigger
       security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
       description: >
-        Replace the full specification. Omitting snapshot removes a previous snapshot binding.
+        Replace the full specification. Omitting snapshot normally removes an existing binding.
+        To resume a trigger paused for CONNECTION_UNAVAILABLE, keep the same snapshot kind
+        and supply working connections with the current revision.
         Developer-managed apps cannot replace a subscription. Cancel it and create another
         with a new operation_id.
       parameters: [{in: header, required: true, name: If-Match, description: Quoted positive revision., schema: {type: string}}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TriggerSpec', not: {required: [pause_reason]}}}}}
       responses:
         '200':
           description: Updated trigger
           headers: {ETag: {schema: {type: string}}}
           content: {application/json: {schema: {$ref: '#/components/schemas/Trigger'}}}
         '403': {description: Developer-managed applications cannot replace triggers.}
-        '409': {description: A stream has pending events. Wait for processing to finish or cancel it.}
+        '409': {description: A stream has pending events or a paused snapshot was removed or changed to a different kind.}
         '412': {description: Revision changed.}
         '428': {description: Supply If-Match.}
         default: {$ref: '#/components/responses/Error'}
@@ -2425,6 +2443,29 @@ components:
     InboxStatus:
       type: string
       enum: [INFO_ONLY, PENDING_APPROVAL, APPROVED, DISMISSED, EXPIRED]
+    CalendarPrepDraft:
+      type: object
+      additionalProperties: false
+      required: [previous_start, start, prep_start, prep_end, shift_minutes]
+      description: >
+        The approved private block spans exactly 15 minutes ending at the new meeting start.
+        Times are UTC. The shift is the signed change from previous_start to start in whole
+        minutes, truncated toward zero. An earlier meeting has a negative shift.
+      properties:
+        previous_start: {type: string, format: date-time, pattern: 'Z$'}
+        start: {type: string, format: date-time, pattern: 'Z$'}
+        prep_start: {type: string, format: date-time, pattern: 'Z$'}
+        prep_end: {type: string, format: date-time, pattern: 'Z$'}
+        shift_minutes:
+          type: integer
+          anyOf: [{maximum: -15}, {minimum: 15}]
+    CalendarPrepStatus:
+      type: string
+      enum: [QUEUED, VERIFIED, STALE, UNCERTAIN, FAILED]
+      description: >
+        Only VERIFIED confirms a private block was read back. QUEUED awaits execution,
+        STALE means the proposal no longer applies, UNCERTAIN requires reconciliation
+        before any further action, and FAILED reports unsuccessful execution.
     ProactiveInboxItem:
       type: object
       required: [item_id, session_id, source_run_id, agent_id, agent_version, title, summary, urgency, status, draft_payload, source_events, created_at]
@@ -2438,7 +2479,7 @@ components:
         summary: {type: string}
         urgency: {type: string, enum: [LOW, NORMAL, HIGH]}
         status: {$ref: '#/components/schemas/InboxStatus'}
-        action_kind: {type: string, enum: [foreground_task, connector_action]}
+        action_kind: {type: string, enum: [foreground_task, connector_action, calendar_prep]}
         target_connector: {type: string}
         target_account_label: {type: string}
         draft_payload: {type: object}
@@ -2446,9 +2487,27 @@ components:
         source_events: {type: array, items: {type: string}}
         action_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: 'SHA-256 of the owner, Agent and canonical action fields.'}
         approval_run_id: {type: string}
+        execution_status: {$ref: '#/components/schemas/CalendarPrepStatus'}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
         decided_at: {type: string, format: date-time}
+      if: {required: [action_kind], properties: {action_kind: {const: calendar_prep}}}
+      then:
+        required: [target_connector, action_hash]
+        properties:
+          item_id: {pattern: '^prep-[a-f0-9]{64}$'}
+          session_id: {format: uuid}
+          source_run_id: {format: uuid}
+          agent_version: {minimum: 1}
+          target_connector: {const: gcal}
+          status: {enum: [PENDING_APPROVAL, APPROVED, EXPIRED, DISMISSED]}
+          draft_payload: {$ref: '#/components/schemas/CalendarPrepDraft'}
+        if: {properties: {status: {const: APPROVED}}}
+        then:
+          required: [execution_status, approval_run_id]
+          properties: {approval_run_id: {type: string, format: uuid}}
+        else: {not: {anyOf: [{required: [execution_status]}, {required: [approval_run_id]}]}}
+      else: {not: {required: [execution_status]}}
     InboxPage:
       type: object
       required: [items]
@@ -2467,6 +2526,9 @@ components:
         item: {$ref: '#/components/schemas/ProactiveInboxItem'}
         session_id: {type: string}
         execution_run_id: {type: string}
+      if: {properties: {item: {properties: {status: {const: APPROVED}}}}}
+      then: {required: [execution_run_id], properties: {execution_run_id: {minLength: 1}}}
+      else: {not: {required: [execution_run_id]}}
     CreateMemoryEvidenceRequest:
       type: object
       required: [memory_id, modality, artifact_uri, content_sha256]
@@ -4357,14 +4419,23 @@ components:
       additionalProperties: false
       description: >
         Optional for a personal CRON trigger when pulse_personal_snapshots is advertised.
-        Bind one active Google account belonging to the owner. All Google OAuth scopes must be
+        Bind an active Google account belonging to the owner. For ordinary snapshots all scopes must be
         gmail.readonly, calendar.events.readonly or calendar.readonly under https://www.googleapis.com/auth/.
         The chosen service requires its matching read scope and the Agent's tool and connector grants.
         Gmail supplies unread inbox message and thread counts. Calendar supplies at most ten
         primary-calendar events in the next 24 hours with shortened titles and start and end times.
+        google_calendar_prep requires pulse_calendar_prep and two distinct connection IDs
+        for the same primary calendar. The background connection has exactly calendar.readonly.
+        The foreground connection has calendar.readonly plus exactly one of calendar.events.owned
+        or calendar.events. The scheduler checks the grants. A background poll uses only the read
+        connection. The separate write connection is reserved for an approved private block.
       properties:
-        kind: {type: string, enum: [google_calendar_next_24h, gmail_unread_counts]}
+        kind: {type: string, enum: [google_calendar_next_24h, gmail_unread_counts, google_calendar_prep]}
         connection_id: {type: string, format: uuid}
+        prep_connection_id: {type: string, format: uuid}
+      if: {properties: {kind: {const: google_calendar_prep}}}
+      then: {required: [prep_connection_id]}
+      else: {not: {required: [prep_connection_id]}}
     DeveloperEventStreamSpec:
       description: >
         Narrower create request required with a developer_managed application key.
@@ -4458,6 +4529,18 @@ components:
             created_at: {type: string, format: date-time}
             updated_at: {type: string, format: date-time}
             next_fire_at: {type: string, format: date-time}
+            pause_reason:
+              type: string
+              readOnly: true
+              const: CONNECTION_UNAVAILABLE
+              description: A required connection was unavailable when this check was due. The revision advances and the schedule waits for a replacement.
+          dependentSchemas:
+            pause_reason:
+              required: [snapshot]
+              properties:
+                kind: {const: CRON}
+                status: {const: ACTIVE}
+              not: {required: [next_fire_at]}
     PlanProgress:
       type: object
       required: [revision, goal, items]

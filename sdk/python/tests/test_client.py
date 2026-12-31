@@ -24,6 +24,115 @@ class Response(io.BytesIO):
         self.headers["Content-Type"] = mime
 
 
+class CalendarPrepTests(unittest.TestCase):
+    def setUp(self):
+        self.client = LamposClient("http://localhost", access_token="fixture")
+        self.case = FIXTURE["calendarPrep"]
+        self.spec, self.item = self.case["spec"], self.case["pending"]
+        self.trigger = {**self.spec, **self.case["metadata"]}
+
+    @staticmethod
+    def reply(row, status=200):
+        response = Response(json.dumps(row).encode() if row is not None else b"")
+        response.status = status
+        return response
+
+    def test_personal_schedule_lifecycle(self):
+        trigger = self.trigger
+        path = "/triggers/" + trigger["id"]
+        edited = {**self.spec, "cron": "*/10 * * * *"}
+        replacement = {**trigger, **edited, "revision": 2}
+        calls = [
+            ("POST", "/triggers", None, self.spec, 201, trigger),
+            ("GET", path, None, None, 200, trigger),
+            ("PUT", path, '"1"', edited, 200, replacement),
+            ("DELETE", path, '"2"', None, 204, None),
+        ]
+
+        def send(req, timeout):
+            method, route, rev, body, status, result = calls.pop(0)
+            self.assertEqual((req.get_method(), req.selector), (method, "/v1/agent-api" + route))
+            self.assertEqual(req.get_header("Authorization"), "Bearer fixture")
+            self.assertEqual(req.get_header("If-match"), rev)
+            self.assertEqual(json.loads(req.data) if req.data else None, body)
+            return self.reply(result, status)
+
+        with patch("urllib.request.urlopen", send):
+            self.assertEqual(self.client.create_calendar_prep_trigger(self.spec), trigger)
+            self.assertEqual(self.client.get_calendar_prep_trigger(trigger["id"]), trigger)
+            self.assertEqual(self.client.replace_calendar_prep_trigger(trigger["id"], edited, revision=1), replacement)
+            self.client.cancel_calendar_prep_trigger(trigger["id"], revision=2)
+        self.assertFalse(calls)
+
+    def test_paused_check_uses_current_revision_to_reconnect(self):
+        paused = {**self.trigger, "revision": 2, "pause_reason": "CONNECTION_UNAVAILABLE"}
+        paused.pop("next_fire_at")
+        updated = {**self.spec, "snapshot": {**self.spec["snapshot"], "prep_connection_id": FIXTURE["session"]}}
+        active = {**self.trigger, **updated, "revision": 3}
+        with patch("urllib.request.urlopen") as send:
+            send.return_value = self.reply(paused)
+            current = self.client.get_calendar_prep_trigger(paused["id"])
+            self.assertEqual(current, paused)
+            send.return_value = self.reply(active)
+            self.assertEqual(self.client.replace_calendar_prep_trigger(
+                current["id"], updated, revision=current["revision"]), active)
+            self.assertEqual(send.call_args.args[0].get_header("If-match"), '"2"')
+            for bad in ({"next_fire_at": self.trigger["next_fire_at"]}, {"status": "CANCELED"}, {"pause_reason": "OTHER"}):
+                send.return_value = self.reply({**paused, **bad})
+                with self.assertRaises(LamposError):
+                    self.client.get_calendar_prep_trigger(paused["id"])
+
+    def test_binding_errors(self):
+        snap = self.spec["snapshot"]
+        with patch("urllib.request.urlopen") as send:
+            for change in ({"kind": "EVENT_STREAM"}, {"snapshot": None}, {"cron": "bad"}, {"fire_at": "now"},
+                           {"pause_reason": "CONNECTION_UNAVAILABLE"},
+                           {"snapshot": {**snap, "prep_connection_id": snap["connection_id"].upper()}},
+                           {"snapshot": {**snap, "kind": "google_calendar_next_24h"}},
+                           {"snapshot": {**snap, "prep_connection_id": None}}, {"snapshot": {**snap, "url": "custom"}}):
+                with self.assertRaises(ValueError):
+                    self.client.create_calendar_prep_trigger({**self.spec, **change})
+            with self.assertRaises(ValueError):
+                self.client.cancel_calendar_prep_trigger(self.trigger["id"], revision=0)
+            send.assert_not_called()
+            for field in ({"snapshot": {**snap, "connection_id": FIXTURE["session"]}}, {"signed_events": True},
+                          {"session_id": FIXTURE["session"]}, {"agent_id": "other"}, {"revision": 0}):
+                send.return_value = self.reply({**self.trigger, **field}, 201)
+                with self.assertRaises(LamposError):
+                    self.client.create_calendar_prep_trigger(self.spec)
+
+    def test_approval_and_verification_are_separate(self):
+        run, item = self.case["execution_run_id"], self.item
+        approved = {**item, "status": "APPROVED", "approval_run_id": run}
+        with patch("urllib.request.urlopen") as send:
+            send.return_value = self.reply({"items": [item]})
+            self.assertEqual(self.client.list_inbox(status="PENDING_APPROVAL")["items"], [item])
+            later = {**item, "draft_payload": {**item["draft_payload"], "previous_start": "2026-04-03T09:45:00Z",
+                                               "shift_minutes": 30}}
+            later.pop("target_account_label")
+            send.return_value = self.reply({"items": [later]})
+            self.assertEqual(self.client.list_inbox()["items"], [later])
+            for status in self.case["statuses"]:
+                receipt = {"item": {**approved, "execution_status": status},
+                           "session_id": item["session_id"], "execution_run_id": run}
+                send.return_value = self.reply(receipt, 202)
+                self.assertEqual(self.client.approve_inbox_item(
+                    item["item_id"], item["action_hash"], idempotency_key="approve"), receipt)
+                req = send.call_args.args[0]
+                self.assertEqual(req.selector, "/v1/agent-api/inbox/" + item["item_id"] + "/approve")
+                self.assertEqual(json.loads(req.data), {"expected_action_hash": item["action_hash"]})
+                self.assertEqual(req.get_header("Idempotency-key"), "approve")
+            send.return_value = self.reply({**receipt, "item": approved}, 202)
+            with self.assertRaises(LamposError):
+                self.client.approve_inbox_item(item["item_id"], item["action_hash"])
+            bad = [{**item, "draft_payload": {**item["draft_payload"], **d}} for d in self.case["invalidDrafts"]]
+            for row in [approved, {**approved, "execution_status": "DONE"}, {**item, "execution_status": "VERIFIED"},
+                        {**item, "source_run_id": ""}, {**item, "target_connector": "gmail"}, *bad]:
+                send.return_value = self.reply({"items": [row]})
+                with self.assertRaises(LamposError):
+                    self.client.list_inbox()
+
+
 class TestLamposClient(unittest.TestCase):
     def test_openapi_cases(self):
         session, run, key = (FIXTURE[k] for k in ("session", "run", "key"))

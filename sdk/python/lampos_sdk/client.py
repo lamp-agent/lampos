@@ -13,12 +13,15 @@ from datetime import datetime
 from threading import RLock
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 
+from . import _pulse
 from .creator import CreatorAPI, EvalJob, EvalSuiteRef, _JobPage, suite_reference
 from .metrics import _metrics
 from .types import (
     BUSINESS_FEEDBACK_REASONS,
     FEEDBACK_REASONS,
     AccessTokens,
+    CalendarPrepSpec,
+    CalendarPrepTrigger,
     CallAccess,
     ConnectorCatalog,
     ConnectorMetadata,
@@ -509,6 +512,40 @@ class LamposClient:
             raise LamposError(502, "Invalid evidence list", "invalid_response")
         return page
 
+    def create_calendar_prep_trigger(self, spec: CalendarPrepSpec) -> CalendarPrepTrigger:
+        """Use the same operation_id when retrying a schedule creation."""
+        return self._calendar_trigger("POST", spec=spec)
+
+    def get_calendar_prep_trigger(self, trigger_id: str) -> CalendarPrepTrigger:
+        return self._calendar_trigger("GET", _pulse.uuid(trigger_id))
+
+    def replace_calendar_prep_trigger(
+        self, trigger_id: str, spec: CalendarPrepSpec, *, revision: int,
+    ) -> CalendarPrepTrigger:
+        return self._calendar_trigger("PUT", _pulse.uuid(trigger_id), spec, _pulse.positive(revision))
+
+    def cancel_calendar_prep_trigger(self, trigger_id: str, *, revision: int) -> None:
+        path = f"{self.api_prefix}/triggers/{_pulse.uuid(trigger_id)}"
+        with self._open("DELETE", path, None, headers={"If-Match": f'"{_pulse.positive(revision)}"'}) as response:
+            if response.status != 204:
+                raise LamposError(502, "Expected cancellation of the schedule", "invalid_response")
+
+    def _calendar_trigger(
+        self, method: str, trigger_id: str = "", spec: CalendarPrepSpec | None = None, revision: int | None = None,
+    ) -> CalendarPrepTrigger:
+        if spec is not None and not isinstance(spec, dict):
+            raise ValueError("Expected a calendar preparation schedule")
+        body = _pulse.calendar_spec(dict(spec)) if spec is not None else None
+        if method != "GET" and body is None:
+            raise ValueError("Missing calendar preparation schedule")
+        path = f"{self.api_prefix}/triggers" + (f"/{trigger_id}" if trigger_id else "")
+        row = self._request_json(CalendarPrepTrigger, method, path, body,
+                                 headers={"If-Match": f'"{revision}"'} if revision is not None else None,
+                                 expected_status=201 if method == "POST" else 200)
+        if not _pulse.valid_trigger(dict(row), trigger_id, body, revision):
+            raise LamposError(502, "Invalid calendar preparation trigger", "invalid_response")
+        return row
+
     def list_inbox(self, *, status: InboxStatus | None = None, limit: int | None = None) -> InboxPage:
         if limit is not None and (type(limit) is not int or not 1 <= limit <= 200):
             raise ValueError("Invalid inbox limit")
@@ -516,7 +553,7 @@ class LamposClient:
         suffix = "?" + urllib.parse.urlencode(params) if params else ""
         page = self._request_json(InboxPage, "GET", f"{self.api_prefix}/inbox{suffix}")
         if not isinstance(page["items"], list) or any(
-            not isinstance(i, dict) or not i.get("item_id") or (status and i.get("status") != status) for i in page["items"]
+            not isinstance(i, dict) or not _pulse.valid_item(i) or (status and i.get("status") != status) for i in page["items"]
         ):
             raise LamposError(502, "Invalid inbox list", "invalid_response")
         return page
@@ -532,7 +569,7 @@ class LamposClient:
         result = self._request_json(InboxActionResponse, "POST", path,
                                     {"expected_action_hash": expected_action_hash}, headers=_key(key))
         item = result["item"]
-        if (not isinstance(item, dict) or item.get("item_id") != item_id or item.get("status") != "APPROVED"
+        if (not isinstance(item, dict) or not _pulse.valid_item(item) or item.get("item_id") != item_id or item.get("status") != "APPROVED"
                 or item.get("action_hash") != expected_action_hash or not result["session_id"]
                 or item.get("session_id") != result["session_id"] or not result.get("execution_run_id")
                 or item.get("approval_run_id") != result["execution_run_id"]):
@@ -543,7 +580,7 @@ class LamposClient:
         path = f"{self.api_prefix}/inbox/{_id(item_id)}/dismiss"
         result = self._request_json(InboxActionResponse, "POST", path)
         item = result["item"]
-        if (not isinstance(item, dict) or item.get("item_id") != item_id or item.get("status") != "DISMISSED"
+        if (not isinstance(item, dict) or not _pulse.valid_item(item) or item.get("item_id") != item_id or item.get("status") != "DISMISSED"
                 or result.get("execution_run_id") or not result["session_id"] or item.get("session_id") != result["session_id"]):
             raise LamposError(502, "Invalid inbox dismissal receipt", "invalid_response")
         return result
@@ -673,8 +710,11 @@ class LamposClient:
         *,
         headers: dict[str, str] | None = None,
         auth: bool = True,
+        expected_status: int | None = None,
     ) -> _Response:
         with self._open(method, path, body, headers=headers, auth=auth) as resp:
+            if expected_status is not None and resp.status != expected_status:
+                raise LamposError(502, "Unexpected Gateway status", "invalid_response")
             try:
                 data = json.load(resp)
             except (ValueError, UnicodeError):

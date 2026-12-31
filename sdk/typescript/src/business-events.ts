@@ -1,4 +1,4 @@
-import { LamposError } from "./client.js";
+import { LamposError } from "./errors.js";
 
 export interface BusinessEventTrigger {
   id: string;

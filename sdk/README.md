@@ -51,6 +51,50 @@ To use live feedback, a creator must deliberately provision a persistent develop
 
 With an enabled policy and an eligible suite, Scheduler can open a campaign when distinct eligible runs on the current revision reach `signal_threshold` negative ratings, briefing decision errors or incorrect briefs (default 3). A repeated review on the same run counts once. A business-feedback campaign requires no active campaign and a 24-hour interval since the prior feedback-driven admission for that app and Agent. The scheduler consumes at most 64 qualifying signals. The learning material comes from the creator's suite. Customer messages do not become evaluation prompts. To observe this path, poll `list_evolution_campaigns` or `listEvolutionCampaigns` without sending a manual trigger.
 
+## Review calendar changes
+
+Use a personal `LamposClient` and a top-level personal session. Check for
+`pulse_calendar_prep` and [connect the same primary calendar twice](../docs/LUMI_CALENDAR.md).
+Only the read-only connection runs in the background. The second connection is for
+a specific preparation block after the owner reviews and approves it.
+
+Both clients accept the same JSON schedule. Supply the session, Agent and connection IDs
+from your deployment. Keep `operation_id` stable when retrying creation.
+
+```python
+spec = {
+    "session_id": session_id, "agent_id": agent_id, "operation_id": "calendar-prep-v1",
+    "kind": "CRON", "cron": "*/15 * * * *", "timezone": "UTC",
+    "instruction": "Check meeting changes.",
+    "snapshot": {
+        "kind": "google_calendar_prep",
+        "connection_id": read_id, "prep_connection_id": approval_id,
+    },
+}
+trigger = client.create_calendar_prep_trigger(spec)
+pending = client.list_inbox(status="PENDING_APPROVAL")["items"]
+```
+
+```ts
+import { isCalendarPrepItem } from "@lampos/sdk";
+
+const trigger = await client.createCalendarPrepTrigger(spec);
+const { items: pending } = await client.listInbox({ status: "PENDING_APPROVAL" });
+const proposals = pending.filter(isCalendarPrepItem);
+```
+
+The first scan establishes the baseline. For a `calendar_prep` item, show the account label
+and the proposed UTC interval in `draft_payload`. After confirmation, pass the reviewed
+`item_id` and `action_hash` to `approve_inbox_item` or `approveInboxItem`. Reuse the same
+idempotency key for retries. Look up the approved item again. `VERIFIED` confirms the
+block exists. Check the calendar before acting on an `UNCERTAIN` result.
+
+Use `get_calendar_prep_trigger` or `getCalendarPrepTrigger` to check the schedule.
+If `pause_reason` is `CONNECTION_UNAVAILABLE`, the trigger stays `ACTIVE` without a next
+fire time. Reconnect, update the IDs in the original spec and call `replace_calendar_prep_trigger`
+or `replaceCalendarPrepTrigger` with the latest revision. To stop, use
+`cancel_calendar_prep_trigger` or `cancelCalendarPrepTrigger` with that trigger's current revision.
+
 ## Subscribe to business events
 
 Use the [Python](python/README.md#subscribe-to-business-events) or [TypeScript](typescript/README.md#subscribe-to-business-events) business client on your server. For example, your order service can push delivery updates to a customer's Agent and check later for a brief about a delay. This requires PostgreSQL, Scheduler, Runtime and a persistent developer app. Keep the app key on the backend.

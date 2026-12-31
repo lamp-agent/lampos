@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Literal, TypedDict, cast, get_args
 
 from .client import LamposError
+from ._pulse import agent, instruction, positive, uuid
 
 
 class _TriggerOptions(TypedDict, total=False):
@@ -72,32 +72,6 @@ def batch_status(row: Any, *, include_review: bool) -> BusinessEventStatus:
     except ValueError:
         raise LamposError(502, "Invalid event batch status", "invalid_response") from None
     return cast(BusinessEventStatus, row)
-
-
-def uuid(value: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
-        raise ValueError("Expected a trigger or session UUID")
-    return value.lower()
-
-
-def agent(value: str) -> str:
-    if (not isinstance(value, str) or len(value) > 64
-            or not re.fullmatch(r"(?:sys\.)?[a-z][a-z0-9]*(?:-[a-z0-9]+)*", value)
-            or re.fullmatch(r"aux|con|nul|prn|(?:com|lpt)[0-9]", value.removeprefix("sys."))):
-        raise ValueError("Invalid Agent ID")
-    return value
-
-
-def positive(value: int, maximum: int = 2**63 - 1) -> int:
-    if type(value) is not int or not 1 <= value <= maximum:
-        raise ValueError("Invalid trigger revision, limit or batch setting")
-    return value
-
-
-def instruction(value: str) -> str:
-    if not isinstance(value, str) or not value.strip() or "\0" in value or len(value.encode()) > 8192:
-        raise ValueError("Expected a nonblank instruction of at most 8192 UTF-8 bytes")
-    return value
 
 
 def _json_value(value: object) -> None:

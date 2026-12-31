@@ -357,6 +357,63 @@ def verify_inbox_and_evidence(agent, fixtures):
     return shared
 
 
+def verify_calendar_prep(agent, fixture):
+    """Check both control routes and every public calendar execution outcome."""
+    paths = agent["paths"]
+    create, replace = paths["/triggers"]["post"], paths["/triggers/{trigger_id}"]["put"]
+
+    def validator(schema):
+        return jsonschema.Draft202012Validator({"components": agent["components"], "allOf": [schema]},
+                                                format_checker=jsonschema.FormatChecker())
+
+    def response(op, status):
+        return validator(op["responses"][status]["content"]["application/json"]["schema"])
+
+    spec, pending = fixture["spec"], fixture["pending"]
+    snap, draft = spec["snapshot"], pending["draft_payload"]
+    body = create["requestBody"]["content"]["application/json"]
+    if (body["examples"]["calendarPrep"]["value"] != spec
+            or validator(body["x-developer-managed-schema"]).is_valid(spec)):
+        raise AssertionError("Calendar preparation is a personal subscription")
+    for op, code, revision in ((create, "201", 1), (replace, "200", 2)):
+        request = validator(op["requestBody"]["content"]["application/json"]["schema"])
+        request.validate(spec)
+        response(op, code).validate({**spec, **fixture["metadata"], "revision": revision})
+        for bad in ({"kind": "EVENT_STREAM"}, {"pause_reason": "CONNECTION_UNAVAILABLE"},
+                    {"snapshot": {"kind": snap["kind"], "connection_id": snap["connection_id"]}},
+                    {"snapshot": {**snap, "prep_connection_id": "bad"}},
+                    {"snapshot": {**snap, "kind": "google_calendar_next_24h"}},
+                    {"snapshot": {**snap, "kind": "gmail_unread_counts"}}, {"snapshot": {**snap, "url": "custom"}}):
+            if request.is_valid({**spec, **bad}):
+                raise AssertionError(f"Invalid calendar schedule accepted: {bad}")
+
+    trigger = response(paths["/triggers/{trigger_id}"]["get"], "200")
+    paused = {**spec, **fixture["metadata"], "revision": 2, "pause_reason": "CONNECTION_UNAVAILABLE"}
+    next_fire = paused.pop("next_fire_at")
+    trigger.validate(paused)
+    for bad in ({"status": "CANCELED"}, {"next_fire_at": next_fire}, {"pause_reason": "OTHER"}):
+        if trigger.is_valid({**paused, **bad}):
+            raise AssertionError("Inconsistent paused subscription accepted")
+
+    page = response(paths["/inbox"]["get"], "200")
+    page.validate({"items": [pending]})
+    approval = response(paths["/inbox/{item_id}/approve"]["post"], "202")
+    run = fixture["execution_run_id"]
+    approved = {**pending, "status": "APPROVED", "approval_run_id": run}
+    if agent["components"]["schemas"]["CalendarPrepStatus"]["enum"] != fixture["statuses"]:
+        raise AssertionError("Check both SDKs for new calendar preparation outcomes")
+    for status in fixture["statuses"]:
+        item = {**approved, "execution_status": status}
+        page.validate({"items": [item]})
+        approval.validate({"session_id": pending["session_id"], "item": item, "execution_run_id": run})
+    for item in (approved, {**approved, "execution_status": "DONE"}, {**pending, "execution_status": "VERIFIED"},
+                 {**pending, "source_run_id": ""}, {**pending, "target_connector": "gmail"},
+                 {**pending, "draft_payload": {**draft, "shift_minutes": 14}},
+                 {**pending, "draft_payload": {**draft, "instance": "private"}}):
+        if page.is_valid({"items": [item]}):
+            raise AssertionError("Invalid calendar inbox record accepted")
+
+
 def verify_contracts():
     fixtures = json.loads((SDK / "contracts.json").read_text(encoding="utf8"))
     docs = {name: yaml.safe_load((SCHEMAS / name).read_text(encoding="utf8"))
@@ -383,6 +440,7 @@ def verify_contracts():
         raise AssertionError("Update both SDKs to handle the published batch review states")
     shared = {"/memory/items", "/triggers", "/triggers/{trigger_id}", "/triggers/{trigger_id}/events"}
     shared.update(verify_inbox_and_evidence(agent, fixtures))
+    verify_calendar_prep(agent, fixtures["calendarPrep"])
     for path in shared:
         ref = docs["bff.yaml"]["paths"][path]["$ref"]
         if registry.resolver(origin + "bff.yaml").lookup(ref).contents != agent["paths"][path]:

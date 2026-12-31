@@ -1,9 +1,120 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { feedbackReasons, LamposBusinessClient, LamposClient, LamposError } from "../dist/index.js";
+import { feedbackReasons, isCalendarPrepItem, LamposBusinessClient, LamposClient, LamposError } from "../dist/index.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../contracts.json", import.meta.url), "utf8"));
+
+test("personal calendar preparation uses two connections and quoted revisions", async () => {
+  const { spec, metadata } = fixture.calendarPrep;
+  const trigger = { ...spec, ...metadata }, path = "/triggers/" + metadata.id;
+  const edited = { ...spec, cron: "*/10 * * * *" }, replacement = { ...trigger, ...edited, revision: 2 };
+  const calls = [
+    ["POST", "/triggers", null, spec, 201, trigger],
+    ["GET", path, null, undefined, 200, trigger],
+    ["PUT", path, '"1"', edited, 200, replacement],
+    ["DELETE", path, '"2"', undefined, 204, null],
+  ];
+  const client = new LamposClient({
+    baseUrl: "http://localhost", accessToken: "fixture",
+    async fetchImpl(url, init) {
+      const [method, route, revision, body, status, reply] = calls.shift();
+      assert.equal(url, "http://localhost/v1/agent-api" + route);
+      assert.equal(init.method, method);
+      assert.equal(init.headers.get("Authorization"), "Bearer fixture");
+      assert.equal(init.headers.get("If-Match"), revision);
+      assert.deepEqual(init.body && JSON.parse(init.body), body);
+      return new Response(reply && JSON.stringify(reply), { status });
+    },
+  });
+  assert.deepEqual(await client.createCalendarPrepTrigger(spec), trigger);
+  assert.deepEqual(await client.getCalendarPrepTrigger(trigger.id), trigger);
+  assert.deepEqual(await client.replaceCalendarPrepTrigger(trigger.id, edited, { revision: 1 }), replacement);
+  await client.cancelCalendarPrepTrigger(trigger.id, { revision: 2 });
+  assert.equal(calls.length, 0);
+});
+
+test("paused calendar checks use the current revision to reconnect", async () => {
+  const { spec, metadata } = fixture.calendarPrep;
+  const { next_fire_at, ...rest } = metadata;
+  const paused = { ...spec, ...rest, revision: 2, pause_reason: "CONNECTION_UNAVAILABLE" };
+  const updated = { ...spec, snapshot: { ...spec.snapshot, prep_connection_id: fixture.session } };
+  const active = { ...metadata, ...updated, revision: 3 };
+  let reply = paused;
+  const client = new LamposClient({ baseUrl: "http://localhost", accessToken: "fixture",
+    async fetchImpl(url, init) {
+      if (init.method === "PUT") {
+        assert.equal(init.headers.get("If-Match"), '"2"');
+        assert.deepEqual(JSON.parse(init.body), updated);
+        return Response.json(active);
+      }
+      return Response.json(reply);
+    } });
+  const current = await client.getCalendarPrepTrigger(paused.id);
+  assert.deepEqual(current, paused);
+  assert.deepEqual(await client.replaceCalendarPrepTrigger(current.id, updated, { revision: current.revision }), active);
+  for (const bad of [{ next_fire_at }, { status: "CANCELED" }, { pause_reason: "OTHER" }]) {
+    reply = { ...paused, ...bad };
+    await assert.rejects(client.getCalendarPrepTrigger(paused.id), { status: 502, code: "invalid_response" });
+  }
+});
+
+test("calendar preparation refuses unbound requests and mismatched receipts", async () => {
+  const { spec, metadata } = fixture.calendarPrep;
+  const snap = spec.snapshot;
+  let reply, calls = 0;
+  const client = new LamposClient({ baseUrl: "http://localhost", accessToken: "fixture",
+    async fetchImpl() { calls++; return Response.json(reply, { status: 201 }); } });
+  for (const bad of [
+    { kind: "EVENT_STREAM" }, { snapshot: null }, { cron: "bad" }, { fire_at: "now" },
+    { pause_reason: "CONNECTION_UNAVAILABLE" },
+    { snapshot: { ...snap, prep_connection_id: snap.connection_id.toUpperCase() } },
+    { snapshot: { ...snap, kind: "google_calendar_next_24h" } },
+    { snapshot: { ...snap, prep_connection_id: null } }, { snapshot: { ...snap, url: "custom" } },
+  ]) await assert.rejects(client.createCalendarPrepTrigger({ ...spec, ...bad }), TypeError);
+  await assert.rejects(client.cancelCalendarPrepTrigger(metadata.id, { revision: 0 }), TypeError);
+  assert.equal(calls, 0);
+  for (const field of [{ snapshot: { ...snap, connection_id: fixture.session } }, { signed_events: true },
+    { session_id: fixture.session }, { agent_id: "other" }, { revision: 0 }]) {
+    reply = { ...spec, ...metadata, ...field };
+    await assert.rejects(client.createCalendarPrepTrigger(spec), { status: 502, code: "invalid_response" });
+  }
+});
+
+test("calendar approval and verification are separate, including uncertain writes", async () => {
+  const { pending, execution_run_id, statuses, invalidDrafts } = fixture.calendarPrep;
+  assert.ok(isCalendarPrepItem(pending));
+  assert.equal(isCalendarPrepItem({ ...pending, action_kind: "connector_action" }), false);
+  const approved = { ...pending, approval_run_id: execution_run_id, status: "APPROVED" };
+  let reply = { items: [pending] };
+  const client = new LamposClient({ baseUrl: "http://localhost", accessToken: "fixture",
+    async fetchImpl(url, init) {
+      if (init.method !== "POST") return Response.json(reply);
+      assert.equal(url, "http://localhost/v1/agent-api/inbox/" + pending.item_id + "/approve");
+      assert.equal(init.headers.get("Idempotency-Key"), "approve");
+      assert.deepEqual(JSON.parse(init.body), { expected_action_hash: pending.action_hash });
+      return Response.json(reply, { status: 202 });
+    } });
+  assert.deepEqual((await client.listInbox({ status: "PENDING_APPROVAL" })).items, [pending]);
+  const later = { ...pending, draft_payload: { ...pending.draft_payload, previous_start: "2026-04-03T09:45:00Z", shift_minutes: 30 } };
+  delete later.target_account_label;
+  reply = { items: [later] };
+  assert.deepEqual((await client.listInbox()).items, [later]);
+  const approve = () => client.approveInboxItem(pending.item_id, pending.action_hash, { idempotencyKey: "approve" });
+  for (const execution_status of statuses) {
+    reply = { item: { ...approved, execution_status }, session_id: pending.session_id, execution_run_id };
+    assert.deepEqual(await approve(), reply);
+  }
+  reply = { ...reply, item: approved };
+  await assert.rejects(approve(), { status: 502, code: "invalid_response" });
+  const invalid = invalidDrafts.map(bad => ({ ...pending, draft_payload: { ...pending.draft_payload, ...bad } }));
+  for (const row of [approved, { ...approved, execution_status: "DONE" }, { ...pending, execution_status: "VERIFIED" },
+    { ...pending, source_run_id: "" }, { ...pending, target_connector: "gmail" }, ...invalid]) {
+    assert.equal(isCalendarPrepItem(row), false);
+    reply = { items: [row] };
+    await assert.rejects(client.listInbox(), { status: 502, code: "invalid_response" });
+  }
+});
 
 test("requests match the shared OpenAPI contract cases", async () => {
   const { session, run, key, campaign } = fixture;

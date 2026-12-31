@@ -3330,6 +3330,8 @@ components:
             not promise scheduling. pulse_personal_snapshots additionally indicates support for
             at least one read-only Google snapshot. Each use still requires an eligible connection,
             an authorized personal session and the current Agent grant.
+            pulse_calendar_prep supports personal schedule-change proposals using
+            separate read-only and approval-gated calendar connections.
             proactive_inbox lets owners review Pulse reports and approve or dismiss proposals
             across conversations. memory_evidence lets owners attach and inspect source anchors
             on their memories. Both features use the configured Runtime.

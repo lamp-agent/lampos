@@ -253,6 +253,47 @@ export interface MemoryEvidencePage {
   items: EvidenceAnchor[];
 }
 
+export const calendarPrepStatuses = ["QUEUED", "VERIFIED", "STALE", "UNCERTAIN", "FAILED"] as const;
+export type CalendarPrepStatus = typeof calendarPrepStatuses[number];
+
+export type CalendarPrepDraft = {
+  previous_start: string;
+  start: string;
+  prep_start: string;
+  prep_end: string;
+  shift_minutes: number;
+};
+
+export interface CalendarPrepSnapshot {
+  kind: "google_calendar_prep";
+  connection_id: string;
+  prep_connection_id: string;
+}
+
+export interface CalendarPrepSpec {
+  session_id: string;
+  agent_id: string;
+  kind: "CRON";
+  instruction: string;
+  cron: string;
+  snapshot: CalendarPrepSnapshot;
+  operation_id?: string;
+  timezone?: string;
+  misfire_policy?: "FIRE_ONCE_NOW" | "SKIP_MISSED";
+  max_catchup_seconds?: number;
+}
+
+export interface CalendarPrepTrigger extends CalendarPrepSpec {
+  id: string;
+  status: "ACTIVE" | "CANCELED" | "COMPLETED";
+  revision: number;
+  signed_events: false;
+  created_at: string;
+  updated_at: string;
+  next_fire_at?: string;
+  readonly pause_reason?: "CONNECTION_UNAVAILABLE";
+}
+
 export type InboxStatus = "INFO_ONLY" | "PENDING_APPROVAL" | "APPROVED" | "DISMISSED" | "EXPIRED";
 
 export interface ProactiveInboxItem {
@@ -265,7 +306,8 @@ export interface ProactiveInboxItem {
   summary: string;
   urgency: "LOW" | "NORMAL" | "HIGH";
   status: InboxStatus;
-  action_kind?: "foreground_task" | "connector_action";
+  action_kind?: "foreground_task" | "connector_action" | "calendar_prep";
+  execution_status?: CalendarPrepStatus;
   target_connector?: string;
   target_account_label?: string;
   draft_payload: Record<string, unknown>;
@@ -276,6 +318,14 @@ export interface ProactiveInboxItem {
   created_at: string;
   expires_at?: string;
   decided_at?: string;
+}
+
+export interface CalendarPrepItem extends ProactiveInboxItem {
+  status: Exclude<InboxStatus, "INFO_ONLY">;
+  action_kind: "calendar_prep";
+  target_connector: "gcal";
+  draft_payload: CalendarPrepDraft;
+  action_hash: string;
 }
 
 export interface InboxPage {
