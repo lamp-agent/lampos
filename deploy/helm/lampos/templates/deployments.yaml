@@ -1,6 +1,21 @@
 {{- $root := . -}}
 {{- $full := include "lampos.fullname" . -}}
 {{- $tag := default .Chart.AppVersion .Values.global.imageTag -}}
+{{- $pins := .Values.global.imageDigests -}}
+{{- if not (kindIs "map" $pins) -}}
+  {{- fail "global.imageDigests must be a map of image names to digests" -}}
+{{- end -}}
+{{- if and $pins .Values.global.imageTag -}}
+  {{- fail "choose either global.imageDigests or global.imageTag" -}}
+{{- end -}}
+{{- if not (kindIs "slice" .Values.global.imagePullSecrets) -}}
+  {{- fail "global.imagePullSecrets must list existing Secret names" -}}
+{{- end -}}
+{{- range $secret := .Values.global.imagePullSecrets -}}
+  {{- if or (not (kindIs "string" $secret)) (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $secret)) -}}
+    {{- fail "global.imagePullSecrets contains an invalid Secret name" -}}
+  {{- end -}}
+{{- end -}}
 {{- $locks := .Values.database.lockPool -}}
 {{- $budget := int $locks.budget -}}
 {{- $peak := int $locks.peakReplicas -}}
@@ -26,6 +41,16 @@
 {{- $signer := and $go (ne $name "app") }}
 {{- $metrics := and $go $root.Values.monitoring.serviceMonitor.enabled }}
 {{- if $svc.enabled }}
+{{- $ref := printf "%s/%s" $root.Values.global.imageRegistry $svc.image }}
+{{- if $pins }}
+  {{- $digest := index $pins $svc.image }}
+  {{- if or (not (kindIs "string" $digest)) (not (regexMatch "^sha256:[0-9a-f]{64}$" $digest)) }}
+    {{- fail (printf "global.imageDigests requires a valid digest for %s" $svc.image) }}
+  {{- end }}
+  {{- $ref = printf "%s@%s" $ref $digest }}
+{{- else }}
+  {{- $ref = printf "%s:%s" $ref $tag }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -49,6 +74,12 @@ spec:
         app.kubernetes.io/component: {{ $name }}
     spec:
       automountServiceAccountToken: false
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
       serviceAccountName: {{ include "lampos.serviceAccountName" $root }}
       terminationGracePeriodSeconds: {{ $root.Values.config.terminationGracePeriodSeconds | default 45 }}
       securityContext:
@@ -58,7 +89,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: {{ $name }}
-          image: "{{ $root.Values.global.imageRegistry }}/{{ $svc.image }}:{{ $tag }}"
+          image: {{ $ref | quote }}
           imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
           {{- if $signer }}
           args:

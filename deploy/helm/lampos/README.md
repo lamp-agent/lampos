@@ -125,6 +125,28 @@ uses the `lamp_release` target label added by ServiceMonitor.
 The writable `/app/var` volume is ephemeral. Collect audit segments to an
 authorized retention store before recycling a pod.
 
+## Choose the image source
+
+Test pull access to all five images from your cluster before installing.
+The default registry is `ghcr.io/lamp-agent`. For a private registry,
+add `global.imagePullSecrets: [registry-access]` under the `global` values
+using a pull Secret already provisioned in the release namespace. Keep
+the credential out of Helm values. To use an internal mirror, copy the
+complete multi-platform indexes and set `global.imageRegistry` to the
+mirror and namespace.
+
+Starting with v1.5, the release includes the five immutable image digests
+in `release.json`. Check its checksum against the release's `SHA256SUMS.txt`,
+then generate an override file with `jq`.
+
+```sh
+jq -e '{global: {imageDigests: (.images | select(type == "object" and length == 5))}}' release.json > image-pins.json
+```
+
+Add `-f image-pins.json` to the command below. Every enabled workload
+must have a digest when pinning. Leave `global.imageTag` empty. A private
+registry can use the same pins if it preserved the original indexes.
+
 ## Install and check
 
 ```sh

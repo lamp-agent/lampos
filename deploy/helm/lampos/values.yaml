@@ -3,6 +3,10 @@ global:
   imagePullPolicy: IfNotPresent
   # Default to the packaged Chart.appVersion.
   imageTag: ""
+  # To pin a build, supply release.json's entire images object.
+  imageDigests: {}
+  # Names of existing registry Secrets in the workload namespace.
+  imagePullSecrets: []
   release: ""
 
 serviceAccount:

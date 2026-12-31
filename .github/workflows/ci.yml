@@ -43,6 +43,7 @@ jobs:
       - name: Validate production templates against actual release artifacts
         run: |
           python deploy/tests/release_test.py
+          python deploy/tests/chart_images.py
           python deploy/release.py check
           helm lint deploy/helm/lampos --strict
           helm template lamp deploy/helm/lampos -f deploy/helm/lampos/values-production.yaml > "$RUNNER_TEMP/rendered.yaml"
