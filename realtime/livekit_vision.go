@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"encoding/binary"
 	"sync"
 	"time"
@@ -13,11 +14,63 @@ import (
 // header: uint32 frame ID (big endian), source (1 camera / 2 screen), zero-based
 // part number, number of parts. Only one bounded, in-order frame is assembled.
 const (
-	LiveKitVisionTopic = "lamp.jpeg.v1"
-	liveKitPartBytes   = 12 << 10
-	liveKitPartLimit   = 16
-	liveKitHeaderBytes = 7
+	LiveKitVisionTopic  = "lamp.jpeg.v1"
+	LiveKitReceiptTopic = "lamp.frame.v1"
+	liveKitPartBytes    = 12 << 10
+	liveKitPartLimit    = 16
+	liveKitHeaderBytes  = 7
 )
+
+// A receipt contains the source (camera/screen), codec (VP8/JPEG), and
+// big-endian JPEG frame ID. Zero in a VP8 heartbeat carries no frame ID.
+type liveKitVisionReceipt [6]byte
+
+// LiveKitVisionReporter optionally notifies a sender that the gateway
+// sampled a frame. Transports without it retain the original handshake.
+type LiveKitVisionReporter interface {
+	QueueVisionReceipt(providers.MediaKind, uint64)
+}
+
+// QueueVisionReceipt runs under the sampler lock. Keep at most one recent
+// receipt, without waiting for an SFU connection or blocking media input.
+func (t *liveKitTransport) QueueVisionReceipt(kind providers.MediaKind, sequence uint64) {
+	if t.ctx.Err() != nil || (kind != providers.VideoFrame && kind != providers.ScreenFrame) {
+		return
+	}
+	receipt := liveKitVisionReceipt{1, 1}
+	if kind == providers.ScreenFrame {
+		receipt[0] = 2
+	}
+	if sequence > 0 {
+		receipt[1] = 2
+		binary.BigEndian.PutUint32(receipt[2:], uint32(sequence-1))
+	}
+	select {
+	case <-t.receipts:
+	default:
+	}
+	select {
+	case t.receipts <- receipt:
+	default:
+	}
+}
+
+func (t *liveKitTransport) sendVisionReceipts() {
+	defer t.wg.Done()
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case receipt := <-t.receipts:
+			// On loss, an active VP8 sender produces another heartbeat and
+			// a sampled sender retries the current view. Do not queue behind
+			// a signaling outage or compete with reliable audio controls.
+			ctx, cancel := context.WithTimeout(t.ctx, 250*time.Millisecond)
+			_ = t.publishPacket(ctx, LiveKitReceiptTopic, receipt[:], false)
+			cancel()
+		}
+	}
+}
 
 type liveKitImage struct {
 	mu                  sync.Mutex
@@ -75,6 +128,8 @@ func (img *liveKitImage) append(p []byte, now time.Time) (LiveKitPacket, bool) {
 		kind = providers.ScreenFrame
 	}
 	return LiveKitPacket{Media: providers.RealtimeEvent{
-		Kind: kind, Data: jpeg, Format: providers.MediaFormat{MIME: "image/jpeg"},
+		// The gateway strips this transport-only marker at the sampler.
+		// A zero sequence is reserved for decoded VP8 tracks.
+		Kind: kind, Sequence: uint64(frame) + 1, Data: jpeg, Format: providers.MediaFormat{MIME: "image/jpeg"},
 	}}, true
 }

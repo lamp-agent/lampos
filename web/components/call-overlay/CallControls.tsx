@@ -70,10 +70,12 @@ export function CallStageContent({
               {view.source === "screen" ? "Screen Co-Pilot" : view.source ? "Video call" : "Voice call"}
             </span>
             {transport && (
-              <span className="call-transport-pill">
+              <span className="call-transport-pill" role="status">
                 <Icon name="radio" size={11} />
                 {view.media?.reconnecting ? "Reconnecting…" : transport}
                 {!view.media?.reconnecting && view.media?.visionCodec === "JPEG" && " · JPEG"}
+                {!view.media?.reconnecting && view.media?.visionState === "waiting" && " · Connecting video…"}
+                {!view.media?.reconnecting && view.media?.visionState === "retrying" && " · Retrying video…"}
               </span>
             )}
           </div>

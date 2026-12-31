@@ -60,6 +60,10 @@ export class CallVision {
       // Small terminal edits can disappear entirely in the camera thumbnail.
       if (!jpeg || jpeg.length > budget || jpeg === lastScreen) return;
       this.lastSent = performance.now();
+      // Once a new image is in flight, the peer may have sampled it even
+      // if its receipt is lost. A return to the prior view must be sent.
+      previous = undefined;
+      lastScreen = undefined;
       if (await this.send(source, jpeg) && generation === this.generation) {
         previous = pixels;
         if (source === "screen") lastScreen = jpeg;

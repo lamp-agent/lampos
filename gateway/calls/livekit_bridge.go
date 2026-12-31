@@ -144,6 +144,7 @@ func NewLiveKitPeer(wire realtime.LiveKitMediaTransport, mode providers.CallMode
 type LiveKitPeer struct {
 	wire     realtime.LiveKitMediaTransport
 	controls Socket
+	receipts bool
 	// StreamDriver serializes writes and cancels the currently paced
 	// chunk on a verified interruption. Receive never changes playout.
 	turn   string
@@ -165,7 +166,19 @@ func (p *LiveKitPeer) awaitClient(ctx context.Context) error {
 	}
 }
 
+// BindVision is called once before starting the stream. Feedback is
+// available only when the sampler and the transport are both wired.
+func (p *LiveKitPeer) BindVision(media *Media) {
+	if reporter, ok := p.wire.(realtime.LiveKitVisionReporter); ok {
+		media.visionReceipt = reporter.QueueVisionReceipt
+		p.receipts = true
+	}
+}
+
 func (p *LiveKitPeer) Ready(ctx context.Context) error {
+	if p.receipts {
+		return p.wire.PublishData(ctx, []byte(`{"type":"call.ready","vision":["vp8","lamp.jpeg.v1"],"resume":true,"vision_receipts":"`+realtime.LiveKitReceiptTopic+`"}`))
+	}
 	return p.wire.PublishData(ctx, []byte(`{"type":"call.ready","vision":["vp8","lamp.jpeg.v1"],"resume":true}`))
 }
 

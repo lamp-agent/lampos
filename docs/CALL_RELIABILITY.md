@@ -1,0 +1,60 @@
+# One-to-one call reliability
+
+LampOS uses Opus audio in a LiveKit room. Camera and screen sharing are optional. When a browser can send only H.264, it can still share a view by sending sampled JPEGs. The bridge decodes VP8 keyframes. It does not decode H.264 video.
+
+## What happens during a call
+
+| Condition | What the caller can expect |
+| --- | --- |
+| A VP8 track is published | The call shows **Connecting video…** until the receiver confirms a usable sample. |
+| VP8 is unavailable, a subscription fails, or the negotiated stream yields no usable frame for five seconds | The browser unpublishes the video track before sending JPEGs. The call displays **JPEG** and keeps its existing audio path. |
+| Releasing the track fails | **Retrying video…** remains visible while the browser retries. JPEG cannot start alongside a possibly active track. |
+| A JPEG part or receipt is lost | The browser samples the current view again, including a static screen. **Retrying video…** clears on a matching receipt. |
+| Signaling reconnects | **Reconnecting…** takes precedence. The original participants and call deadline must still match. A confirmed static screen needs no new upload. |
+| WebRTC cannot establish the call | The browser closes the unused room and requests a fresh WebSocket call. An active call cannot silently move its conversation to another participant or room. |
+
+The fallback stays on JPEG until the caller selects a source again. This avoids repeated format changes on a poor connection. A silent VP8 screen share can also switch to JPEG if the sender emits no new keyframes. Voice-only mode disables visual sampling.
+
+## Delivery and privacy
+
+A compatible receiver advertises `vision_receipts: "lamp.frame.v1"` in `call.ready`. Each receipt is addressed to the authorized participant. The six bytes contain the source (1 camera, 2 screen), the transport (1 VP8, 2 JPEG), and a big-endian 32-bit JPEG frame ID. VP8 uses zero in that field. A receipt confirms successful sampling, including a verified duplicate. It makes no claim about the model's interpretation or archival of an image.
+
+The receiver keeps only the latest pending receipt on a separate, lossy topic. It can discard an incomplete, stale or corrupt JPEG without ending audio. An unchanged image can be acknowledged without being sent to the model again. Older receivers that omit `vision_receipts` keep the existing delivery behavior and have no timeout-based switch.
+
+The sender allows one JPEG at a time, with at most 16 parts of 12 KiB. After publishing the last part it waits up to 1.5 seconds for a matching receipt. Consecutive failures delay the next capture by 1, 2, 4, then 8 seconds, capped at 8 seconds. The capture interval and network delay add to those times. The sender takes a fresh sample and discards an unfinished one on source changes or reconnects. The receiver admits at most one sample per second and limits the longest edge to 768 pixels.
+
+Manual interruption and speech detection use the same validated playback position. The server can stop a long LiveKit reply between 20 ms audio packets and drop queued audio for that reply. Device buffers and network delay still affect when the caller hears silence. The original call's [history and recording settings](adr/0005-unified-realtime-voice-video-and-barge-in.md#what-enters-the-timeline) remain in force.
+
+## Verify locally
+
+Install the web dependencies and run the checks from the repository root with Node.js 24 and Go 1.24 or later.
+
+```sh
+(cd web && npm ci && node --test tests/livekit-feedback.cjs)
+go test -race -count=1 -run 'LiveKit|CallMedia|Vision|Playback' ./realtime ./gateway/calls ./gateway ./harness/engine
+```
+
+For the full media path use a disposable LiveKit development server and Playwright Chromium in the same loopback network. Only synthetic audio and a generated image are needed. No camera, microphone or model account is required.
+
+Start the `livekit-server` executable in a separate terminal. The [development deployment](../deploy/docker-compose.infra.yml) pins version 1.13.11. The following command binds only to loopback and enables a local ICE candidate.
+
+```sh
+livekit-server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 --config-body 'port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  enable_loopback_candidate: true'
+```
+
+Run the browser checks and stop the disposable server when they finish.
+
+```sh
+(cd web && npx playwright install chromium)
+LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -race -count=1 -v -run '^TestLiveKitBrowserSFU$' ./gateway
+```
+
+All three scenarios resume signaling, send microphone audio and verify advancing browser playback. The first confirms VP8. The second simulates an H.264-only sender and drops a JPEG fragment from a static screen. It requires one retry and checks that repeated uploads stop. The third negotiates real VP8, discards its decoded frames before sampling and requires JPEG recovery without a parallel upload.
+
+To check the direct WebSocket path, run the [loopback workbench](../web/README.md#quickstart) and use `cd web && node tests/call-browser.cjs`. Set `LAMP_UI_CHROMIUM` to a local Chromium executable when Chrome is unavailable. This covers camera and screen sharing, microphone muting, playback interruption, recording history and fallback after WebRTC setup fails.
+
+These checks exercise the browser, transport and gateway with a scripted model. Physical iOS and Safari devices, carrier networks and live model latency require separate measurements.

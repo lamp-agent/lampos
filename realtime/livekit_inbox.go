@@ -78,6 +78,13 @@ func (q *liveKitInbox) enqueue(p LiveKitPacket, now time.Time) bool {
 		}
 		q.video = input
 	default:
+		// Multiple track failures during renegotiation request the same
+		// fallback. Keep at most one hint and never displace call controls.
+		if p.VisionUnavailable && (len(q.controls) >= liveKitControlLimit || slices.ContainsFunc(q.controls, func(c liveKitInput) bool {
+			return c.packet.VisionUnavailable
+		})) {
+			return true
+		}
 		if n := len(q.controls); n > 0 {
 			prev := &q.controls[n-1]
 			if (input.kind == "client.playback" && prev.kind == input.kind && prev.turn == input.turn) ||
@@ -90,7 +97,7 @@ func (q *liveKitInbox) enqueue(p LiveKitPacket, now time.Time) bool {
 			// Never drop a semantic boundary. Only a flood of distinct,
 			// non-replaceable controls can exhaust the reserved lane.
 			i := slices.IndexFunc(q.controls, func(item liveKitInput) bool {
-				return item.kind == "client.playback"
+				return item.kind == "client.playback" || item.packet.VisionUnavailable
 			})
 			if i < 0 {
 				return input.kind == "client.playback"

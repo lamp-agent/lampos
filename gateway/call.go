@@ -288,6 +288,9 @@ func (s *service) runCall(ctx context.Context, ticket callTicket, peer providers
 	}
 	pcm := providers.MediaFormat{MIME: "audio/pcm", SampleRateHz: 24000, Channels: 1}
 	media := calls.NewMedia(ticket.Owner, ticket.SessionID, ticket.CallID, mode, syncCall, s.artifacts)
+	if live, ok := peer.(*calls.LiveKitPeer); ok {
+		live.BindVision(media)
+	}
 	session := harness.Session{Owner: ticket.Owner, ID: ticket.SessionID}
 	media.WarmSpeech = realtime.NewSpeechWarmup(ctx, func(hint context.Context) {
 		s.prewarmSpeech(hint, session)

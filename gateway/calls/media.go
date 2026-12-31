@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ type Media struct {
 	archive           artifacts.CallStore
 	WarmSpeech        realtime.SpeechWarmup
 	vision            realtime.VisionFrameBuffer
+	visionReceipt     func(providers.MediaKind, uint64)
 	Now               func() time.Time
 	// Offsets in the call-wide 24 kHz PCM input stream. Retain a bounded
 	// look-back for asynchronous VAD notifications.
@@ -142,12 +144,25 @@ func (m *Media) inputFrame(ctx context.Context, e providers.RealtimeEvent) (prov
 	if mode != providers.Video {
 		return providers.RealtimeEvent{}, false, api.ErrForbidden
 	}
-	frame, ok, err := m.vision.Push(m.Now(), e.Kind, e.Format.MIME, e.Data)
-	if err != nil || !ok {
+	frame, status, err := m.vision.Sample(m.Now(), e.Kind, e.Format.MIME, e.Data)
+	if m.visionReceipt != nil && e.Sequence > 0 && errors.Is(err, api.ErrInvalid) {
+		// The JPEG header may be intact while its entropy data is corrupt.
+		// Drop the optional frame without a receipt. The sender retries a
+		// fresh sample and the independent microphone stays usable.
+		return providers.RealtimeEvent{}, false, nil
+	}
+	if err != nil || status == realtime.FrameSkipped {
 		return providers.RealtimeEvent{}, false, err
 	}
 	if err := ctx.Err(); err != nil {
 		return providers.RealtimeEvent{}, false, err
+	}
+	if m.visionReceipt != nil {
+		m.visionReceipt(e.Kind, e.Sequence)
+	}
+	e.Sequence = 0
+	if status == realtime.FrameUnchanged {
+		return providers.RealtimeEvent{}, false, nil
 	}
 	e.Data, e.Format = frame.JPEG, providers.MediaFormat{MIME: "image/jpeg"}
 	if m.archive != nil {

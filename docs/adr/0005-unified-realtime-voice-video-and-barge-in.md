@@ -28,6 +28,8 @@ The LiveKit bridge pins both participant identity and SID. A signal reconnect ma
 
 The `call.ready` message advertises `vision:["vp8","lamp.jpeg.v1"]` and `resume:true`. If VP8 is unavailable or the SFU negotiates an unsupported codec, the client keeps Opus active and samples camera or screen JPEGs on the reliable `lamp.jpeg.v1` topic addressed only to the agent. The bridge can request this change with `call.vision.fallback`. Each image has at most 16 ordered parts of up to 12 KiB each, with a seven-byte header containing a big-endian uint32 frame ID, one byte for the source (1 camera, 2 screen), a zero-based part number and the total part count. Reassembly accepts one frame per second, expires unfinished images after a second and resets on reconnect. The shared vision sampler still checks images, normalizes them and enforces the current call mode.
 
+When `call.ready` advertises `vision_receipts:"lamp.frame.v1"`, the receiver confirms sampled images on a separate, participant-scoped topic. The browser can detect a silent VP8 stream, switch to JPEG after five seconds and retry a lost static view without duplicating model input. See [one-to-one call reliability](../CALL_RELIABILITY.md) for timing, recovery behavior and the wire format.
+
 ### Verify the browser and SFU
 
 Run an isolated LiveKit development server on loopback using the image pinned in `deploy/docker-compose.infra.yml`. Install the web dependencies and Chromium for Playwright. Set `LAMP_UI_PLAYWRIGHT` to the Playwright module path if needed and `LAMP_UI_CHROMIUM` to override the browser executable. Run from the repository root in the same network namespace as the loopback ports.
@@ -36,7 +38,7 @@ Run an isolated LiveKit development server on loopback using the image pinned in
 LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -count=1 -v -run '^TestLiveKitBrowserSFU$' ./gateway
 ```
 
-The test uses a scripted model, Chromium synthetic audio and a canvas. It checks signal resumption, camera VP8, an H.264-only sender capability fixture that selects JPEG screen sampling, and agent audio playout. It does not test hardware H.264 decoding or a live inference provider.
+The test uses a scripted model, Chromium synthetic audio and a canvas. It checks signal resumption, camera VP8, retry of a lost static JPEG from an H.264-only sender capability fixture, a stalled VP8 stream recovering through JPEG, and agent audio playout. It does not test hardware H.264 decoding or a live inference provider.
 
 Composed calls use adaptive spectral voice detection (Goertzel `300–3400 Hz` band energy, zero-crossing rate, and high-crest impulsive click rejection) and an ASR transcript probe at the first silence boundary. Hesitation extends the hold and can asynchronously invoke the read-only `OnSpeculativeTranscript` callback to pre-warm owner memory recall before EOU completes. When `smart_backchannel` is enabled, onset persistence increases to `40 ms` during active assistant playback and short bilingual listener acknowledgements (`<= 550 ms`, e.g., `"嗯嗯"`, `"uh-huh"`) are discarded as soft backchannels without cancelling playback, while sustained speech or explicit interruption cues trigger immediate hard barge-in. Native realtime can opt into `realtime_soft_quota` on the Realtime host. It gates each response on the shared ledger, settles reported usage, and sends `quota.exhausted` before closing when the budget runs out.
 

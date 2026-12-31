@@ -56,6 +56,7 @@ type liveKitTransport struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	inputs   *liveKitInbox
+	receipts chan liveKitVisionReceipt
 	mu       sync.Mutex
 	sid      string
 	resumed  chan struct{}
@@ -73,7 +74,7 @@ func DialLiveKit(ctx context.Context, url, token, identity string) (LiveKitMedia
 	}
 	life, cancel := context.WithCancel(ctx)
 	t := &liveKitTransport{identity: identity, ctx: life, cancel: cancel, encoder: enc,
-		inputs: newLiveKitInbox(), tracks: make(map[livekit.TrackSource]int)}
+		inputs: newLiveKitInbox(), tracks: make(map[livekit.TrackSource]int), receipts: make(chan liveKitVisionReceipt, 1)}
 	cb := lksdk.NewRoomCallback()
 	cb.OnDisconnected = cancel
 	cb.OnReconnecting = t.reconnecting
@@ -155,6 +156,8 @@ func DialLiveKit(ctx context.Context, url, token, identity string) (LiveKitMedia
 		}
 		return nil, err
 	}
+	t.wg.Add(1)
+	go t.sendVisionReceipts()
 	return t, nil
 }
 
@@ -369,11 +372,15 @@ func (t *liveKitTransport) Receive(ctx context.Context) (LiveKitPacket, error) {
 }
 
 func (t *liveKitTransport) PublishData(ctx context.Context, raw []byte) error {
+	return t.publishPacket(ctx, LiveKitTopic, raw, true)
+}
+
+func (t *liveKitTransport) publishPacket(ctx context.Context, topic string, raw []byte, reliable bool) error {
 	if err := t.writable(ctx); err != nil {
 		return err
 	}
-	return t.room.LocalParticipant.PublishDataPacket(&lksdk.UserDataPacket{Payload: raw, Topic: LiveKitTopic},
-		lksdk.WithDataPublishReliable(true), lksdk.WithDataPublishDestination([]string{t.identity}))
+	return t.room.LocalParticipant.PublishDataPacket(&lksdk.UserDataPacket{Payload: raw, Topic: topic},
+		lksdk.WithDataPublishReliable(reliable), lksdk.WithDataPublishDestination([]string{t.identity}))
 }
 
 func (t *liveKitTransport) PublishAudio(ctx context.Context, pcm []byte, at time.Time) error {

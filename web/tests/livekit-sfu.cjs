@@ -15,15 +15,23 @@ function browserModule(name) {
 
 async function exercise() {
   const access = JSON.parse(fs.readFileSync(0, "utf8"));
-  const jpeg = process.argv[2] === "jpeg";
+  const scenario = process.argv[2];
+  const jpeg = scenario === "jpeg";
   const browser = await chromium.launch({
     executablePath: process.env.LAMP_UI_CHROMIUM || undefined,
     args: ["--autoplay-policy=no-user-gesture-required"],
   });
   try {
     const page = await browser.newPage();
-    await page.route("http://127.0.0.1/", route => route.fulfill({contentType:"text/html",body:"<body></body>"}));
-    await page.goto("http://127.0.0.1/");
+    // Use a real loopback document so Chromium can classify the origin
+    // correctly for local network access during signal reconnects.
+    const local = require("node:http").createServer((_, response) => {
+      response.writeHead(200, {"Content-Type":"text/html"});
+      response.end("<body></body>");
+    });
+    await new Promise((resolve, reject) => local.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try { await page.goto("http://127.0.0.1:" + local.address().port); }
+    finally { local.close(); }
     await page.addScriptTag({ path: path.join(__dirname, "../node_modules/livekit-client/dist/livekit-client.umd.js") });
     await page.addScriptTag({ content: browserModule("livekit") });
     await page.addScriptTag({ content: browserModule("vision") });
@@ -68,11 +76,28 @@ async function exercise() {
         pixels.data[i+3] = 255;
       }
       paint.putImageData(pixels,0,0);
-      setInterval(() => {
+      if (!jpeg) setInterval(() => {
         paint.fillStyle = Math.floor(performance.now()/300)%2 ? "white" : "green";
         paint.fillRect(0,0,100,100);
       }, 120);
       const stream = canvas.captureStream(8);
+      const user = call.room.localParticipant;
+      const publish = user.publishData.bind(user);
+      window.jpegFrames = new Set();
+      user.publishData = async (packet, options) => {
+        if (options.topic === "lamp.jpeg.v1") {
+          if (call.publishedVideo) window.duplicateTransport = true;
+          const frame = new DataView(packet.buffer, packet.byteOffset).getUint32(0);
+          jpegFrames.add(frame);
+          // Simulate a lost fragment despite a successful enqueue. The
+          // screen is static, so only a missing receipt can trigger a retry.
+          if (jpeg && jpegFrames.size === 1 && packet[5] === 1) {
+            window.droppedPart = true;
+            return;
+          }
+        }
+        return publish(packet, options);
+      };
       if (jpeg) {
         const get = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
         RTCRtpSender.getCapabilities = type => type === "video" ? {codecs:[{mimeType:"video/H264"}]} : get(type);
@@ -91,14 +116,22 @@ async function exercise() {
       setInterval(() => call.send({type:"audio.commit"}), 800);
     }, jpeg);
     process.stdout.write("published ");
-    await page.waitForFunction(() => events.includes("transcript.final") && events.includes("audio.chunk"), null, {timeout:9000});
+    await page.waitForFunction(scenario => statuses.at(-1)?.visionState === "receiving" &&
+      statuses.at(-1)?.visionCodec === (scenario === "vp8" ? "VP8" : "JPEG"), scenario, {timeout:14000});
+    process.stdout.write(scenario === "vp8" ? "vp8-confirmed " : scenario === "jpeg" ? "jpeg-retried " : "vp8-recovered-via-jpeg ");
+    await page.waitForFunction(() => events.includes("transcript.final") && events.includes("audio.chunk"), null, {timeout:5000});
     process.stdout.write("received ");
     await page.waitForFunction(() => call.progress().some(p => p.played_audio_ms > 0), null, {timeout:4000});
-    await page.evaluate(() => {
-      if (window.ended) throw Error("call ended");
+    if (jpeg) await page.waitForTimeout(2200);
+    await page.evaluate(scenario => {
+      if (window.ended || window.duplicateTransport) throw Error("unexpected media state");
+      if (scenario === "jpeg" && (!window.droppedPart || jpegFrames.size !== 2 ||
+        !statuses.some(s => s.visionState === "retrying"))) throw Error("static frame delivery");
+      if (scenario === "vp8" && jpegFrames.size !== 0) throw Error("unneeded fallback");
+      if (scenario === "stalled" && (call.publishedVideo || !jpegFrames.size)) throw Error("no fallback");
       vision.stop();
       call.close();
-    });
+    }, scenario);
     process.stdout.write("played");
   } finally { await browser.close(); }
 }

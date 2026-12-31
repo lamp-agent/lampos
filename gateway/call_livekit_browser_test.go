@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,24 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 	"github.com/lamp-agent/lampos/realtime"
 )
+
+// Drop decoded VP8 frames just before the sampler. The browser publishes
+// real RTP to the SFU and must recover even though negotiation succeeded.
+type stalledLiveKitVideo struct {
+	realtime.LiveKitMediaTransport
+	realtime.LiveKitVisionReporter
+	dropped *atomic.Int32
+}
+
+func (s stalledLiveKitVideo) Receive(ctx context.Context) (realtime.LiveKitPacket, error) {
+	for {
+		p, err := s.LiveKitMediaTransport.Receive(ctx)
+		if err != nil || p.Media.Kind != providers.VideoFrame || p.Media.Sequence != 0 {
+			return p, err
+		}
+		s.dropped.Add(1)
+	}
+}
 
 // TestLiveKitBrowserSFU uses a disposable LiveKit --dev instance, the real
 // gateway API, browser client and StreamDriver. Only the provider is scripted.
@@ -31,13 +50,20 @@ func TestLiveKitBrowserSFU(t *testing.T) {
 		u.Port() == "" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
 		t.Fatal("expected ws://127.0.0.1:<port>")
 	}
-	for _, codec := range []string{"vp8", "jpeg"} {
+	for _, codec := range []string{"vp8", "jpeg", "stalled"} {
 		t.Run(codec, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 32*time.Second)
 			defer cancel()
 			s, _, model, _ := newLiveKitFixture(t, address, testRoomSigner(t, address, "devkey", "secret"))
 			s.liveKitCalls.Close()
-			s.liveKitCalls = calls.NewBridge(t.Context(), realtime.DialLiveKit)
+			var dropped atomic.Int32
+			s.liveKitCalls = calls.NewBridge(t.Context(), func(ctx context.Context, url, token, identity string) (realtime.LiveKitMediaTransport, error) {
+				wire, err := realtime.DialLiveKit(ctx, url, token, identity)
+				if err != nil || codec != "stalled" {
+					return wire, err
+				}
+				return stalledLiveKitVideo{wire, wire.(realtime.LiveKitVisionReporter), &dropped}, nil
+			})
 			handler := s.handler(func() bool { return true })
 			const path = "/v1/realtime/calls"
 			res := requestAPI(t, handler, "POST", path, "person", `{"mode":"VIDEO_CALL","transport":"livekit","sync_call_context":false}`, "", 201)
@@ -65,6 +91,9 @@ func TestLiveKitBrowserSFU(t *testing.T) {
 					if err != nil || !responded {
 						t.Fatalf("browser %v, stages %q, audio=%v frame=%v", err, stages.String(), audio, frame)
 					}
+					if codec == "stalled" && dropped.Load() == 0 {
+						t.Fatal("no negotiated VP8 frame was dropped")
+					}
 					t.Log(stages.String())
 					return
 				case e := <-model.out:
@@ -73,7 +102,7 @@ func TestLiveKitBrowserSFU(t *testing.T) {
 						audio = audio || (len(e.Data) > 0 && e.Format.SampleRateHz == 24000)
 					case providers.ScreenFrame, providers.VideoFrame:
 						cfg, err := jpeg.DecodeConfig(bytes.NewReader(e.Data))
-						if err != nil || cfg.Width > 768 || cfg.Height > 768 || (e.Kind == providers.ScreenFrame) != (codec == "jpeg") {
+						if err != nil || e.Sequence != 0 || cfg.Width > 768 || cfg.Height > 768 || (e.Kind == providers.ScreenFrame) != (codec == "jpeg") {
 							t.Fatal("unexpected model image")
 						}
 						frame = true

@@ -44,6 +44,52 @@ func cameraFixture(t *testing.T, c color.Color) providers.RealtimeEvent {
 	return providers.RealtimeEvent{Kind: providers.VideoFrame, Format: providers.MediaFormat{MIME: "image/jpeg"}, Data: buf.Bytes()}
 }
 
+func TestLiveKitSamplingReceiptBoundary(t *testing.T) {
+	ctx := t.Context()
+	m := NewMedia(api.Scope{TenantID: "t", UserID: "u"}, "session", "call", providers.Video, false, nil)
+	now := time.Unix(100, 0)
+	m.Now = func() time.Time { return now }
+	var seen []uint64
+	m.visionReceipt = func(kind providers.MediaKind, sequence uint64) {
+		if kind != providers.VideoFrame {
+			t.Fatal("wrong receipt source")
+		}
+		seen = append(seen, sequence)
+	}
+	frame := cameraFixture(t, color.Black)
+	frame.Sequence = 1
+	if out, keep, err := m.Input(ctx, frame); err != nil || !keep || out.Sequence != 0 || len(seen) != 1 || seen[0] != 1 {
+		t.Fatal("new frame or transport sequence crossed the wrong boundary", keep, seen, err)
+	}
+	frame.Sequence++
+	if _, keep, err := m.Input(ctx, frame); err != nil || keep || len(seen) != 1 {
+		t.Fatal("rate-limited frame acknowledged", keep, seen, err)
+	}
+	now = now.Add(time.Second)
+	if _, keep, err := m.Input(ctx, frame); err != nil || keep || len(seen) != 2 || seen[1] != 2 {
+		t.Fatal("verified duplicate must be acknowledged without another model input", keep, seen, err)
+	}
+	now = now.Add(time.Second)
+	corrupt := frame
+	corrupt.Data = corrupt.Data[:len(corrupt.Data)-6]
+	if _, keep, err := m.Input(ctx, corrupt); err != nil || keep || len(seen) != 2 {
+		t.Fatal("corrupt sample interrupted voice or received a receipt", keep, seen, err)
+	}
+	if _, keep, err := m.Input(ctx, providers.RealtimeEvent{Kind: providers.AudioChunk, Data: []byte{0, 0}}); err != nil || !keep {
+		t.Fatal("audio stopped after a corrupt sample", err)
+	}
+	now = now.Add(time.Second)
+	if _, keep, err := m.Input(ctx, cameraFixture(t, color.White)); err != nil || !keep || len(seen) != 3 || seen[2] != 0 {
+		t.Fatal("missing VP8 heartbeat", keep, seen, err)
+	}
+	if err := m.SetMode(providers.Voice); err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := m.Input(ctx, frame); !errors.Is(err, api.ErrForbidden) || keep || len(seen) != 3 {
+		t.Fatal("voice-only mode acknowledged video", keep, seen, err)
+	}
+}
+
 func TestCallMediaTurnSnapshotRetryAndPrivacy(t *testing.T) {
 	ctx := t.Context()
 	o := api.Scope{TenantID: "t", UserID: "u"}

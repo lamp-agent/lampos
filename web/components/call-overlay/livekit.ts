@@ -3,10 +3,17 @@ import type { PlaybackPosition } from "./audio";
 import type { VisionSource } from "./vision";
 
 export type LiveKitAccess = { url: string; room: string; token: string; agent_identity: string };
-export type LiveKitStatus = { reconnecting: boolean; visionCodec?: "VP8" | "JPEG" };
+export type LiveKitStatus = {
+  reconnecting: boolean;
+  visionCodec?: "VP8" | "JPEG";
+  visionState?: "waiting" | "receiving" | "retrying";
+};
 
 const topic = "lamp.v1";
 const jpegTopic = "lamp.jpeg.v1";
+const receiptTopic = "lamp.frame.v1";
+const vp8TimeoutMS = 5000;
+const jpegTimeoutMS = 1500;
 const jpegPartBytes = 12 * 1024;
 const jpegPartLimit = 16;
 const encoder = new TextEncoder();
@@ -14,6 +21,15 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const playoutAllowanceMS = 80;
 
 type Playback = { id: string; end: number; sent: number; began?: number; done?: number; base: number };
+type Vision = {
+  track: MediaStreamTrack;
+  source: VisionSource;
+  sampled: boolean;
+  switching?: boolean;
+  state?: LiveKitStatus["visionState"];
+  failures: number;
+  retryAt: number;
+};
 
 function canPublishVP8() {
   // Older senders lack capability introspection. Let publication negotiate
@@ -30,7 +46,11 @@ export class LiveKitCall {
   private publishedVideo?: MediaStreamTrack;
   private videoUpdate = Promise.resolve();
   private jpegSupported = false;
-  private vision?: { track: MediaStreamTrack; source: VisionSource; sampled: boolean };
+  private vision?: Vision;
+  private receipts = false;
+  private vp8Timer?: ReturnType<typeof setTimeout>;
+  private pendingFrame?: { id: number; resolve: (ok: boolean) => void };
+  private connection = 0;
   private frame = 0;
   private sending = false;
   private agentSID?: string;
@@ -57,23 +77,21 @@ export class LiveKitCall {
       return false;
     };
     this.room.on(RoomEvent.DataReceived, (payload, sender, _kind, packetTopic) => {
+      if (packetTopic === receiptTopic) {
+        if (this.receipts && authorized(sender)) this.frameReceipt(payload);
+        return;
+      }
       if (packetTopic !== topic || !authorized(sender)) return;
       try {
         const raw = decoder.decode(payload);
         const message = JSON.parse(raw);
         if (message.type === "call.ready") {
           this.jpegSupported = Array.isArray(message.vision) && message.vision.includes(jpegTopic);
+          this.receipts = message.vision_receipts === receiptTopic;
           this.resumable = message.resume === true;
           this.handshake?.(true);
         } else if (message.type === "call.vision.fallback" && message.topic === jpegTopic) {
-          const current = this.vision;
-          if (!this.jpegSupported || !current) return;
-          this.videoUpdate = this.videoUpdate.then(async () => {
-            if (this.closed || this.vision !== current) return;
-            await this.unpublishVideo();
-            current.sampled = true;
-            this.reportStatus();
-          }).catch(() => ended("Could not switch the video stream."));
+          this.fallback();
         } else receive(raw);
       } catch { ended("The call returned an unreadable media packet."); }
     });
@@ -101,6 +119,10 @@ export class LiveKitCall {
     });
     const reconnecting = () => {
       if (!this.active || this.closed) return;
+      this.connection++;
+      this.handshake?.(false);
+      this.handshake = undefined;
+      this.resetFeedback();
       this.restoring = true;
       this.reportStatus();
     };
@@ -108,19 +130,26 @@ export class LiveKitCall {
     this.room.on(RoomEvent.SignalReconnecting, reconnecting);
     this.room.on(RoomEvent.Reconnected, () => {
       if (this.closed || !this.active) return;
-      if (!authorized(this.room.remoteParticipants.get(access.agent_identity)) || this.room.localParticipant.sid !== this.userSID) {
+      const agent = this.room.remoteParticipants.get(access.agent_identity);
+      if (!agent || agent.sid !== this.agentSID || agent.identity !== access.agent_identity ||
+          this.room.name !== access.room || this.room.localParticipant.sid !== this.userSID) {
         ended("The call session changed. Please start a new call.");
         return;
       }
+      if (this.handshake) return;
       this.restoring = true;
-      void this.restore().catch(() => { if (!this.closed) ended("Could not resume the call."); });
+      const attempt = this.connection;
+      void this.restore(attempt).catch(() => {
+        if (!this.closed && attempt === this.connection) ended("Could not resume the call.");
+      });
     });
   }
 
   private reportStatus() {
     if (!this.closed) this.status({
       reconnecting: this.restoring,
-      visionCodec: this.vision?.sampled ? "JPEG" : this.publishedVideo ? "VP8" : undefined,
+      visionCodec: this.vision?.sampled ? "JPEG" : this.publishedVideo && this.vision?.state !== "retrying" ? "VP8" : undefined,
+      visionState: this.vision?.state,
     });
   }
 
@@ -140,20 +169,24 @@ export class LiveKitCall {
 
   private async ready() {
     if (this.handshake) throw new Error("Call handshake is already in progress.");
+    const connection = this.connection;
     const ready = new Promise<boolean>(resolve => { this.handshake = resolve; });
     const retry = setInterval(() => this.send({ type: "client.ready" }), 400);
-    const timeout = setTimeout(() => this.handshake?.(false), 4000);
+    const timeout = setTimeout(() => {
+      if (connection === this.connection) this.handshake?.(false);
+    }, 4000);
     try {
       this.send({ type: "client.ready" });
       if (!await ready || this.closed) throw new Error("The call agent did not respond.");
     } finally {
-      clearInterval(retry); clearTimeout(timeout); this.handshake = undefined;
+      clearInterval(retry); clearTimeout(timeout);
+      if (connection === this.connection) this.handshake = undefined;
     }
   }
 
-  private async restore() {
+  private async restore(attempt: number) {
     if (this.resumable) await this.ready();
-    if (this.closed) return;
+    if (this.closed || attempt !== this.connection) return;
     this.rebasePlayback();
     this.restoring = false;
     this.send({ type: "client.set_mode", mode: this.vision?.track.readyState === "live" ? "VIDEO_CALL" : "VOICE_ONLY" });
@@ -161,6 +194,7 @@ export class LiveKitCall {
     if (this.pendingCommit) this.send({ type: "audio.commit" });
     this.pendingInterrupt = undefined;
     this.pendingCommit = false;
+    this.watchVideo();
     this.reportStatus();
   }
 
@@ -182,9 +216,75 @@ export class LiveKitCall {
     this.publishedVideo = undefined;
   }
 
+  private resetFeedback() {
+    clearTimeout(this.vp8Timer);
+    this.pendingFrame?.resolve(false);
+    this.pendingFrame = undefined;
+  }
+
+  private watchVideo() {
+    const current = this.vision;
+    clearTimeout(this.vp8Timer);
+    if (!current || this.closed || this.restoring) return;
+    // A confirmed static JPEG survives a signaling-only reconnect. The
+    // same participant and call retain the sampled view without a resend.
+    if (!current.sampled || current.state !== "receiving" || !this.receipts) {
+      current.state = this.receipts ? "waiting" : undefined;
+    }
+    current.failures = current.retryAt = 0;
+    if (this.receipts && this.jpegSupported && this.publishedVideo === current.track) {
+      this.vp8Timer = setTimeout(() => this.fallback(), vp8TimeoutMS);
+    }
+  }
+
+  private frameReceipt(data: Uint8Array) {
+    const current = this.vision;
+    if (!current || this.restoring || data.length !== 6 || data[0] !== (current.source === "screen" ? 2 : 1)) return;
+    const id = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(2);
+    if (current.sampled) {
+      if (data[1] === 2 && this.pendingFrame?.id === id) this.pendingFrame.resolve(true);
+    } else if (data[1] === 1 && id === 0 && this.publishedVideo === current.track && !current.switching) {
+      clearTimeout(this.vp8Timer);
+      if (this.jpegSupported) this.vp8Timer = setTimeout(() => this.fallback(), vp8TimeoutMS);
+      if (current.state !== "receiving") { current.state = "receiving"; this.reportStatus(); }
+    }
+  }
+
+  // Never send both transports at once. A silent or undecodable VP8 stream
+  // stays on sampled frames until the user deliberately selects a new source.
+  private fallback() {
+    const current = this.vision;
+    if (this.closed || this.restoring || !this.jpegSupported || !current || current.sampled || current.switching) return;
+    current.switching = true;
+    this.videoUpdate = this.videoUpdate.then(async () => {
+      if (!this.restoring) await this.switchToSamples(current);
+    }).finally(() => { current.switching = false; });
+  }
+
+  private async switchToSamples(current: Vision) {
+    if (this.closed || this.vision !== current || current.sampled) return;
+    try {
+      await this.unpublishVideo();
+    } catch {
+      // A failed unpublish is inconclusive. Keep Opus alive and never start
+      // a parallel JPEG sender while the original track may still be active.
+      if (this.closed || this.restoring || this.vision !== current) return;
+      current.state = "retrying";
+      this.reportStatus();
+      clearTimeout(this.vp8Timer);
+      this.vp8Timer = setTimeout(() => this.fallback(), vp8TimeoutMS);
+      return;
+    }
+    if (this.closed || this.vision !== current) return;
+    current.sampled = true;
+    this.watchVideo();
+    this.reportStatus();
+  }
+
   setVision(stream: MediaStream | null, source: VisionSource = "camera") {
+    this.resetFeedback();
     const track = stream?.getVideoTracks()[0];
-    const current = track?.readyState === "live" ? { track, source, sampled: false } : undefined;
+    const current: Vision | undefined = track?.readyState === "live" ? { track, source, sampled: false, failures: 0, retryAt: 0 } : undefined;
     this.vision = current;
     const apply = this.videoUpdate.then(async () => {
       if (this.closed || current !== this.vision) return;
@@ -203,15 +303,16 @@ export class LiveKitCall {
         this.publishedVideo = current.track;
         if (pub.mimeType && pub.mimeType.toLowerCase() !== "video/vp8") throw new Error("VP8 was not negotiated.");
       } catch (error) {
+        if (this.jpegSupported) return this.switchToSamples(current);
         await this.unpublishVideo();
-        if (!this.jpegSupported) {
-          this.send({ type: "client.set_mode", mode: "VOICE_ONLY" });
-          this.reportStatus();
-          throw error;
-        }
-        current.sampled = true;
+        this.send({ type: "client.set_mode", mode: "VOICE_ONLY" });
+        this.reportStatus();
+        throw error;
       }
-      if (current === this.vision) this.reportStatus();
+      if (current === this.vision) {
+        this.watchVideo();
+        this.reportStatus();
+      }
     });
     this.videoUpdate = apply.catch(() => {});
     return apply;
@@ -219,7 +320,7 @@ export class LiveKitCall {
 
   sampling() {
     return !this.closed && !this.restoring && !this.sending && this.vision?.sampled === true &&
-      this.vision.track.readyState === "live" && this.room.state === ConnectionState.Connected;
+      this.vision.track.readyState === "live" && performance.now() >= this.vision.retryAt && this.room.state === ConnectionState.Connected;
   }
 
   get maxJPEGLength() { return jpegPartBytes * jpegPartLimit * 4 / 3; }
@@ -229,11 +330,19 @@ export class LiveKitCall {
     const vision = this.vision;
     const raw = atob(jpeg);
     const count = Math.ceil(raw.length / jpegPartBytes);
-    const id = ++this.frame;
+    const id = this.frame = (this.frame + 1) >>> 0;
+    const connection = this.connection;
+    const active = () => !this.closed && !this.restoring && this.connection === connection &&
+      this.vision === vision && vision.track.readyState === "live" && this.room.state === ConnectionState.Connected;
     this.sending = true;
+    // Register before sending. A fast local peer can acknowledge the final
+    // part before publishData has resolved. Only one sample can be in flight.
+    const receipt = this.receipts ? new Promise<boolean>(resolve => { this.pendingFrame = { id, resolve }; }) : undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let delivered = false;
     try {
       for (let n = 0; n < count; n++) {
-        if (this.closed || this.restoring || this.vision !== vision || vision.track.readyState !== "live") return false;
+        if (!active()) return false;
         const offset = n * jpegPartBytes;
         const packet = new Uint8Array(7 + Math.min(raw.length - offset, jpegPartBytes));
         new DataView(packet.buffer).setUint32(0, id);
@@ -243,12 +352,25 @@ export class LiveKitCall {
           reliable: true, topic: jpegTopic, destinationIdentities: [this.access.agent_identity],
         });
       }
-      return true;
+      if (!active()) return false;
+      if (receipt) timeout = setTimeout(() => this.pendingFrame?.resolve(false), jpegTimeoutMS);
+      delivered = !receipt || await receipt;
+      return delivered && active();
     } catch {
       // Do not mark this sample as delivered. A static screen must be
       // eligible for a retry, even when none of its pixels have changed.
       return false;
-    } finally { this.sending = false; }
+    } finally {
+      this.sending = false;
+      clearTimeout(timeout);
+      this.pendingFrame = undefined;
+      if (active()) {
+        vision.failures = delivered ? 0 : Math.min(4, vision.failures + 1);
+        vision.retryAt = delivered ? 0 : performance.now() + 500 * 2 ** vision.failures;
+        const state = delivered ? (receipt ? "receiving" : undefined) : "retrying";
+        if (vision.state !== state) { vision.state = state; this.reportStatus(); }
+      }
+    }
   }
 
   chunk(turn: string, end: number) {
@@ -308,6 +430,7 @@ export class LiveKitCall {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.resetFeedback();
     this.handshake?.(false);
     this.clear();
     this.remoteAudio?.detach(this.element);

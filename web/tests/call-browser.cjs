@@ -163,7 +163,8 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
   const wav = path.join(dir, "input.wav"); tone(wav);
   let browser;
   try {
-    browser = await chromium.launch({ channel: "chrome", headless: true, args: [
+    const executablePath = process.env.LAMP_UI_CHROMIUM;
+    browser = await chromium.launch({ ...(executablePath ? { executablePath } : {channel: "chrome"}), headless: true, args: [
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--use-file-for-fake-audio-capture=" + wav,
       "--autoplay-policy=no-user-gesture-required",
     ] });

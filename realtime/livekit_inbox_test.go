@@ -100,6 +100,54 @@ func TestLiveKitReserveControlsAndHonorShutdown(t *testing.T) {
 	}
 }
 
+func TestLiveKitOptionalVideoCannotDisplaceControls(t *testing.T) {
+	tr := liveKitTestTransport(t)
+	for range liveKitControlLimit * 4 {
+		tr.subscriptionFailed(livekit.TrackSource_CAMERA)
+	}
+	if len(tr.inputs.controls) != 1 {
+		t.Fatal("duplicate fallback hints were not coalesced")
+	}
+	for range liveKitControlLimit {
+		tr.push(LiveKitPacket{Data: []byte(`{"type":"audio.commit"}`)})
+	}
+	tr.subscriptionFailed(livekit.TrackSource_SCREEN_SHARE)
+	if tr.ctx.Err() != nil {
+		t.Fatal("vision failures canceled audio")
+	}
+	for range liveKitControlLimit {
+		if p, ok := tr.inputs.pop(time.Now()); !ok || string(p.Data) != `{"type":"audio.commit"}` {
+			t.Fatal("a video failure displaced a commit")
+		}
+	}
+}
+
+func TestLiveKitVisionReceiptsAreLatestOnly(t *testing.T) {
+	tr := liveKitTestTransport(t)
+	tr.receipts = make(chan liveKitVisionReceipt, 1)
+	tr.QueueVisionReceipt(providers.AudioChunk, 3)
+	if len(tr.receipts) != 0 {
+		t.Fatal("unexpected audio receipt")
+	}
+	tr.QueueVisionReceipt(providers.VideoFrame, 0)
+	if got := <-tr.receipts; got != (liveKitVisionReceipt{1, 1}) {
+		t.Fatalf("wrong VP8 heartbeat %v", got)
+	}
+	for n := range 1000 {
+		tr.QueueVisionReceipt(providers.VideoFrame, uint64(n)+1)
+	}
+	tr.QueueVisionReceipt(providers.ScreenFrame, 1<<32)
+	if got := <-tr.receipts; got != (liveKitVisionReceipt{2, 2, 255, 255, 255, 255}) {
+		t.Fatalf("wrong JPEG receipt %v", got)
+	}
+	tr.reconnecting()
+	tr.QueueVisionReceipt(providers.ScreenFrame, 1)
+	tr.wg.Add(1)
+	go tr.sendVisionReceipts()
+	tr.cancel()
+	tr.wg.Wait()
+}
+
 func TestLiveKitPinsSIDAcrossReconnect(t *testing.T) {
 	tr := liveKitTestTransport(t)
 	if tr.acceptParticipant("other", "s") || tr.acceptParticipant("caller", "") || !tr.acceptParticipant("caller", "s") {
@@ -210,7 +258,7 @@ func TestLiveKitJPEGAssemblyBoundaries(t *testing.T) {
 			if ok != (i == parts-1) {
 				t.Fatal("partial frame emitted or completed frame lost", i)
 			}
-			if ok && (!bytes.Equal(got.Media.Data, jpg) || (source == 2) != (got.Media.Kind == providers.ScreenFrame)) {
+			if ok && (got.Media.Sequence != 8 || !bytes.Equal(got.Media.Data, jpg) || (source == 2) != (got.Media.Kind == providers.ScreenFrame)) {
 				t.Fatal("frame changed")
 			}
 		}

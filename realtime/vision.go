@@ -87,33 +87,49 @@ func InspectVisionFrame(raw []byte, declared string) (boundary.ImageHeader, erro
 	return header, nil
 }
 
-// Push accepts JPEG and the older PNG wire format. A sampled frame is fully
-// decoded and re-encoded before entering the ring or crossing a model boundary.
+// FrameStatus distinguishes a verified duplicate from a frame dropped
+// before sampling. A duplicate can be acknowledged without sending it
+// upstream again.
+type FrameStatus uint8
+
+const (
+	FrameSkipped FrameStatus = iota
+	FrameUnchanged
+	FrameStored
+)
+
 func (v *VisionFrameBuffer) Push(at time.Time, kind providers.MediaKind, mime string, raw []byte) (Keyframe, bool, error) {
+	frame, status, err := v.Sample(at, kind, mime, raw)
+	return frame, status == FrameStored, err
+}
+
+// Sample accepts JPEG and the older PNG wire format. A sampled frame is fully
+// decoded and re-encoded before entering the ring or crossing a model boundary.
+func (v *VisionFrameBuffer) Sample(at time.Time, kind providers.MediaKind, mime string, raw []byte) (Keyframe, FrameStatus, error) {
 	if at.IsZero() || (kind != providers.VideoFrame && kind != providers.ScreenFrame) || len(raw) == 0 || len(raw) > MaxVisionBytes {
-		return Keyframe{}, false, api.ErrInvalid
+		return Keyframe{}, FrameSkipped, api.ErrInvalid
 	}
 	media, err := InspectVisionFrame(raw, mime)
 	if err != nil {
-		return Keyframe{}, false, err
+		return Keyframe{}, FrameSkipped, err
 	}
 	width, height := media.Dimensions()
 	if !v.encodeMu.TryLock() {
-		return Keyframe{}, false, nil
+		return Keyframe{}, FrameSkipped, nil
 	}
 	defer v.encodeMu.Unlock()
 	if !v.lastAttempt.IsZero() && at.Sub(v.lastAttempt) < time.Second {
-		return Keyframe{}, false, nil
+		return Keyframe{}, FrameSkipped, nil
 	}
 	v.lastAttempt = at
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return Keyframe{}, false, fmt.Errorf("%w: corrupt vision frame", api.ErrInvalid)
+		return Keyframe{}, FrameSkipped, fmt.Errorf("%w: corrupt vision frame", api.ErrInvalid)
 	}
 	sig := sampleSignature(src)
 	sameTrack := v.size > 0 && v.frames[(v.next+2)%3].Kind == kind
 	if sameTrack && kind != providers.ScreenFrame && !changed(sig, v.signature) {
-		return Keyframe{}, false, nil
+		return Keyframe{}, FrameUnchanged, nil
 	}
 	if longest := max(width, height); longest > maxVisionEdge {
 		w, h := max(1, width*maxVisionEdge/longest), max(1, height*maxVisionEdge/longest)
@@ -127,15 +143,15 @@ func (v *VisionFrameBuffer) Push(at time.Time, kind providers.MediaKind, mime st
 	}
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, src, &jpeg.Options{Quality: 78}); err != nil {
-		return Keyframe{}, false, err
+		return Keyframe{}, FrameSkipped, err
 	}
 	if out.Len() > MaxVisionBytes {
-		return Keyframe{}, false, api.ErrInvalid
+		return Keyframe{}, FrameSkipped, api.ErrInvalid
 	}
 	// A one-character edit on a shared terminal can fall between signature
 	// samples. Compare the normalized transmitted image exactly for screens.
 	if sameTrack && kind == providers.ScreenFrame && bytes.Equal(v.frames[(v.next+2)%3].JPEG, out.Bytes()) {
-		return Keyframe{}, false, nil
+		return Keyframe{}, FrameUnchanged, nil
 	}
 	frame := Keyframe{At: at, Kind: kind, JPEG: out.Bytes()}
 	v.mu.Lock()
@@ -145,7 +161,7 @@ func (v *VisionFrameBuffer) Push(at time.Time, kind providers.MediaKind, mime st
 	v.next = (v.next + 1) % len(v.frames)
 	v.size = min(v.size+1, len(v.frames))
 	frame.JPEG = bytes.Clone(frame.JPEG)
-	return frame, true, nil
+	return frame, FrameStored, nil
 }
 
 // LatestAt returns the most recent retained sample at or before the cutoff.

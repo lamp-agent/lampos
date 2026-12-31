@@ -276,6 +276,8 @@ export function VoiceStudio({
 
   const engineTransport = view?.transport ?? engine.transport;
   const engineStatus = view?.media?.reconnecting ? "Reconnecting…" :
+    view?.media?.visionState === "waiting" ? "Voice connected, connecting video…" :
+    view?.media?.visionState === "retrying" ? "Voice connected, retrying video…" :
     view?.transport && view.stage !== "Ended" ? "Call connected" : engine.status;
   const liveKitMedia = view?.media?.visionCodec === "JPEG" ? "Opus audio + JPEG frames" :
     view?.media?.visionCodec === "VP8" ? "Opus audio + VP8 video" : "Opus audio";
