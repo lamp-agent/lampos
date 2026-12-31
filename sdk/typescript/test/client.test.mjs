@@ -1,4 +1,5 @@
 import test from "node:test";
+import "./call-handoff.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { feedbackReasons, isCalendarPrepItem, LamposBusinessClient, LamposClient, LamposError } from "../dist/index.js";

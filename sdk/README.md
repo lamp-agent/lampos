@@ -72,6 +72,86 @@ To use live feedback, a creator must deliberately provision a persistent develop
 
 With an enabled policy and an eligible suite, Scheduler can open a campaign when distinct eligible runs on the current revision reach `signal_threshold` negative ratings, briefing decision errors or incorrect briefs (default 3). A repeated review on the same run counts once. A business-feedback campaign requires no active campaign and a 24-hour interval since the prior feedback-driven admission for that app and Agent. The scheduler consumes at most 64 qualifying signals. The learning material comes from the creator's suite. Customer messages do not become evaluation prompts. To observe this path, poll `list_evolution_campaigns` or `listEvolutionCampaigns` without sending a manual trigger.
 
+## Confirm a call handoff
+
+Use the signed-in owner's `LamposClient` and two existing personal
+sessions. The source is a final user turn in active primary history.
+The proposed task is separate from the transcript. The target must
+still be installed and accessible. See [Call handoffs](../docs/CALL_HANDOFF.md).
+
+Preview the task in Python.
+
+```python
+preview = client.preview_call_handoff({
+    "source_session_id": event["session_id"], "source_event_id": event["id"],
+    "source_seq_no": event["seq_no"], "session_id": target_session_id,
+    "text": "Prepare three questions for the sales review.",
+})
+```
+
+The TypeScript request uses the same field names.
+
+```ts
+const preview = await client.previewCallHandoff({
+  source_session_id: event.session_id, source_event_id: event.id,
+  source_seq_no: event.seq_no, session_id: targetSessionId,
+  text: "Prepare three questions for the sales review.",
+});
+```
+
+Show `source_transcript`, `text`, the destination session, `agent_id` and
+`agent_version`. Omit `edge_read` to keep device access off. If the owner
+selected a file, include its exact `device_id`, `mount_id` and relative
+`path` under `edge_read` in the preview and display all three. Keep the
+preview and its `action_hash` together. Stop here if the owner declines.
+
+Only the approval handler should submit the reviewed preview with the
+hash from that same decision. Do not replace it with a fresh preview.
+
+```python
+admitted = client.confirm_call_handoff(preview, expected_action_hash=approved_hash)
+latest = client.get_call_handoff(admitted["run_id"], expected_action_hash=approved_hash)
+```
+
+```ts
+const admitted = await client.confirmCallHandoff(preview, approvedHash);
+const latest = await client.getCallHandoff(admitted.run_id, { expectedActionHash: approvedHash });
+```
+
+On a lost response, repeating the identical confirmation returns the same
+run. For `COMPLETED`, match both `result_seq_no` and `result_event_id` to
+the assistant's event in the target history. Check any promised file separately.
+
+## Download an authorized file
+
+Use the personal client with the trusted Gateway origin. Pass the session
+and artifact IDs from the selected file. If you have its original size or
+SHA-256, pin them as an additional check.
+
+```python
+file = client.download_artifact(session_id, artifact_id,
+                                expected_sha256=known_digest, expected_size=known_size)
+```
+
+```ts
+const file = await client.downloadArtifact(sessionId, artifactId, {
+  expectedSha256: knownDigest, expectedSize: knownSize,
+});
+```
+
+For a saved call, pass the full history event and the `uri` of the
+selected entry in its `media` list to `client.download_call_media(event, uri)`
+or `await client.downloadCallMedia(event, uri)`. The SDK binds the request
+to that session, call, turn, role and event sequence.
+
+Both downloads reject redirects and verify the file name, type, byte
+count and SHA-256 before returning `file.data` in memory. No file is
+written automatically. Each client allows two concurrent transfers. The
+limits are 128 MiB for a conversation file and 6 MiB for a call recording
+or frame. Lower the limit with `max_bytes` or `maxBytes`. TypeScript also
+accepts an `AbortSignal` in `signal`. Start a new download after an interruption.
+See [File delivery](../docs/FILE_DELIVERY.md) for supported formats.
+
 ## Review calendar changes
 
 Use a personal `LamposClient` and a top-level personal session. Check for
@@ -163,7 +243,7 @@ Treat a missing requested state on a completed batch as a protocol error. Both S
 
 ## Verify both clients
 
-Use the repository Go toolchain, Node.js 20+ and Python 3.10+ in a virtual environment. Run the following from the repository root.
+Use the repository Go toolchain, Node.js 24 for the built-in WebSocket client and Python 3.12 in a virtual environment. Run the following from the repository root.
 
 ```sh
 npm ci --prefix sdk/typescript
@@ -173,7 +253,9 @@ python sdk/test_contracts.py
 
 The suite validates shared request and response examples against OpenAPI. It compares every Agent API route with the public Gateway, including authorization schemes, parameters, bodies, responses and unique operation IDs. Then it builds a disposable `lampd` and runs both client suites. Supply `--lampd /path/to/lampd` to test an existing local build. All services bind to loopback and use temporary storage. No external model account, API key, SQL service or browser is required.
 
-Each client exercises the actual login, refresh, run admission, interactive question, edited canvas approval, stream resumption, timeline branch, stale revision rejection, conversation rewind, memory search, connector discovery and call-ticket endpoints. It also creates and publishes an Agent, signs in as an external participant, appends passive group context, verifies duplicate and conflicting messages, reads the answer, submits feedback and authenticates a retried webhook. The local receiver intentionally returns 503 on the first attempt. The model is a deterministic local HTTP fixture. This suite does not use a production OAuth provider or a real-time media connection.
+Each client exercises login, refresh, run admission, an interactive question, edited canvas approval, stream resumption, a timeline branch, stale revision rejection, conversation rewind, memory search and connector discovery. A local WebSocket call sends synthetic PCM to the scripted voice provider. Each client reads the saved recording, confirms a task from its final transcript and checks the resulting assistant event. It also verifies a multi-part CSV download and denial for another owner.
+
+The suite creates and publishes an Agent, signs in as an external participant, appends passive group context, verifies duplicate and conflicting messages, reads the answer, submits feedback and authenticates a retried webhook. The local receiver returns 503 on the first attempt. All model traffic stays on loopback.
 
 For faster offline checks, run `npm test` in `sdk/typescript` or `python -m unittest discover -s tests` in `sdk/python`. These skip the live Gateway checks.
 

@@ -46,6 +46,8 @@ export interface RunReceipt {
 }
 
 export interface SessionEvent {
+  call?: { call_id: string; turn_id: string; ttfa_ms?: number };
+  media?: { uri: string; mime: string }[];
   /** A committed proactive message, including business event summaries. */
   proactive?: boolean;
   /** A personal pulse briefing. */

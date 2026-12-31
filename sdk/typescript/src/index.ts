@@ -1,4 +1,6 @@
 export { LamposClient, LamposError } from "./client.js";
+export type { CallRead, CallTaskPreview, CallTaskReview, CallTaskReceipt } from "./handoff.js";
+export type { DownloadedFile, DownloadOptions } from "./delivery.js";
 export { isCalendarPrepItem } from "./calendar-prep.js";
 export type * from "./types.js";
 export { feedbackReasons, businessFeedbackReasons, businessOutcomes } from "./types.js";

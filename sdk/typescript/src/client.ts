@@ -1,4 +1,6 @@
 import { CreatorAPI, suiteReference, type EvalSuiteRef } from "./creator.js";
+import * as handoff from "./handoff.js";
+import { Downloads, artifact, callMedia, type DownloadedFile, type DownloadOptions } from "./delivery.js";
 import { LamposError } from "./errors.js";
 import { positive, uuid } from "./business-events.js";
 import { calendarSpec, validItem, validTrigger } from "./calendar-prep.js";
@@ -159,6 +161,7 @@ export class LamposClient {
   private refreshToken?: string;
   private refreshing?: Promise<AccessTokens>;
   private accountRevision = 0;
+  private readonly downloads = new Downloads();
 
   constructor(options: LamposClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -222,6 +225,7 @@ export class LamposClient {
   private async rotateTokens(revision: number): Promise<AccessTokens> {
     const res = await this.rawFetch("/v1/auth/refresh", {
       method: "POST",
+      redirect: "manual",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: this.refreshToken }),
     }, false);
@@ -360,6 +364,63 @@ export class LamposClient {
 
   async getTimelineOperation(sessionId: string, operationId: string): Promise<TimelineOperation> {
     return this.json(`${this.apiPrefix}/sessions/${encodeURIComponent(sessionId)}/timeline-operations/${encodeURIComponent(operationId)}`);
+  }
+
+  /** Review one exact task. This never submits a run. */
+  async previewCallHandoff(spec: handoff.CallTaskPreview): Promise<handoff.CallTaskReview> {
+    const request = handoff.preview(spec);
+    const row = await this.handoffRequest<handoff.CallTaskReview>("/call-handoffs/preview", 200, request);
+    return handoff.review(row, request);
+  }
+
+  /** Submit only after the owner approved the displayed preview. */
+  async confirmCallHandoff(review: handoff.CallTaskReview, expectedActionHash: string): Promise<handoff.CallTaskReceipt> {
+    const { snapshot, body } = handoff.confirmation(review, expectedActionHash);
+    const row = await this.handoffRequest<handoff.CallTaskReceipt>("/call-handoffs/confirm", 202, body);
+    return handoff.receipt(row, { review: snapshot });
+  }
+
+  async getCallHandoff(runId: string, options: { expectedActionHash?: string } = {}): Promise<handoff.CallTaskReceipt> {
+    handoff.fields(options, ["expectedActionHash"]);
+    const hash = options.expectedActionHash === undefined ? undefined : handoff.digest(options.expectedActionHash);
+    const path = "/runs/" + handoff.identifier(runId) + "/call-handoff";
+    const row = await this.handoffRequest<handoff.CallTaskReceipt>(path, 200);
+    return handoff.receipt(row, { run: runId, hash });
+  }
+
+  private async handoffRequest<T>(path: string, expected: number, body?: object): Promise<T> {
+    const revision = this.accountRevision;
+    const response = await this.rawFetch(this.apiPrefix + path, {
+      redirect: "manual", cache: "no-store",
+      ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    if (response.status !== expected) {
+      await response.body?.cancel();
+      throw new LamposError(502, "Unexpected call handoff status", "invalid_response");
+    }
+    const result = await readJSON<T>(response);
+    if (revision !== this.accountRevision) throw new LamposError(401, "Account changed during request");
+    return result;
+  }
+
+  /** Download an owner-authorized file into memory without a preview URL. */
+  async downloadArtifact(sessionId: string, artifactId: string, options: DownloadOptions = {}): Promise<DownloadedFile> {
+    const path = this.apiPrefix + "/sessions/" + handoff.identifier(sessionId) + "/artifacts/" + artifact(artifactId) + "/download";
+    return this.download(path, artifactId, options);
+  }
+
+  /** Download one attachment from its exact recorded call event. */
+  async downloadCallMedia(event: SessionEvent, uri: string, options: DownloadOptions = {}): Promise<DownloadedFile> {
+    const { path, id, mime } = callMedia(event, uri);
+    return this.download(path, id, options, mime);
+  }
+
+  private async download(path: string, id: string, options: DownloadOptions, mime?: string): Promise<DownloadedFile> {
+    const revision = this.accountRevision;
+    const file = await this.downloads.receive(signal => this.rawFetch(path, { signal, redirect: "manual", cache: "no-store" }),
+      id, options, mime);
+    if (revision !== this.accountRevision) throw new LamposError(401, "Account changed during download");
+    return file;
   }
 
   async startCall(opts: CallOptions = {}): Promise<CallAccess> {
@@ -688,7 +749,21 @@ export class LamposClient {
       if (auth && token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
-      return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+      const url = this.baseUrl + path;
+      if (init.redirect !== "manual") return this.fetchImpl(url, { ...init, headers });
+      const base = new URL(this.baseUrl);
+      const target = new URL(url);
+      if (!["http:", "https:"].includes(base.protocol) || base.search || base.hash ||
+          target.origin !== base.origin || target.username || target.password || target.hash) {
+        throw new TypeError("Expected a request to the configured Gateway origin");
+      }
+      const res = await this.fetchImpl(url, { ...init, headers });
+      if (res.type === "opaqueredirect" || res.redirected || (res.status >= 300 && res.status < 400) ||
+          (res.url && new URL(res.url).origin !== base.origin)) {
+        await res.body?.cancel().catch(() => {});
+        throw new LamposError(502, "Unexpected Gateway redirect", "invalid_response");
+      }
+      return res;
     };
 
     const revision = this.accountRevision;

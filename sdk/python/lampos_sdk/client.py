@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,9 +11,10 @@ from collections.abc import Generator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
-from threading import RLock
+from threading import BoundedSemaphore, RLock
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 
+from . import _delivery, _handoff
 from . import _pulse
 from .creator import CreatorAPI, EvalJob, EvalSuiteRef, _JobPage, suite_reference
 from .metrics import _metrics
@@ -263,6 +265,7 @@ class LamposClient:
         self.refresh_token = refresh_token
         self.timeout = timeout
         self._rotation = RLock()
+        self._downloads = BoundedSemaphore(2)
         self._account_revision = 0
 
     @property
@@ -293,6 +296,9 @@ class LamposClient:
         return tokens
 
     def refresh_session(self) -> AccessTokens:
+        return self._refresh_session(owner_only=False)
+
+    def _refresh_session(self, *, owner_only: bool) -> AccessTokens:
         with self._rotation:
             if not self.refresh_token:
                 raise LamposError(401, "No refresh token available")
@@ -302,6 +308,7 @@ class LamposClient:
                 "/v1/auth/refresh",
                 {"refresh_token": self.refresh_token},
                 auth=False,
+                owner_only=owner_only,
             )
             self.access_token = tokens["access_token"]
             self.refresh_token = tokens["refresh_token"]
@@ -470,6 +477,75 @@ class LamposClient:
     def get_timeline_operation(self, session_id: str, operation_id: str) -> TimelineOperation:
         path = f"{self.api_prefix}/sessions/{_id(session_id)}/timeline-operations/{_id(operation_id)}"
         return self._request_json(TimelineOperation, "GET", path)
+
+    def preview_call_handoff(self, spec: _handoff.CallTaskPreview) -> _handoff.CallTaskReview:
+        """Review one exact task. This never submits a run."""
+        preview = _handoff.preview(spec)
+        row = self._request_json(_handoff.CallTaskReview, "POST", self.api_prefix + "/call-handoffs/preview",
+                                 dict(preview), owner_only=True, expected_status=200)
+        try:
+            return _handoff.review(row, preview)
+        except ValueError:
+            raise LamposError(502, "Invalid call handoff preview", "invalid_response") from None
+
+    def confirm_call_handoff(self, review: _handoff.CallTaskReview, *,
+                             expected_action_hash: str) -> _handoff.CallTaskReceipt:
+        """Submit only after the owner approved the displayed preview."""
+        snapshot = _handoff.review(review)
+        body = _handoff.confirmation(snapshot, expected_action_hash)
+        row = self._request_json(_handoff.CallTaskReceipt, "POST", self.api_prefix + "/call-handoffs/confirm",
+                                 body, owner_only=True, expected_status=202)
+        try:
+            return _handoff.receipt(row, reviewed=snapshot)
+        except (KeyError, ValueError):
+            raise LamposError(502, "Invalid call handoff confirmation", "invalid_response") from None
+
+    def get_call_handoff(self, run_id: str, *, expected_action_hash: str | None = None) -> _handoff.CallTaskReceipt:
+        """Read the authorized handoff and, if complete, its committed result locator."""
+        path = f"{self.api_prefix}/runs/{_handoff.identifier(run_id)}/call-handoff"
+        if expected_action_hash is not None:
+            _handoff.digest(expected_action_hash)
+        row = self._request_json(_handoff.CallTaskReceipt, "GET", path, owner_only=True, expected_status=200)
+        try:
+            return _handoff.receipt(row, run_id=run_id, expected_hash=expected_action_hash)
+        except (KeyError, ValueError):
+            raise LamposError(502, "Invalid call handoff receipt", "invalid_response") from None
+
+    def download_artifact(self, session_id: str, artifact_id: str, *, expected_sha256: str | None = None,
+                          expected_size: int | None = None, max_bytes: int = _delivery.MAX_FILE) -> _delivery.DownloadedFile:
+        """Download one owner-authorized artifact into memory without a preview URL."""
+        path = f"{self.api_prefix}/sessions/{_handoff.identifier(session_id)}/artifacts/{_delivery.artifact(artifact_id)}/download"
+        return self._download(path, artifact_id, max_bytes, expected_sha256, expected_size)
+
+    def download_call_media(self, event: SessionEvent, uri: str, *, expected_sha256: str | None = None,
+                            expected_size: int | None = None, max_bytes: int = _delivery.MAX_CALL) -> _delivery.DownloadedFile:
+        """Download an attachment from its exact recorded call event."""
+        path, item_id, mime = _delivery.call_media(event, uri)
+        return self._download(path, item_id, max_bytes, expected_sha256, expected_size, mime)
+
+    def _download(self, path: str, item_id: str, maximum: int, sha: str | None, size: int | None,
+                  mime: str | None = None) -> _delivery.DownloadedFile:
+        if _handoff.sequence(maximum) > (_delivery.MAX_CALL if mime else _delivery.MAX_FILE):
+            raise ValueError("Download limit exceeds the service maximum")
+        if sha is not None:
+            _handoff.digest(sha)
+        if size is not None and _handoff.sequence(size) > maximum:
+            raise ValueError("Expected file exceeds the download limit")
+        if not self._downloads.acquire(blocking=False):
+            raise LamposError(429, "Two downloads are already active", "download_busy")
+        try:
+            deadline = time.monotonic() + 240
+            revision = self._account_revision
+            with self._open("GET", path, None, owner_only=True, headers={"Accept-Encoding": "identity"}) as response:
+                try:
+                    download = _delivery.read(response, item_id, maximum, sha, size, mime, deadline)
+                except ValueError:
+                    raise LamposError(502, "Invalid or incomplete download", "invalid_response") from None
+            if revision != self._account_revision:
+                raise LamposError(401, "Account changed during download")
+            return download
+        finally:
+            self._downloads.release()
 
     def start_call(
         self,
@@ -758,14 +834,19 @@ class LamposClient:
         headers: dict[str, str] | None = None,
         auth: bool = True,
         expected_status: int | None = None,
+        owner_only: bool = False,
     ) -> _Response:
-        with self._open(method, path, body, headers=headers, auth=auth) as resp:
+        options = {"owner_only": True} if owner_only else {}
+        revision = self._account_revision
+        with self._open(method, path, body, headers=headers, auth=auth, **options) as resp:
             if expected_status is not None and resp.status != expected_status:
                 raise LamposError(502, "Unexpected Gateway status", "invalid_response")
             try:
                 data = json.load(resp)
             except (ValueError, UnicodeError):
                 raise LamposError(502, "Invalid Gateway JSON", "invalid_response") from None
+        if owner_only and revision != self._account_revision:
+            raise LamposError(401, "Account changed during request")
         is_list = get_origin(shape) is list
         record = get_args(shape)[0] if is_list else shape
         rows = data if is_list else [data]
@@ -799,7 +880,19 @@ class LamposClient:
         *,
         headers: dict[str, str] | None = None,
         auth: bool = True,
+        owner_only: bool = False,
     ) -> Any:
+        def send(req: urllib.request.Request) -> Any:
+            if not owner_only:
+                return urllib.request.urlopen(req, timeout=self.timeout)
+            try:
+                return _delivery.owner_open(self.base_url, req, timeout=min(self.timeout, 240))
+            except urllib.error.HTTPError as exc:
+                if 300 <= exc.code < 400:
+                    exc.close()
+                    raise LamposError(502, "Unexpected Gateway redirect", "invalid_response") from None
+                raise
+
         def build_req(token: str | None) -> urllib.request.Request:
             req_headers = dict(headers or {})
             data: bytes | None = None
@@ -818,7 +911,7 @@ class LamposClient:
         with self._rotation:
             issued_with, revision = self.access_token, self._account_revision
         try:
-            return urllib.request.urlopen(build_req(issued_with), timeout=self.timeout)
+            return send(build_req(issued_with))
         except urllib.error.HTTPError as exc:
             if auth and exc.code == 401 and self.refresh_token:
                 exc.read()
@@ -827,10 +920,13 @@ class LamposClient:
                     if revision != self._account_revision:
                         raise LamposError(401, "Account changed during retry") from None
                     if self.access_token == issued_with:
-                        self.refresh_session()
+                        if owner_only:
+                            self._refresh_session(owner_only=True)
+                        else:
+                            self.refresh_session()
                     retry = build_req(self.access_token)
                 try:
-                    return urllib.request.urlopen(retry, timeout=self.timeout)
+                    return send(retry)
                 except urllib.error.HTTPError as retry_exc:
                     raise self._to_error(retry_exc) from None
             raise self._to_error(exc) from None

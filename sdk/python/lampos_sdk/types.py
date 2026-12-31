@@ -35,7 +35,23 @@ class SessionSummary(TypedDict):
     fork_point_seq_no: int
 
 
+class _CallTiming(TypedDict, total=False):
+    ttfa_ms: int
+
+
+class CallTurn(_CallTiming):
+    call_id: str
+    turn_id: str
+
+
+class MediaReference(TypedDict):
+    uri: str
+    mime: str
+
+
 class _EventDetails(TypedDict, total=False):
+    call: CallTurn
+    media: list[MediaReference]
     text: str
     proactive: bool
     personal_pulse: bool

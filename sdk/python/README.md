@@ -50,6 +50,20 @@ client.respond_to_question(receipt["run_id"], question["interaction_id"],
                            call_id=question["call_id"], selected_option_ids=chosen_ids)
 ```
 
+## Continue from a saved call
+
+With the same `LamposClient`, select a committed user event from
+`client.get_session_events(session["id"])`. Use `preview_call_handoff`
+to review the transcript, proposed task and any optional file read.
+Only after approval call `confirm_call_handoff(preview, expected_action_hash=approved_hash)`.
+Read progress with `get_call_handoff(run_id)`.
+
+For a selected recording or frame, `client.download_call_media(event, uri)`
+verifies the attachment before returning it. For other files,
+`client.download_artifact(session_id, artifact_id, expected_sha256=known_digest)`
+also checks the original digest. The verified `DownloadedFile.data`
+is a `bytes` object. Saving it is a separate choice.
+
 ## Subscribe to business events
 
 Use a persistent app and the same human participant who sent the initial message. Pass the receipt's `session_id` and the app's bound Agent to this backend function. Save a stable operation ID for this subscription before calling it. See the [business event lifecycle](../README.md#subscribe-to-business-events).

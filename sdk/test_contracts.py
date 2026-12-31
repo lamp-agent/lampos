@@ -315,6 +315,44 @@ def verify_schema_grading(agent, fixtures):
             raise AssertionError("Invalid final schema verdict accepted")
 
 
+def verify_call_delivery(agent, gateway, fixture):
+    paths = agent["paths"]
+    preview = paths["/call-handoffs/preview"]["post"]
+    confirm = paths["/call-handoffs/confirm"]["post"]
+    read = paths["/runs/{run_id}/call-handoff"]["get"]
+    download = paths["/sessions/{session_id}/artifacts/{artifact_id}/download"]["get"]
+    media = gateway["paths"]["/v1/realtime/calls/{call_id}/media"]["get"]
+    if any(op.get("security") != [{"bearer": []}] for op in (preview, confirm, read, download)):
+        raise AssertionError("Only personal clients can authorize handoffs and downloads")
+
+    def validator(content):
+        schema = content["content"]["application/json"]["schema"]
+        return jsonschema.Draft202012Validator({"components": agent["components"], "allOf": [schema]},
+                                              format_checker=jsonschema.FormatChecker())
+
+    spec = fixture["preview"]
+    review = {**spec, **fixture["review"]}
+    decision = {**spec, "expected_action_hash": review["action_hash"]}
+    admitted = {**review, **fixture["admitted"]}
+    validator(preview["requestBody"]).validate(spec)
+    validator(preview["responses"]["200"]).validate(review)
+    validator(confirm["requestBody"]).validate(decision)
+    validator(confirm["responses"]["202"]).validate(admitted)
+    validator(read["responses"]["200"]).validate({**admitted, **fixture["completed"]})
+    for op, value in ((preview, decision), (preview, {**spec, "actor_id": "other"}), (confirm, spec),
+                      (confirm, {**decision, "expected_action_hash": "bad"}), (confirm, {**decision, "run_id": "x"})):
+        if validator(op["requestBody"]).is_valid(value):
+            raise AssertionError("Call handoffs must separate the task from its approval")
+    for op in (download, media):
+        headers = op["responses"]["200"]["headers"]
+        if headers["X-Lamp-Artifact-SHA256"]["schema"]["pattern"] != "^[a-f0-9]{64}$" or "Content-Disposition" not in headers:
+            raise AssertionError("Downloads need a verified digest and file name")
+    if download["responses"]["200"]["headers"]["Content-Length"]["schema"]["maximum"] != 128 << 20:
+        raise AssertionError("Update both SDK download limits")
+    if not any(p.get("name") == "event_seq" and p["schema"]["minimum"] == 1 for p in media["parameters"]):
+        raise AssertionError("An explicit call download must identify the selected event")
+
+
 def verify_inbox_and_evidence(agent, fixtures):
     """Only the owner can act on a proposal or attach a source; business apps may read scoped memory evidence."""
     paths = agent["paths"]
@@ -479,6 +517,7 @@ def verify_contracts():
     shared.update(verify_inbox_and_evidence(agent, fixtures))
     verify_inbox_metrics(agent, docs["gateway.yaml"], fixtures)
     verify_calendar_prep(agent, fixtures["calendarPrep"])
+    verify_call_delivery(agent, docs["gateway.yaml"], fixtures["callTask"])
     for path in shared:
         ref = docs["bff.yaml"]["paths"][path]["$ref"]
         if registry.resolver(origin + "bff.yaml").lookup(ref).contents != agent["paths"][path]:
@@ -671,6 +710,8 @@ def main():
         with gateway(tmp, binary.resolve()) as (url, fixture):
             env = {k: v for k, v in os.environ.items() if not k.startswith(("LAMP_", "SDK_"))}
             env.update(fixture, LAMP_SDK_GATEWAY=url, NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
+            subprocess.run(["node", "call_fixture.mjs"], cwd=SDK, env=env, check=True, timeout=35)
+            env["LAMP_SDK_CALL_FIXTURE"] = "1"
             subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
                            cwd=SDK / "python", env=env, check=True, timeout=90)
             subprocess.run([shutil.which("npm.cmd" if os.name == "nt" else "npm"), "test"],

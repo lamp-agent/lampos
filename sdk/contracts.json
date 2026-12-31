@@ -56,6 +56,31 @@
   "eventBuffered": {"status": "BUFFERED"},
   "eventCanceled": {"status": "CANCELED"},
   "eventBatch": {"status": "COMPLETED_SUPPRESSED", "run_id": "20000000-0000-4000-8000-000000000002", "batch_size": 2},
+  "callTask": {
+    "preview": {
+      "source_session_id": "11000000-0000-4000-8000-000000000001",
+      "source_event_id": "12000000-0000-5000-8000-000000000002",
+      "source_seq_no": 42, "session_id": "10000000-0000-4000-8000-000000000001",
+      "text": "Summarize the approved file.",
+      "edge_read": {"device_id": "laptop-1", "mount_id": "reports", "path": "2026/report.csv"}
+    },
+    "review": {
+      "source_agent_id": "dot-default", "source_lineage_revision": 2,
+      "source_transcript": "Give me the highlights.",
+      "call_id": "13000000-0000-4000-8000-000000000003", "turn_id": "turn-1", "modality": "VIDEO_CALL",
+      "agent_id": "writer", "agent_version": 3, "lineage_revision": 0,
+      "action_hash": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+    },
+    "admitted": {
+      "run_id": "20000000-0000-4000-8000-000000000002", "confirmed_at": "2026-08-15T10:00:00.123456789Z",
+      "status": "QUEUED"
+    },
+    "completed": {
+      "status": "COMPLETED", "result_event_id": "14000000-0000-4000-8000-000000000004", "result_seq_no": 3
+    },
+    "artifact_id": "15000000-0000-8000-8000-000000000005",
+    "attachment": {"uri": "artifact://16000000-0000-8000-8000-000000000006", "mime": "audio/wav"}
+  },
   "eventRunStatuses": [
     "QUEUED", "RUNNING", "WAITING_REMOTE_JOB", "WAITING_TIMER", "WAITING_SUBAGENTS", "WAITING_USER_INPUT",
     "WAITING_APPROVAL", "COMPLETED", "COMPLETED_SUPPRESSED", "FAILED", "CANCELED", "QUARANTINED_POISON_PILL"

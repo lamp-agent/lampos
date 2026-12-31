@@ -46,6 +46,20 @@ await client.respondToQuestion(receipt.run_id, question.interaction_id, {
 });
 ```
 
+## Continue from a saved call
+
+With the same `LamposClient`, select a committed user event from
+`await client.getSessionEvents(session.id)`. Use `previewCallHandoff`
+to review the transcript, proposed task and any optional file read.
+Only after approval call `await client.confirmCallHandoff(preview, approvedHash)`.
+Read progress with `await client.getCallHandoff(runId)`.
+
+For a selected recording or frame, `await client.downloadCallMedia(event, uri)`
+verifies the attachment before returning it. For other files,
+`await client.downloadArtifact(sessionId, artifactId, { expectedSha256: knownDigest })`
+also checks the original digest. The verified `DownloadedFile.data`
+is a `Uint8Array`. Saving it is a separate choice.
+
 ## Subscribe to business events
 
 Use a persistent app and the same human participant who sent the initial message. Pass the receipt's `session_id` and the app's bound Agent to this backend function. Save a stable operation ID for this subscription before calling it. See the [business event lifecycle](../README.md#subscribe-to-business-events).
