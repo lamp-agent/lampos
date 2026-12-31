@@ -16,6 +16,7 @@ import (
 func (s *service) mountWorkbench(mux *http.ServeMux) {
 	s.mountAgents(mux)
 	s.mountInteractiveAPI(mux)
+	s.mountCallHandoffs(mux)
 	mux.HandleFunc("GET "+agentAPIPrefix+"/specialists", s.authenticated(s.listSpecialists))
 	mux.HandleFunc("GET "+agentAPIPrefix+"/runs/{run_id}/trace-tree", s.authenticated(s.traceTree))
 	bind := func(pattern string, h ownedHandler) { mux.HandleFunc(pattern, s.authenticated(h)) }

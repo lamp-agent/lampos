@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/middleware"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 	"github.com/lamp-agent/lampos/providers"
@@ -243,10 +243,7 @@ func (d StreamDriver) Run(ctx context.Context, req CallRequest, client providers
 }
 
 func durableCallEventID(sessionID, callID, turnID string, role api.Role) string {
-	b := sha256.Sum256([]byte(sessionID + "\x00" + callID + "\x00" + turnID + "\x00" + string(role)))
-	b[6] = b[6]&15 | 80
-	b[8] = b[8]&63 | 128
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	return contracts.CallEventID(sessionID, callID, turnID, role)
 }
 
 func (h *DynamicHarness) withCallWrite(ctx context.Context, opened *harness.Session, run func(context.Context, *harness.Session) error) error {

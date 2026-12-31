@@ -38,6 +38,17 @@ func (m *Memory) admitTurnLocked(ctx context.Context, h *history, r contracts.Ru
 		return api.ErrConflict
 	}
 	v := contracts.ContentOf(r)
+	if handoff := v.CallHandoff; handoff != nil {
+		source, err := m.find(r.Owner, handoff.SourceSessionID)
+		if err != nil {
+			return err
+		}
+		target := h.session
+		target.AgentVersion = r.AgentVersion
+		if err := contracts.CheckCallAdmission(r, v, source.session, target, source.eventPage(handoff.SourceSeq-1, 1)); err != nil {
+			return err
+		}
+	}
 	if v.InboxApproval != nil {
 		item, err := m.inboxLocked(ctx, r.Owner, v.InboxApproval.ItemID)
 		if err != nil {
@@ -143,8 +154,11 @@ func (m *Memory) EditQueue(ctx context.Context, o api.Scope, sid, id string, pat
 	if patch.Unchanged(q) {
 		return q, nil
 	}
-	if patch.Text != nil && *patch.Text != q.Text && (m.runs[id].OriginEventSeq > 0 || contracts.ContentOf(m.runs[id]).InboxApproval != nil) {
-		return q, api.ErrConflict
+	if patch.Text != nil && *patch.Text != q.Text {
+		in := contracts.ContentOf(m.runs[id])
+		if m.runs[id].OriginEventSeq > 0 || in.InboxApproval != nil || in.CallHandoff != nil {
+			return q, api.ErrConflict
+		}
 	}
 	if patch.Text != nil {
 		q.Text = *patch.Text

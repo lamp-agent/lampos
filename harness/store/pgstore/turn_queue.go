@@ -24,8 +24,7 @@ func pgActiveTurn(ctx context.Context, tx *sql.Tx, sid string) (contracts.Run, e
 	return r, pgError(err)
 }
 
-func pgAdmitTurn(ctx context.Context, tx *sql.Tx, r contracts.Run, explicit bool) error {
-	in := contracts.ContentOf(r)
+func pgAdmitTurn(ctx context.Context, tx *sql.Tx, r contracts.Run, explicit bool, in contracts.QueueContent) error {
 	if err := runqueue.Admit(ctx, tx, r.SessionID, r.ID, in.Text, explicit); err != nil {
 		return pgError(err)
 	}
@@ -111,7 +110,7 @@ func (p *Postgres) EditQueue(ctx context.Context, o api.Scope, sid, id string, p
 		}
 		if patch.Text != nil && *patch.Text != q.Text {
 			var committed bool
-			if err := tx.QueryRowContext(ctx, "SELECT origin_event_seq IS NOT NULL OR input ? 'inbox_approval' FROM agent_runs WHERE id=$1", id).Scan(&committed); err != nil {
+			if err := tx.QueryRowContext(ctx, "SELECT origin_event_seq IS NOT NULL OR input ? 'inbox_approval' OR input ? 'call_handoff' FROM agent_runs WHERE id=$1", id).Scan(&committed); err != nil {
 				return q, pgError(err)
 			}
 			if committed {

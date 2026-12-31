@@ -24,6 +24,55 @@ servers:
   - url: /v1/agent-api
 security: [{bearer: []}, {appServiceBearer: []}, {appKey: [], appOwner: []}]
 paths:
+  '/call-handoffs/preview':
+    post:
+      operationId: previewCallHandoff
+      summary: Review a personal task alongside the original committed user transcript
+      description: >
+        Select an active voice or video final in the owner's primary history.
+        The server resolves its call and turn IDs. The separate task text can differ from
+        the transcript. No run is created and no device is paired, mounted or read.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CallTaskPreview'}}}
+      responses:
+        '200':
+          description: Review this source, target, exact task and optional file before confirmation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CallTaskReview'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/call-handoffs/confirm':
+    post:
+      operationId: confirmCallHandoff
+      summary: Confirm the reviewed action and enqueue one private run
+      description: >
+        Submit the same fields and the action hash from the preview after owner confirmation.
+        A final can authorize one task. Repeating a confirmed request returns the original run.
+        A different action for the same final conflicts. No external sends, writes, scripts
+        or delegation are available. Ordinary tool approval and quota checks still apply.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CallTaskConfirmation'}}}
+      responses:
+        '202':
+          description: Admitted run and confirmation timestamp.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CallTaskReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  '/runs/{run_id}/call-handoff':
+    get:
+      operationId: getCallHandoff
+      summary: Check the original call, confirmed task and resulting run
+      description: >
+        Requires current access to both sessions and the original active lineage.
+        A completed run includes a verified assistant event locator. Ordinary runs have no handoff.
+      security: [{bearer: []}]
+      parameters: [{$ref: '#/components/parameters/Run'}]
+      responses:
+        '200':
+          description: Confirmed task and current status.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CallTaskReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
   '/inbox':
     get:
       operationId: listInbox
@@ -2514,6 +2563,63 @@ components:
         canary_enabled: {type: boolean}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    CallTaskFields:
+      type: object
+      required: [source_session_id, source_event_id, source_seq_no, session_id, text]
+      properties:
+        source_session_id: {type: string, format: uuid}
+        source_event_id: {type: string, format: uuid}
+        source_seq_no: {type: integer, minimum: 1}
+        session_id: {type: string, format: uuid, description: Existing personal target session.}
+        text: {type: string, minLength: 1, description: Separate task text up to 8192 UTF-8 bytes.}
+        edge_read:
+          type: object
+          additionalProperties: false
+          required: [device_id, mount_id, path]
+          description: Optional single-file read under the target session's existing mount. Omit to disable device access.
+          properties:
+            device_id: {type: string}
+            mount_id: {type: string}
+            path: {type: string, minLength: 1, description: Exact relative file path within the mount.}
+    CallTaskPreview:
+      allOf:
+        - {$ref: '#/components/schemas/CallTaskFields'}
+      unevaluatedProperties: false
+    CallTaskConfirmation:
+      allOf:
+        - {$ref: '#/components/schemas/CallTaskFields'}
+        - type: object
+          required: [expected_action_hash]
+          properties:
+            expected_action_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+      unevaluatedProperties: false
+    CallTaskReview:
+      allOf:
+        - {$ref: '#/components/schemas/CallTaskFields'}
+        - type: object
+          required: [source_agent_id, source_lineage_revision, source_transcript, call_id, turn_id, modality, agent_id, agent_version, lineage_revision, action_hash]
+          properties:
+            source_agent_id: {type: string}
+            source_lineage_revision: {type: integer, minimum: 0}
+            source_transcript: {type: string}
+            call_id: {type: string}
+            turn_id: {type: string}
+            modality: {type: string, enum: [AUDIO_CALL, VIDEO_CALL]}
+            agent_id: {type: string}
+            agent_version: {type: integer, minimum: 1}
+            lineage_revision: {type: integer, minimum: 0}
+            action_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+    CallTaskReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/CallTaskReview'}
+        - type: object
+          required: [run_id, confirmed_at, status]
+          properties:
+            run_id: {type: string, format: uuid}
+            confirmed_at: {type: string, format: date-time}
+            status: {type: string}
+            result_event_id: {type: string, format: uuid}
+            result_seq_no: {type: integer, minimum: 1}
     InboxStatus:
       type: string
       enum: [INFO_ONLY, PENDING_APPROVAL, APPROVED, DISMISSED, EXPIRED]

@@ -121,6 +121,7 @@ func (p QueuePatch) Unchanged(q QueueItem) bool {
 }
 
 type QueueContent struct {
+	CallHandoff      *api.CallHandoff  `json:"call_handoff,omitempty"`
 	InboxApproval    *InboxApproval    `json:"inbox_approval,omitempty"`
 	UntrustedInterop bool              `json:"untrusted_interop,omitempty"`
 	CanvasSelection  *canvas.Selection `json:"canvas_selection,omitempty"`
@@ -159,7 +160,7 @@ func ApplyQueuedText(r *Run, text string) error {
 	if in.Text == text {
 		return nil
 	}
-	if in.InboxApproval != nil {
+	if in.InboxApproval != nil || in.CallHandoff != nil {
 		return api.ErrConflict
 	}
 	var fields map[string]json.RawMessage
@@ -183,7 +184,7 @@ func CanPromote(queued, active Run) bool {
 	// The steer inbox contains owner-authored instructions. An external turn
 	// keeps its own provenance and must execute as a separate queued turn.
 	input := ContentOf(queued)
-	if queued.OriginEventSeq > 0 || input.UntrustedInterop || input.InboxApproval != nil {
+	if queued.OriginEventSeq > 0 || input.UntrustedInterop || input.InboxApproval != nil || input.CallHandoff != nil {
 		return false
 	}
 	grant := CanonicalJSON(input.ParentGrant)

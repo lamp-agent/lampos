@@ -21,6 +21,7 @@ import (
 	"github.com/lamp-agent/lampos/harness/plan"
 	"github.com/lamp-agent/lampos/harness/security/ifc"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/harness/tools"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 	"github.com/lamp-agent/lampos/pkg/fault"
@@ -35,6 +36,7 @@ import (
 // ParentGrant is the trusted delegation metadata for this specific run.
 // It is never accepted as part of a user message or model tool arguments.
 type RunInput struct {
+	CallHandoff         *api.CallHandoff      `json:"call_handoff,omitempty"`
 	InboxApproval       *store.InboxApproval  `json:"inbox_approval,omitempty"`
 	DrillBinding        string                `json:"drill_binding,omitempty"`
 	UntrustedInterop    bool                  `json:"untrusted_interop,omitempty"`
@@ -147,6 +149,13 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 	if in.InboxApproval != nil && (operationID == "" || len(in.Images) > 0 || in.CanvasSelection != nil) {
 		return store.Run{}, api.ErrInvalid
 	}
+	if h := in.CallHandoff; h != nil {
+		if operationID == "" || operationID != h.ActionHash || h.SessionID != sessionID || !contracts.ValidCallTask(h.CallTask, in.Text) ||
+			in.InboxApproval != nil || len(in.Images) > 0 || in.CanvasSelection != nil || harness.UntrustedInterop(ctx) || !reflect.DeepEqual(in.Overrides, RunOverrides{}) {
+			return store.Run{}, api.ErrInvalid
+		}
+		in.Overrides = callTaskOverrides(*h)
+	}
 	s, err := h.cfg.Store.Get(ctx, owner, sessionID)
 	if err != nil {
 		return store.Run{}, err
@@ -164,6 +173,9 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 		id = dispatchID("message", owner.TenantID, owner.UserID, sessionID, operationID)
 		if in.InboxApproval != nil {
 			id = InboxRunID(owner, sessionID, in.InboxApproval.ItemID, operationID)
+		}
+		if h := in.CallHandoff; h != nil {
+			id = contracts.CallTaskRunID(owner, h.CallTask)
 		}
 		prior, err := h.submittedRun(ctx, s, id, in)
 		if !errors.Is(err, store.ErrNotFound) {
@@ -199,11 +211,18 @@ func (h *DynamicHarness) SubmitRun(ctx context.Context, owner api.Scope, session
 	if err != nil {
 		return store.Run{}, err
 	}
+	var contextMode string
+	if in.CallHandoff != nil {
+		if err := checkCallGrant(*in.CallHandoff, s, profile, edgeWorkspace); err != nil {
+			return store.Run{}, err
+		}
+		contextMode = callTaskMode
+	}
 	ref, err := h.cfg.DrillChaos.BindRun(ctx, owner, sessionID, id)
 	if err != nil {
 		return store.Run{}, err
 	}
-	raw, err := json.Marshal(RunInput{InboxApproval: in.InboxApproval, DrillBinding: ref, UntrustedInterop: harness.UntrustedInterop(ctx), CanvasSelection: in.CanvasSelection, Text: in.Text, Images: in.Images, ParentGrant: grant, EdgeWorkspace: edgeWorkspace})
+	raw, err := json.Marshal(RunInput{CallHandoff: in.CallHandoff, ContextMode: contextMode, InboxApproval: in.InboxApproval, DrillBinding: ref, UntrustedInterop: harness.UntrustedInterop(ctx), CanvasSelection: in.CanvasSelection, Text: in.Text, Images: in.Images, ParentGrant: grant, EdgeWorkspace: edgeWorkspace})
 	if err != nil {
 		h.cfg.DrillChaos.ForgetRun(ref)
 		return store.Run{}, err
@@ -248,7 +267,7 @@ func (h *DynamicHarness) submittedRun(ctx context.Context, s harness.Session, id
 	if admitted.UntrustedInterop != harness.UntrustedInterop(ctx) {
 		return store.Run{}, api.ErrConflict
 	}
-	previous := TurnInput{InboxApproval: admitted.InboxApproval, Text: admitted.Text, Images: admitted.Images, CanvasSelection: admitted.CanvasSelection}
+	previous := TurnInput{CallHandoff: admitted.CallHandoff, InboxApproval: admitted.InboxApproval, Text: admitted.Text, Images: admitted.Images, CanvasSelection: admitted.CanvasSelection}
 	if err := json.Unmarshal(r.Overrides, &previous.Overrides); err != nil {
 		return store.Run{}, err
 	}
@@ -512,7 +531,11 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			snapshotTools = p.ToolNames
 		}
 	}
-	if s.in.ContextMode != "" && s.in.ContextMode != pulse.ContextIsolated && s.in.ContextMode != pulse.ContextSessionMemory {
+	if s.in.CallHandoff != nil || s.in.ContextMode == callTaskMode {
+		if err := s.checkCallHandoff(ctx, p, overrides); err != nil {
+			return err
+		}
+	} else if s.in.ContextMode != "" && s.in.ContextMode != pulse.ContextIsolated && s.in.ContextMode != pulse.ContextSessionMemory {
 		return api.ErrForbidden
 	}
 	if s.in.ContextMode == pulse.ContextSessionMemory && s.run.Origin != store.OriginProactiveEventBatch {
@@ -602,7 +625,11 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	}
 	if target := s.in.EdgeWorkspace; target != nil && !interopTainted(ctx) {
 		if s.run.Origin == store.OriginUserTurn && edgeSession(s.session, p) && target.AgentID == p.AgentID && target.AgentVersion == p.AgentVersion {
-			ctx = context.WithValue(ctx, edgeRunKey{}, edgeRunContext{Target: target.Target, Capabilities: target.Capabilities, RunID: s.run.ID, Epoch: s.run.LeaseEpoch, Owner: s.run.Owner, SessionID: s.session.ID})
+			binding := edgeRunContext{Target: target.Target, Capabilities: target.Capabilities, RunID: s.run.ID, Epoch: s.run.LeaseEpoch, Owner: s.run.Owner, SessionID: s.session.ID}
+			if h := s.in.CallHandoff; h != nil {
+				binding.readPath = h.EdgeRead.Path
+			}
+			ctx = context.WithValue(ctx, edgeRunKey{}, binding)
 		} else {
 			return api.ErrUnauthorizedForAgent
 		}

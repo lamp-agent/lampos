@@ -21,6 +21,7 @@ import (
 var errWorkbenchUnavailable = errors.New("durable workbench unavailable")
 
 type workbenchRequest struct {
+	CallTask                *api.CallTaskRequest   `json:"call_task,omitempty"`
 	Canvas                  *canvasRequest         `json:",omitempty"`
 	ActorType               string                 `json:",omitempty"`
 	ActorID                 string                 `json:",omitempty"`
@@ -54,6 +55,7 @@ type workbenchSession struct {
 }
 
 type workbenchReply struct {
+	CallReceipt     *api.CallTaskReceipt     `json:"call_receipt,omitempty"`
 	InboxMetrics    *api.InboxMetrics        `json:"inbox_metrics,omitempty"`
 	InboxItems      []api.ProactiveInboxItem `json:"inbox_items,omitempty"`
 	InboxAction     *api.InboxActionResponse `json:"inbox_action,omitempty"`
@@ -132,6 +134,8 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	role := "member"
 	switch q.Action {
+	case "handoff.get":
+		role = "viewer"
 	case "trace.tree", "tasks", "history", "run", "runs", "stream", "interactive.session", "interactive.list", "interactive.plan", "canvas.read", "canvas.history", "inbox.list", "inbox.metrics":
 		role = "viewer"
 	}
@@ -146,6 +150,9 @@ func (s *service) localWorkbench(ctx context.Context, q workbenchRequest) (workb
 	}
 	if strings.HasPrefix(q.Action, "canvas.") {
 		return s.localCanvas(ctx, q)
+	}
+	if strings.HasPrefix(q.Action, "handoff.") {
+		return s.localCallHandoff(ctx, q)
 	}
 	if q.Action == "preview.owner" {
 		return s.previewOwner(ctx, q)

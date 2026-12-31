@@ -239,7 +239,7 @@ func (p *Postgres) Ingress(ctx context.Context, m contracts.ExternalMessage) (co
 		if err = pgRunEvent(ctx, tx, r, contracts.RunStatusEvent(r)); err != nil {
 			return contracts.IngressReceipt{}, err
 		}
-		if err = pgAdmitTurn(ctx, tx, r, contracts.ExplicitQueue(ctx)); err != nil {
+		if err = pgAdmitTurn(ctx, tx, r, contracts.ExplicitQueue(ctx), contracts.ContentOf(r)); err != nil {
 			return contracts.IngressReceipt{}, err
 		}
 		rec.RunID = r.ID

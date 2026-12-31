@@ -202,12 +202,42 @@ func (p *Postgres) createRunTx(ctx context.Context, tx *sql.Tx, child *harness.S
 			return contracts.Run{}, err
 		}
 	}
+	var in contracts.QueueContent
+	if child == nil {
+		in = contracts.ContentOf(r)
+	}
+	// Lock both sessions in ID order. A rewind cannot invalidate a reviewed
+	// final between observing the source and admitting the target turn.
+	var source harness.Session
+	if h := in.CallHandoff; h != nil && h.SourceSessionID < r.SessionID {
+		source, err = pgSession(ctx, tx, r.Owner, h.SourceSessionID, " FOR SHARE")
+		if err != nil {
+			return contracts.Run{}, err
+		}
+	}
 	s, err := pgSession(ctx, tx, r.Owner, r.SessionID, " FOR UPDATE")
 	if err != nil {
 		return contracts.Run{}, err
 	}
 	if err := contracts.BindRunSession(&r, s); err != nil {
 		return contracts.Run{}, err
+	}
+	if h := in.CallHandoff; h != nil {
+		if h.SourceSessionID == r.SessionID {
+			source = s
+		} else if h.SourceSessionID > r.SessionID {
+			source, err = pgSession(ctx, tx, r.Owner, h.SourceSessionID, " FOR SHARE")
+			if err != nil {
+				return contracts.Run{}, err
+			}
+		}
+		page, err := pgEventPage(ctx, tx, source, h.SourceSeq-1, false, 1)
+		if err != nil {
+			return contracts.Run{}, err
+		}
+		if err := contracts.CheckCallAdmission(r, in, source, s, page); err != nil {
+			return contracts.Run{}, err
+		}
 	}
 	parentTrace, state := telemetry.Serialize(ctx)
 	taint, err := json.Marshal(r.TaintState)
@@ -236,7 +266,7 @@ func (p *Postgres) createRunTx(ctx context.Context, tx *sql.Tx, child *harness.S
 		return contracts.Run{}, err
 	}
 	if child == nil {
-		if err := pgAdmitTurn(ctx, tx, r, contracts.ExplicitQueue(ctx)); err != nil {
+		if err := pgAdmitTurn(ctx, tx, r, contracts.ExplicitQueue(ctx), in); err != nil {
 			return contracts.Run{}, err
 		}
 	}

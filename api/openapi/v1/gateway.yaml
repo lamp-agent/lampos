@@ -5,6 +5,12 @@ info:
   description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
 security: [{"bearer":[]}]
 paths:
+  '/v1/agent-api/call-handoffs/preview':
+    $ref: './agent-api.yaml#/paths/~1call-handoffs~1preview'
+  '/v1/agent-api/call-handoffs/confirm':
+    $ref: './agent-api.yaml#/paths/~1call-handoffs~1confirm'
+  '/v1/agent-api/runs/{run_id}/call-handoff':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1call-handoff'
   '/v1/agent-api/inbox':
     $ref: './agent-api.yaml#/paths/~1inbox'
   '/v1/agent-api/inbox/metrics':

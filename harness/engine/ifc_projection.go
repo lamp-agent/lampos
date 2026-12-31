@@ -58,6 +58,9 @@ func (s *runStep) inputSource() string {
 	if s.in.InboxApproval != nil {
 		return "pulse_proposal"
 	}
+	if s.in.CallHandoff != nil {
+		return "call_handoff"
+	}
 	if s.delegatedInput() {
 		if s.run.TaintState.IsTainted {
 			return "delegated_task"

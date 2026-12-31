@@ -362,6 +362,7 @@ func (h *DynamicHarness) Close() {
 }
 
 type TurnInput struct {
+	CallHandoff     *api.CallHandoff      `json:"-"`
 	InboxApproval   *store.InboxApproval  `json:"-"`
 	CanvasSelection *wirecanvas.Selection `json:"canvas_selection,omitempty"`
 	Text            string

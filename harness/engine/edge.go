@@ -29,6 +29,7 @@ type edgeRunTarget struct {
 type edgeRunKey struct{}
 type edgeRunContext struct {
 	edge.Target
+	readPath         string
 	Capabilities     edge.Capabilities
 	Owner            api.Scope
 	SessionID, RunID string
@@ -106,6 +107,9 @@ func (h *DynamicHarness) edgeRequest(ctx context.Context, s harness.Session, p H
 		return edge.Request{}, err
 	}
 	q := edge.Request{Owner: s.Owner, SessionID: s.ID, RunID: r.RunID, LeaseEpoch: r.Epoch, DeviceID: r.DeviceID, MountID: r.MountID, AgentID: p.AgentID, AgentVersion: p.AgentVersion, ToolCallID: c.ID, Operation: edge.ToolOperation(c.Name), Path: args.Path}
+	if r.readPath != "" && (q.Operation != edge.Read || q.Path != r.readPath) {
+		return edge.Request{}, api.ErrForbidden
+	}
 	if q.Operation == edge.Write {
 		q.Content = []byte(args.Content)
 	}
