@@ -149,6 +149,7 @@ func (r *Repository) publish(ctx context.Context, owner api.Scope, session strin
 	if err := r.metadata.Register(ctx, owner, session, rec); err != nil {
 		return fmt.Errorf("register artifact: %w", err)
 	}
+	r.noteToolWrite(ctx, owner, session, rec.ID)
 	return nil
 }
 

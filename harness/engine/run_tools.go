@@ -208,6 +208,7 @@ func (s *runStep) tool(ctx context.Context, defs []providers.ToolDefinition) (to
 		return s.spawnSwarm(ctx, c, originID)
 	}
 	origin := harness.SessionEvent{ID: originID, Seq: s.c.OriginSeq, Owner: s.run.Owner, DotID: s.session.DotID, SessionID: s.session.ID}
+	ctx = s.trackPlanWrites(ctx)
 	var used []string
 	callCtx := context.WithValue(ctx, notesKey{}, &used)
 	var action *browserflow.BrowserActionTrace
@@ -301,7 +302,7 @@ func (s *runStep) finishToolStep(ctx context.Context, c providers.ToolCall, outp
 	if a.UntrustedSource != "" || ifc.Snapshot(ctx).IsTainted || s.run.Origin != store.OriginUserTurn || s.delegatedInput() || s.inputSource() != "" {
 		a.VerifiedTool = ""
 	}
-	e, err := runToolEvent(providers.Message{Role: api.Tool, ToolCallID: c.ID, Parts: []providers.Part{{Text: string(output)}}}, a, s.batchID())
+	e, err := runToolEventWithOutput(providers.Message{Role: api.Tool, ToolCallID: c.ID, Parts: []providers.Part{{Text: string(output)}}}, a, s.batchID(), s.planOutput(ctx, output))
 	if err != nil {
 		return err
 	}

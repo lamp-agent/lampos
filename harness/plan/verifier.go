@@ -16,7 +16,8 @@ const (
 	StatusUnverified VerificationStatus = "UNVERIFIED"
 )
 
-// ReceiptSummary captures a committed tool invocation and optional artifact reference.
+// ReceiptSummary is a host projection of one committed invocation. ArtifactURI
+// must come from the registration receipt, never from arbitrary returned text.
 type ReceiptSummary struct {
 	ToolName    string `json:"tool_name"`
 	ArtifactURI string `json:"artifact_uri,omitempty"`
@@ -37,16 +38,19 @@ func VerifyCompletion(ledger *Ledger, receipts []ReceiptSummary) VerificationRep
 		return VerificationReport{Status: StatusUnverified}
 	}
 	succeededTools := make(map[string]bool)
+	producedArtifact := make(map[string]bool)
 	hasArtifact := false
 	for _, r := range receipts {
 		if !r.Succeeded {
 			continue
 		}
-		if name := strings.TrimSpace(r.ToolName); name != "" {
+		name := strings.TrimSpace(r.ToolName)
+		if name != "" {
 			succeededTools[name] = true
 		}
 		if strings.HasPrefix(strings.TrimSpace(r.ArtifactURI), "artifact://") {
 			hasArtifact = true
+			producedArtifact[name] = true
 		}
 	}
 
@@ -63,7 +67,7 @@ func VerifyCompletion(ledger *Ledger, receipts []ReceiptSummary) VerificationRep
 			if reqTool != "" && !succeededTools[reqTool] {
 				missing = append(missing, fmt.Sprintf("%s:tool:%s", it.ID, reqTool))
 			}
-			if reqArtifact && !hasArtifact {
+			if reqArtifact && (!hasArtifact || reqTool != "" && !producedArtifact[reqTool]) {
 				missing = append(missing, fmt.Sprintf("%s:artifact", it.ID))
 			}
 		case "blocked":
@@ -116,6 +120,7 @@ func (l Ledger) ReminderWithReport(verify bool, report *VerificationReport) stri
 	}
 	if len(report.MissingReceipts) > 0 {
 		extra = append(extra, "Missing verified receipts: "+strings.Join(report.MissingReceipts, ", ")+".")
+		extra = append(extra, "If an item requires both a tool and an artifact, one successful call must produce that artifact. Do not repeat writes. If available, use plan_update only on unresolved items. Mark blocked with a reason when evidence is unavailable.")
 	}
 	return base + " " + strings.Join(extra, " ")
 }
@@ -153,7 +158,7 @@ func NeedsVerificationNudge(ledger *Ledger, receipts []ReceiptSummary) (Verifica
 	return r, false
 }
 
-// ExtractArtifactURIs scans strings for canonical artifact:// URIs.
+// ExtractArtifactURIs is a text search only. Never use it as publication evidence.
 func ExtractArtifactURIs(texts ...string) bool {
 	return slices.ContainsFunc(texts, func(s string) bool {
 		return strings.Contains(s, "artifact://")

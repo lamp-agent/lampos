@@ -1,9 +1,32 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestJointConditionRequiresOneSuccessfulReceipt(t *testing.T) {
+	ledger := &Ledger{Items: []Item{
+		{ID: "tool", Status: "completed", RequiredTool: "publish"},
+		{ID: "artifact", Status: "completed", RequireArtifact: true},
+		{ID: "joint", Status: "completed", RequiredTool: "publish", RequireArtifact: true},
+		{ID: "criteria", Status: "completed", Criteria: "tool:publish artifact:required"},
+	}}
+	receipts := []ReceiptSummary{
+		{ToolName: "inspect", Succeeded: true, ArtifactURI: "artifact://source"},
+		{ToolName: "publish", Succeeded: true},
+		{ToolName: "publish", Succeeded: false, ArtifactURI: "artifact://failed"},
+	}
+	report, nudge := NeedsVerificationNudge(ledger, receipts)
+	if !nudge || report.Status != StatusPartial || !slices.Equal(report.MissingReceipts, []string{"joint:artifact", "criteria:artifact"}) {
+		t.Fatalf("mixed evidence or changed independent checks: %+v", report)
+	}
+	receipts = append(receipts, ReceiptSummary{ToolName: "publish", Succeeded: true, ArtifactURI: "artifact://published"})
+	if report, nudge = NeedsVerificationNudge(ledger, receipts); nudge || report.Status != StatusVerified {
+		t.Fatal(report)
+	}
+}
 
 func TestVerifyCompletionAndPostConditions(t *testing.T) {
 	ledger := &Ledger{

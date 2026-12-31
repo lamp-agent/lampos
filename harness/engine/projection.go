@@ -19,6 +19,8 @@ import (
 
 type eventPayload struct {
 	BatchID string `json:"lamp_batch_id,omitempty"`
+	// Set only by the durable host, never decoded from the tool body.
+	OutputArtifact string `json:"lamp_output_artifact,omitempty"`
 	providers.Message
 	Activity activity `json:"lamp_activity,omitzero"`
 	Version  int      `json:"lamp_version,omitempty"`
@@ -35,9 +37,13 @@ func toolResultEvent(m providers.Message, a activity) (harness.SessionEvent, err
 }
 
 func runToolEvent(m providers.Message, a activity, batchID string) (harness.SessionEvent, error) {
+	return runToolEventWithOutput(m, a, batchID, "")
+}
+
+func runToolEventWithOutput(m providers.Message, a activity, batchID, output string) (harness.SessionEvent, error) {
 	// Provider-private replay material never belongs to canonical history.
 	m.Continuation = nil
-	b, err := json.Marshal(eventPayload{Message: m, Activity: a, Version: 1, BatchID: batchID})
+	b, err := json.Marshal(eventPayload{Message: m, Activity: a, Version: 1, BatchID: batchID, OutputArtifact: output})
 	return harness.SessionEvent{Role: m.Role, Modality: api.ToolUse, Tool: b}, err
 }
 

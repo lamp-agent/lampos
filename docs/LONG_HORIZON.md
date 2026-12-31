@@ -51,6 +51,18 @@ The fallback requires one matching successful receipt per target. If two receipt
 
 The selector keeps at most three receipts within 60% of the original checkpoint length and at most 2,048 characters total for these entries. Receipts up to 768 bytes can be kept verbatim. Larger results qualify only for an exact identifier and a host-generated artifact reference. The remaining space carries recent activity. The [compactor](../harness/compaction/turn.go) keeps the original source labels, external-content boundary, user steering and input ceiling. No new tool grant, model call or private reasoning storage is involved.
 
+## Repair an unsupported plan claim
+
+A delivery plan can require a particular tool to produce an artifact. A successful delivery call and an unrelated source report from the same batch do not satisfy that condition. The [verifier](../harness/plan/verifier.go) checks both requirements on one committed receipt. Items requiring only a tool or only an artifact are still checked independently. The plan declares tool names, so identical requirements on multiple items may share a receipt. The check cannot determine whether an artifact contains the correct business data.
+
+The runtime associates results with proposals by batch and call ID. A host offload or generated-media output carries its own receipt. An inline `artifact_uri` also needs a successful registration through the configured artifact repository during that operation, under the same owner and session. The repository tracks up to 16 distinct registrations per invocation. Older events without the host marker cannot establish artifact production. A plan receipt grants no access to object bytes.
+
+```sh
+go test -race -count=1 -v -run '^TestPlan(ReceiptBatchCorrelation|RepairAcrossTakeover)$' ./harness/engine
+```
+
+The [delivery trial](../harness/engine/plan_repair_test.go) uses the real runtime with a scripted model and a local delivery ledger. Valid inline and offloaded outputs verify in three model steps. When the output is absent or belongs to the source reader, a replacement worker receives one verification reminder. The script uses `plan_update` to mark only the delivery item blocked and explain why. The final report is `PARTIAL` after five model steps. All four cases require one source read, one approval and one delivery write. The runtime checks evidence and limits reminders. The model decides how to revise the plan.
+
 ## Optional local reader
 
 Use a local OpenAI-compatible Chat Completions server at a literal loopback IP. This test sends no credentials and uses no proxy or redirects. To start with two requests, select the paired 20-step site question.
