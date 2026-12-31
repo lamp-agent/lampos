@@ -26,20 +26,23 @@ func enrollBriefingReview(ctx context.Context, tx *sql.Tx, sid, rid string) erro
 	if err != nil {
 		return fmt.Errorf("bind subscribed room to experiment: %w", err)
 	}
+	// A closed cohort stops collecting evidence. Keep ordinary reviews
+	// available for new baseline briefings without linking them to the trial.
 	_, err = tx.ExecContext(ctx, `INSERT INTO evolution_briefing_reviews
 		(run_id,business_app_id,agent_version,campaign_id)
 		SELECT $2,s.app_id,coalesce(pin.version,a.latest_version),c.id
 		FROM sessions s JOIN agent_definitions a ON a.id=s.agent_id
-		LEFT JOIN agent_versions pin ON pin.agent_id=a.id AND pin.version=s.evolution_version
+		LEFT JOIN agent_versions pin ON pin.agent_id=a.id
+		 AND pin.version=lamp_business_pin(s.id,s.agent_id,s.app_id,s.evolution_version,true)
 		 AND NOT pin.rolled_back AND pin.lifecycle_state IN ('ACTIVE','CANARY','ARCHIVED')
-		LEFT JOIN evolution_campaigns c ON c.agent_id=a.id AND c.status='CANARY_ACTIVE'
+		LEFT JOIN evolution_campaigns c ON c.agent_id=a.id AND c.status='CANARY_ACTIVE' AND c.enrollment_closed_at IS NULL
 		JOIN LATERAL (
 		  SELECT v.cases,v.canary_eligible FROM evolution_agent_suites v
 		  WHERE v.user_id=a.owner_user_id AND v.agent_id=a.id
 		    AND (c.id IS NULL OR v.version=c.suite_version)
 		  ORDER BY v.version DESC LIMIT 1
 		) suite ON suite.canary_eligible
-		WHERE s.id=$1 AND c.enrollment_closed_at IS NULL AND lamp_business_session_authorized(s.id)
+		WHERE s.id=$1 AND lamp_business_session_authorized(s.id)
 		  AND EXISTS(SELECT FROM jsonb_array_elements(suite.cases) item WHERE item->>'event_payload'<>'')
 		  AND CASE WHEN c.id IS NULL THEN coalesce(pin.version,a.latest_version)=a.latest_version
 		           ELSE c.business_app_id=s.app_id AND c.baseline_version=a.latest_version

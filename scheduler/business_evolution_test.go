@@ -269,6 +269,33 @@ func newBusinessVoteFixture(t *testing.T) businessVoteFixture {
 
 // Pin the gate from the admitted votes, not from the kinds of cases in the
 // suite. A reviewed missed alert and a conversation vote can share a batch.
+func TestBusinessBriefingAfterEnrollmentCloses(t *testing.T) {
+	f := newBusinessVoteFixture(t)
+	// The room remains pinned to the candidate that produced earlier receipts.
+	f.exec(`INSERT INTO agent_versions(agent_id,version,parent_version,lifecycle_state,system_prompt,
+		model_role_overrides,harness_defaults,tool_policy,mounted_skills,sandbox_policy,memory_policy,handoff_agent_ids)
+		SELECT agent_id,2,1,'CANARY',system_prompt,model_role_overrides,harness_defaults,tool_policy,
+			mounted_skills,sandbox_policy,memory_policy,handoff_agent_ids FROM agent_versions
+		WHERE agent_id=$1 AND version=1`, managedFixtureAgent)
+	f.exec(`INSERT INTO evolution_campaigns(user_id,tenant_subject,agent_id,baseline_version,operation_id,status,
+			policy,winner,canary_started_at,enrollment_closed_at)
+		SELECT u.id,convert_from(u.tenant_subject,'UTF8'),a.id,1,'settle','CANARY_ACTIVE',a.evolution_policy,2,now(),now()
+		FROM agent_definitions a JOIN users u ON u.id=a.owner_user_id WHERE a.id=$1`, managedFixtureAgent)
+	f.exec("UPDATE sessions SET evolution_version=2 WHERE agent_id=$1 AND app_id='orders'", managedFixtureAgent)
+	id := f.fire("outside", store.RunCompleted)
+	f.review(id, "correct")
+	var ok bool
+	err := f.db.QueryRowContext(t.Context(), `SELECT x.campaign_id IS NULL AND x.agent_version=1
+		AND x.content_verdict='correct' AND r.agent_version=1 AND r.canary_baseline_epoch=r.lease_epoch
+		AND s.evolution_version=2 AND c.enrollment_closed_at IS NOT NULL
+		FROM evolution_briefing_reviews x JOIN agent_runs r ON r.id=x.run_id JOIN sessions s ON r.session_id=s.id
+		JOIN evolution_campaigns c ON c.agent_id=s.agent_id AND c.business_app_id=s.app_id
+		WHERE r.id=$1`, id).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatal("post-cutoff briefing must be reviewable outside the closed cohort", err)
+	}
+}
+
 func TestBusinessVotesPinTrainingGate(t *testing.T) {
 	ctx := t.Context()
 	f := newBusinessVoteFixture(t)

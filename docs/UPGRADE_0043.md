@@ -36,7 +36,8 @@ to current authorization and rollback. Baseline work admitted during
 settlement keeps its version through promotion. The room's original pin
 remains available for verifying older receipts. A new room opened during
 settlement keeps its baseline pin. Reporting a trial outcome for an
-unenrolled turn returns HTTP 409.
+unenrolled turn returns HTTP 409. Eligible new baseline briefings can
+still receive ordinary reviews outside the trial.
 
 ## Deploy
 
