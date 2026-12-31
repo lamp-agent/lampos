@@ -1,5 +1,6 @@
 """Offline guard checks. No Docker daemon or Kubernetes context is needed."""
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,8 +13,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from kube_delivery import APP, RELEASE, sample_route, values
-from kube_lab import CHART, DOCKER_GUARD, Lab, check_context, checked_metrics
+from kube_delivery import APP, RELEASE, budget_ready, sample_route, scale, values
+from kube_lab import CHART, DOCKER_GUARD, ROOT, Lab, check_context, checked_metrics
 
 
 class LifecycleGuardTest(unittest.TestCase):
@@ -34,6 +35,65 @@ class LifecycleGuardTest(unittest.TestCase):
             self.lab.kube("get", "pods")
         with self.assertRaisesRegex(RuntimeError, "verified local node"):
             self.lab.helm("list")
+
+    def test_workflow_is_manual_read_only_and_uses_a_fresh_runner(self):
+        workflow = yaml.load((ROOT / ".github/workflows/cluster-rehearsal.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], "workflow_dispatch")
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job, = workflow["jobs"].values()
+        self.assertIn("github.event.repository.default_branch", job["if"])
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        checkout, run = job["steps"]
+        self.assertRegex(checkout["uses"], r"^actions/checkout@[a-f0-9]{40}$")
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        self.assertTrue(run["run"].startswith("env -i "))
+        self.assertIn("bash deploy/tests/kube_runner.sh", run["run"])
+        self.assertNotIn("secrets.", str(workflow))
+
+    def test_disruption_budget_must_track_current_healthy_replicas(self):
+        for count in (1, 2):
+            status = {"observedGeneration": 3, "expectedPods": count, "currentHealthy": count,
+                      "desiredHealthy": 1, "disruptionsAllowed": count - 1}
+            pdb = {"metadata": {"generation": 3}, "status": status}
+            self.assertTrue(budget_ready(pdb, count))
+            for key in status:
+                self.assertFalse(budget_ready(dict(pdb, status={**status, key: status[key] - 1}), count), key)
+
+    def test_ci_samples_separate_counts_from_raw_command_output(self):
+        self.lab.samples = io.StringIO()
+        metric = {"resource": {"name": "cpu", "current": {"averageUtilization": 10}}}
+        hpa = {"status": {"currentMetrics": [metric], "currentReplicas": 1, "desiredReplicas": 1,
+                          "conditions": [{"type": "ScalingActive", "status": "True"}]}}
+        pdb = {"metadata": {"generation": 3}, "status": {"observedGeneration": 3, "expectedPods": 1,
+               "currentHealthy": 1, "desiredHealthy": 1, "disruptionsAllowed": 0}}
+        self.lab.get = Mock(side_effect=[hpa, {"status": {"availableReplicas": 1}}, pdb, hpa])
+        scale(self.lab, 1)
+        metric["resource"]["current"]["averageUtilization"] = "private text"
+        with self.assertRaisesRegex(RuntimeError, "Invalid CPU"):
+            scale(self.lab, 1)
+        command = subprocess.CompletedProcess(["kubectl"], 1, "private output", "private error")
+        with patch("kube_lab.subprocess.run", return_value=command), self.assertRaises(RuntimeError):
+            self.lab.cmd("kubectl", "get", "pods")
+        samples = self.lab.samples.getvalue()
+        self.assertIn("CPU utilization 10%", samples)
+        self.assertIn("PDB disruptions allowed 0", samples)
+        self.assertIn("kubectl exited with status 1", samples)
+        self.assertNotIn("private", samples)
+
+    def test_bff_probe_checks_the_gateway_role_and_does_not_repeat_a_request(self):
+        for status, body, result in (
+            (200, b'{"roles":["gateway"]}', "ready"),
+            (200, b'{"roles":["runtime"]}', "wrong backend"),
+            (200, b'{"message":"private text"}', "invalid capabilities"),
+            (503, b'{"code":"draining","detail":"private text"}', "HTTP 503 (draining)"),
+        ):
+            client = Mock()
+            response = client.getresponse.return_value
+            response.status = status
+            response.read.return_value = body
+            self.assertEqual(sample_route(self.lab, APP, client), result)
+            client.request.assert_called_once_with(
+                "GET", f"/api/v1/namespaces/{self.lab.name}/services/{APP}:http/proxy/bff/v1/system/Capabilities")
 
     def test_wrong_cluster_endpoint_or_login_method_aborts(self):
         name = "kind-" + self.lab.name

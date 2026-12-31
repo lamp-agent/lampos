@@ -108,9 +108,10 @@ os.execv(docker, [docker, *args])
 
 
 class Lab:
-    def __init__(self, directory, cleanup):
+    def __init__(self, directory, cleanup, samples=None):
         self.dir = directory
         self.cleanup = cleanup
+        self.samples = samples
         self.name = "lamp-" + secrets.token_hex(6)
         self.node = self.name + "-control-plane"
         self.prefix = f"local.invalid/{self.name}"
@@ -125,10 +126,21 @@ class Lab:
         }
         self.verified = False
 
+    def report(self, text):
+        # Only explicit stage labels, counts and classified outcomes go to CI.
+        # Subprocess output and exceptions stay separate from this stream.
+        print(text, file=self.samples, flush=True)
+
     def cmd(self, *args, data=None, timeout=60, env=None, quiet=False, check=True):
-        result = subprocess.run(args, input=data, cwd=ROOT, text=True, capture_output=True,
-                                timeout=timeout, env=env or self.env)
+        tool = args[0] if args[0] in ("docker", "kubectl", "helm", "go", "kind") else "local process"
+        try:
+            result = subprocess.run(args, input=data, cwd=ROOT, text=True, capture_output=True,
+                                    timeout=timeout, env=env or self.env)
+        except subprocess.TimeoutExpired:
+            self.report(f"{tool} timed out")
+            raise
         if check and result.returncode:
+            self.report(f"{tool} exited with status {result.returncode}")
             detail = "" if quiet else ": " + result.stderr[-1200:]
             raise RuntimeError(f"{args[0]} {args[1]} failed{detail}")
         return result.stdout.strip()
@@ -266,11 +278,11 @@ class Lab:
 
 
 @contextlib.contextmanager
-def cluster():
+def cluster(samples=None):
     with tempfile.TemporaryDirectory(prefix="lampos-kind-") as base, contextlib.ExitStack() as cleanup:
-        lab = Lab(Path(base), cleanup)
-        print(f"Building local images for {lab.name}", flush=True)
+        lab = Lab(Path(base), cleanup, samples)
+        lab.report("Build the Gateway and App images" if samples else "Building local images for " + lab.name)
         lab.build()
-        print("Starting the private node", flush=True)
+        lab.report("Start the private node and import local images")
         lab.start()
         yield lab

@@ -6,11 +6,29 @@ Use this rehearsal to check that Kubernetes can start the Gateway and App, read 
 
 - The harness creates one uniquely named [kind](https://kind.sigs.k8s.io/docs/user/configuration/) node on its own Docker network. Only the Kubernetes API and a temporary Gateway forward bind to loopback. It uses a temporary home, Helm state and kubeconfig, verifies the API port and cluster identity, and accepts no destination context.
 - The test namespace enforces Kubernetes [Restricted](https://kubernetes.io/docs/concepts/security/pod-security-standards/) admission. The chart starts the real Gateway and App binaries with freshly generated service identities. It uses local in-memory configuration with no ingress, model traffic, persistent data, or production secrets.
-- Metrics Server reads CPU usage from the kubelet. One client calls the Gateway capabilities endpoint over loopback. The test requires a high CPU sample, two available Gateway pods, and a return to one available pod after traffic stops. The small CPU request and 30-second scale-down window apply only to this fixture.
+- Metrics Server reads CPU usage from the kubelet. One client calls the Gateway capabilities endpoint over loopback. The test requires a high CPU sample, two available Gateway pods, and a return to one available pod after traffic stops. At each step it checks the current generation and healthy pod count of the Gateway disruption budget. The small CPU request and 30-second scale-down window apply only to this fixture.
 - Helm installs, upgrades, rolls back and uninstalls the release. Changing the release marker rolls both Deployments with the same binary images. The check compares the live pod templates and verifies that rollback restores the original templates.
 - During each transition the harness samples App readiness and fetches `/bff/v1/system/Capabilities` over a persistent client connection through the Kubernetes Service proxy. Each readiness request also checks Gateway. Sampling continues until the old pods disappear and for another three seconds. A failed sample fails the run. The diagnostic shows a bounded error category, direct Gateway readiness and a snapshot of ready and terminating endpoints.
 
-## Prepare the worker
+## Run on GitHub Actions
+
+Open **Actions → LampOS Cluster Rehearsal → Run workflow** and select the default branch. The [manual workflow](../.github/workflows/cluster-rehearsal.yml) needs to be present on that branch. The job runs on a fresh [Ubuntu 24.04 x64 virtual machine](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). Pushes and pull requests do not start it. The checkout has read-only access to the repository and leaves no Git credentials for the rehearsal.
+
+The [worker setup](../deploy/tests/kube_runner.sh) uses a private home and the system Python 3.12 interpreter. It verifies SHA-256 digests before using Go 1.24.13, PyYAML 6.0.3, Helm 3.18.6, kubectl 1.32.8, kind 0.30.0 and the Metrics Server manifest. It verifies Go modules against the checkout, then pulls the two images pinned in [the lab](../deploy/tests/kube_lab.py). No registry login, cloud account, cluster credential or repository secret is needed.
+
+Match the commit on the run page to the revision under review. Check these observations in the job summary.
+
+1. CPU utilization exceeds 50 percent of the 10m request during load. The available Gateway count moves from 1 to 2 and back to 1. The corresponding `PDB disruptions allowed` counts are 0, 1 and 0.
+2. Both `upgrade` and `rollback` report all readiness and BFF samples successful, with a positive count of reused client connections. Each failure shows the sample number, a classified outcome and, where available, ready and terminating endpoint counts.
+3. The final success line follows chart removal and node cleanup. A missing line, failed step or cancelled run leaves the rehearsal incomplete.
+
+The workflow keeps only stage names, counts and classified outcomes from the live cluster. It uploads no files. For more detail on a failure, repeat the local steps below on the same revision. To check just the tool downloads, digests and offline tests on Ubuntu 24.04 without starting Docker or a cluster, run the following command.
+
+```sh
+env -i PATH=/usr/local/bin:/usr/bin:/bin bash deploy/tests/kube_runner.sh --tools-only
+```
+
+## Prepare a local worker
 
 Use Go 1.24.13, Python 3.12 with PyYAML, Docker Engine with Linux containers, Helm 3.18.6, kubectl 1.32 and [kind 0.30.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.30.0). Reserve headroom for Docker, image import and the Go build. The node itself is limited to 2.5 CPUs and 2,560 MiB. The test builds binaries serially before starting the node.
 
@@ -36,7 +54,7 @@ python3 -B deploy/tests/kube_lab_test.py
 python3 -B deploy/tests/kube_delivery.py "$lab/components.yaml"
 ```
 
-Look for nonempty CPU values, a replica transition from one to two and back, and successful readiness samples for both rollouts. A missing measurement fails the test. Inspect the first failing stage before retrying. On normal exit or a handled failure the harness removes the node, its temporary volume and network, the temporary tags and private files. The two prepared images stay available for the next run.
+Use the same checks as for the Actions summary. To save just the observations, add `--samples "$lab/samples.txt"` to the last command. A missing measurement fails the test. Inspect the first failing stage before retrying. On normal exit or a handled failure the harness removes the node, its temporary volume and network, the temporary tags and private files. The two prepared images stay available for the next run.
 
 ## What still needs a staging cluster
 

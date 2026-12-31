@@ -147,6 +147,13 @@ def forward(lab):
                 p.kill()
 
 
+def budget_ready(pdb, count):
+    status = pdb.get("status", {})
+    return (status.get("observedGeneration") == pdb["metadata"]["generation"]
+            and status.get("expectedPods") == status.get("currentHealthy") == count
+            and status.get("desiredHealthy") == 1 and status.get("disruptionsAllowed") == count - 1)
+
+
 def scale(lab, count, client=None):
     end, check_at, sent = time.monotonic() + 180, 0, 0
     last = None
@@ -161,16 +168,20 @@ def scale(lab, count, client=None):
                        if m.get("resource", {}).get("name") == "cpu"]
             condition = {c["type"]: c["status"] for c in status.get("conditions", [])}
             state = (current, status.get("currentReplicas"), status.get("desiredReplicas"))
+            require(all(v is None or type(v) is int and v >= 0 for v in (*current, *state[1:])),
+                    "Invalid CPU or replica count")
             if sent > 0 and current and current[0] is not None and current[0] > 50 and state[2] == 2:
                 requested = True
             if state != last:
                 usage = f"{current[0]}%" if current and current[0] is not None else "pending"
-                print(f"CPU utilization {usage}, replicas {state[1]} -> {state[2]}", flush=True)
+                lab.report(f"CPU utilization {usage}, replicas {state[1]} -> {state[2]}")
                 last = state
             if (condition.get("ScalingActive") == "True" and current and current[0] is not None
                     and state[1:] == (count, count) and (count == 1 and current[0] <= 50 or requested)
-                    and lab.get("deployment", GATEWAY)["status"].get("availableReplicas") == count):
-                print(f"Observed {count} available gateways after {sent} requests", flush=True)
+                    and lab.get("deployment", GATEWAY)["status"].get("availableReplicas") == count
+                    and budget_ready(lab.get("pdb", GATEWAY), count)):
+                lab.report(f"Observed {count} available gateways after {sent} requests, "
+                           f"PDB disruptions allowed {count - 1}")
                 return
         if client is None:
             time.sleep(2)
@@ -250,8 +261,8 @@ def check_during_rollout(lab, action):
                     reused += 1
                 results.append((state == "ready", api == "ready"))
                 if not all(results[-1]):
-                    print(f"{action} sample {len(results)}: App {state}, BFF {api}, "
-                          f"Gateway {sample_route(lab, GATEWAY)}, endpoints {endpoint_counts(lab)}", flush=True)
+                    lab.report(f"{action} sample {len(results)}: App {state}, BFF {api}, "
+                               f"Gateway {sample_route(lab, GATEWAY)}, endpoints {endpoint_counts(lab)}")
                     client.close()
                 stop.wait(.5)
         return reused
@@ -274,30 +285,36 @@ def check_during_rollout(lab, action):
         finally:
             stop.set()
             reused = monitor.result()
-    print(f"{action}: ready {sum(r[0] for r in results)}/{len(results)}, "
-          f"BFF {sum(r[1] for r in results)}/{len(results)}, reused client connection {reused} times", flush=True)
+    lab.report(f"{action}: ready {sum(r[0] for r in results)}/{len(results)}, "
+               f"BFF {sum(r[1] for r in results)}/{len(results)}, reused client connection {reused} times")
     require(reused and results and all(all(r) for r in results), "Readiness or BFF continuity failed during rollout")
 
 
 def exercise(lab, metrics):
+    lab.report("Provision Metrics Server and the restricted namespace")
     provision(lab, metrics)
     cfg = json.dumps(values(lab.prefix))
     args = [RELEASE, str(CHART), "-f", "-", "--wait", "--timeout", "150s"]
+    lab.report("Install the chart and verify pod security and readiness")
     lab.helm("install", *args, "--set-string", "global.release=first", data=cfg)
     original = ready(lab, "first")
+    lab.report("Check CPU scaling and disruption budgets")
     scale(lab, 1)
     with forward(lab) as client:
         scale(lab, 2, client)
     scale(lab, 1)
+    lab.report("Upgrade both Deployments")
     with check_during_rollout(lab, "upgrade"):
         lab.helm("upgrade", *args, "--set-string", "global.release=second", data=cfg)
         updated = ready(lab, "second")
     require(all(original[r] != updated[r] for r in original), "Upgrade did not roll both workloads")
+    lab.report("Roll back both Deployments")
     with check_during_rollout(lab, "rollback"):
         lab.helm("rollback", RELEASE, "1", "--wait", "--timeout", "150s")
         require(ready(lab, "first") == original, "Rollback did not restore the original pod templates")
     history = json.loads(lab.helm("history", RELEASE, "-o", "json"))
     require([h["status"] for h in history] == ["superseded", "superseded", "deployed"], "Unexpected Helm history")
+    lab.report("Uninstall the chart and remove the private node")
     lab.helm("uninstall", RELEASE, "--wait", "--timeout", "120s")
     require(not lab.get("deployment,service,hpa,pdb", "-l", "app.kubernetes.io/instance=" + RELEASE)["items"],
             "Chart resources survived uninstall")
@@ -306,6 +323,7 @@ def exercise(lab, metrics):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("components", type=Path, help="Unmodified Metrics Server v0.8.0 components.yaml")
+    parser.add_argument("--samples", type=Path, help="Append only classified measurements to this file")
     args = parser.parse_args()
     metrics = checked_metrics(args.components)
     # Let the resource cleanup stack run on CI cancellation as well as Ctrl+C.
@@ -313,9 +331,10 @@ def main():
         raise SystemExit("Stopping the local cluster rehearsal")
 
     signal.signal(signal.SIGTERM, stop)
-    with cluster() as lab:
-        exercise(lab, metrics)
-    print("Helm install, restricted pods, HPA 1 -> 2 -> 1, upgrade, rollback, uninstall and node cleanup passed.")
+    with args.samples.open("a", encoding="utf-8") if args.samples else contextlib.nullcontext() as samples:
+        with cluster(samples) as lab:
+            exercise(lab, metrics)
+        lab.report("Helm install, restricted pods, HPA 1 -> 2 -> 1, upgrade, rollback, uninstall and node cleanup passed.")
 
 
 if __name__ == "__main__":
