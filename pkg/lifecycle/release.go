@@ -2,4 +2,4 @@ package lifecycle
 
 // ReleaseVersion identifies the platform in the CLI archives, Web and Helm.
 // SDK versions and the PostgreSQL schema have independent lifecycles.
-const ReleaseVersion = "1.5.0"
+const ReleaseVersion = "1.6.0"
