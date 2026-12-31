@@ -239,8 +239,8 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/personal-inbox.log"
           go test -p 1 -race -count=1 -v -timeout=10m ./gateway \
-            -run '^Test(CalendarPrepThroughAgentAPI|InboxMetricsAuthorizationAndWindow|ConnectorGitHub.*)$' | tee "$log"
-          for test in CalendarPrepThroughAgentAPI InboxMetricsAuthorizationAndWindow ConnectorGitHubSignedIssues ConnectorGitHubWorkflowFailures ConnectorGitHubPullRequests ConnectorGitHubPullRequestCompatibility; do
+            -run '^Test(CalendarPrepSignedAdmission|CalendarPrepThroughAgentAPI|InboxMetricsAuthorizationAndWindow|ConnectorGitHub.*)$' | tee "$log"
+          for test in CalendarPrepSignedAdmission CalendarPrepThroughAgentAPI InboxMetricsAuthorizationAndWindow ConnectorGitHubSignedIssues ConnectorGitHubWorkflowFailures ConnectorGitHubPullRequests ConnectorGitHubPullRequestCompatibility; do
             grep -q "^--- PASS: Test$test " "$log"
           done
       - name: Check creator workflows, personal tools and replicated dispatch with real storage
