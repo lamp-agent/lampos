@@ -1,5 +1,5 @@
 // Run against the local lamp.loopback.yaml fixture and a running Next workbench.
-// Chrome uses test devices. WebKit receives a Web Audio track and canvases.
+// Chromium uses test devices. WebKit and the interruption scenario use a cued tone.
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
@@ -119,8 +119,14 @@ async function handoff(page, event) {
     const original = await route.fetch();
     const [row] = await original.json();
     assert.equal(row.id, receipt.result_event_id);
+    assert.equal(row.session_id, receipt.session_id);
+    assert.equal(row.source_session_id, undefined);
+    if (row.run_id !== undefined) assert.equal(row.run_id, receipt.run_id);
+    assert.equal(row.seq_no, receipt.result_seq_no);
     assert.equal(row.role, "assistant");
-    assert.equal(row.text, acknowledgment);
+    assert.equal(row.modality, "TEXT");
+    // The BFF history row anchors the answer. Only the rendered view supplies its text.
+    assert.equal(row.text, undefined);
     injected = true;
     await route.fulfill({ response: original, json: [{...row, id: event.id}] });
   }, { times: 1 });
@@ -129,8 +135,8 @@ async function handoff(page, event) {
   assert(injected, "the request for the answer must encounter the stale row");
   await click("Refresh status");
   await click("View result");
-  const located = page.locator(".turn-block.located").filter({hasText: acknowledgment});
-  await located.waitFor();
+  const located = page.locator(".turn-block.located");
+  await located.getByText(acknowledgment, {exact: true}).waitFor();
   assert(!(await located.innerText()).includes("lamp_untrusted_data_"));
   assert.equal(requests.length, 3);
   console.log("Saved call, review, explicit confirmation, receipt and exact answer passed");
@@ -182,7 +188,7 @@ async function handoffGuards(page, event) {
   console.log("Chinese mobile task editor, read-only path and business viewer controls passed");
 }
 
-function installDevices({ rate, fallback, useWebKit }) {
+function installDevices({ rate, fallback, controlledTone }) {
   window.AudioContext = class extends AudioContext {
     constructor(opts = {}) { super({ ...opts, sampleRate: rate }); }
     get audioWorklet() { return fallback ? undefined : super.audioWorklet; }
@@ -232,9 +238,10 @@ function installDevices({ rate, fallback, useWebKit }) {
   // initialization. Install the fixture on the prototype before capture.
   Object.defineProperty(MediaDevices.prototype, "getDisplayMedia", { value: display, configurable: true, writable: true });
   window.testDisplay = display;
-  if (!useWebKit) return;
-  // WebKit has no Chromium fake-device flags. Leave the audio worklet,
-  // encoding, socket and playback untouched. Inject only the devices.
+  if (!controlledTone) return;
+  // A looping microphone file can finish the reply while a slow browser is
+  // still locating the control. Cue this input only after the pointer is ready.
+  // The worklet, encoding, socket and playback are the browser's real pipeline.
   const capture = async constraints => {
     if (constraints.video) return view(true);
     const audio = new AudioContext();
@@ -268,7 +275,8 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     ...(dir && !fallback && !interrupt ? { recordVideo: { dir, size: viewport } } : {}),
   });
   try {
-    await context.addInitScript(installDevices, { rate, fallback, useWebKit });
+    const controlledTone = useWebKit || interrupt;
+    await context.addInitScript(installDevices, { rate, fallback, controlledTone });
     const page = await context.newPage();
     const errors = [], frames = [], received = [], pcmSizes = [], captured = [];
     let disconnectedRoom;
@@ -296,8 +304,8 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       ws.on("framereceived", ({ payload }) => { if (typeof payload === "string") received.push(JSON.parse(payload).type); });
     });
     await page.goto(origin);
-    assert(await page.evaluate(webkit => !!window.testDisplay && navigator.mediaDevices.getDisplayMedia === window.testDisplay
-      && (!webkit || !!window.testCapture && navigator.mediaDevices.getUserMedia === window.testCapture), useWebKit));
+    assert(await page.evaluate(cued => !!window.testDisplay && navigator.mediaDevices.getDisplayMedia === window.testDisplay
+      && (!cued || !!window.testCapture && navigator.mediaDevices.getUserMedia === window.testCapture), controlledTone));
     await page.getByRole("textbox", { name: "Workspace handle" }).fill(handle);
     await page.getByRole("button", { name: "Enter workspace" }).click();
     await page.getByRole("heading", { name: "Lumi" }).waitFor();
@@ -326,6 +334,15 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     const call = page.getByRole("dialog");
     await call.getByText("Direct Duplex WS", { exact: true }).waitFor();
     const tap = useWebKit && !fallback && await phoneControls(page, call);
+    if (interrupt && !tap) {
+      // Position the pointer before playback. Performing a locator action
+      // after the first progress event can outlast the 800 ms reply.
+      const button = call.getByRole("button", {name: "Interrupt", exact: true});
+      await button.waitFor({state: "visible"});
+      assert(await button.isDisabled());
+      const { x, y, width, height } = await button.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+    }
     if (useWebKit && fallback && !unreachableSFU) {
       const share = call.getByRole("button", { name: "Share screen" });
       await page.evaluate(() => { window.withholdScreen = true; });
@@ -343,16 +360,20 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       await until(() => frames.at(-1)?.mode === "VOICE_ONLY", "return to voice");
       console.log("WebKit kept the microphone live, released a stalled screen and retried successfully");
     }
-    if (useWebKit) assert.equal(await page.evaluate(() => window.sendTestTone()), rate);
+    if (controlledTone) {
+      assert(!received.includes("audio.done"), "reply began before the microphone cue");
+      assert.equal(await page.evaluate(() => window.sendTestTone()), rate);
+    }
     await until(() => received.includes("transcript.final") && received.includes("audio.done"), "full-duplex response");
     if (interrupt) {
       await until(() => frames.some(f => f.type === "client.playback" && f.played_audio_ms >= 150), "partially audible reply");
       if (tap) await tap();
-      else await call.getByRole("button", { name: "Interrupt" }).click();
-      await until(() => received.includes("server.audio.clear"), "server playback flush");
-      await call.getByLabel("Live captions").getByText(/\[interrupted\]/).waitFor();
+      else { await page.mouse.down(); await page.mouse.up(); }
+      await until(() => frames.some(f => f.type === "client.barge_in"), "browser interruption during playback");
       const stop = frames.find(f => f.type === "client.barge_in");
       assert(stop && stop.played_audio_ms > 0 && stop.played_audio_ms < 790);
+      await until(() => received.includes("server.audio.clear"), "server playback flush");
+      await call.getByLabel("Live captions").getByText(/\[interrupted\]/).waitFor();
       console.log(`${engine} interrupted the 800 ms reply at ${stop.played_audio_ms} ms of browser playback`);
     } else {
       await until(() => frames.some(f => f.type === "client.playback" && f.played_audio_ms >= 790), "audible assistant response");
@@ -366,9 +387,9 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       await until(() => captured.some(f => f.type === "video.frame"), "camera JPEG");
       await call.getByRole("button", { name: "Share screen" }).click();
       await until(() => captured.some(f => f.type === "screen.frame"), "screen JPEG");
-      const expected = captured.filter(f => f.type === "screen.frame").length;
       await page.waitForTimeout(2250);
-      assert.equal(captured.filter(f => f.type === "screen.frame").length, expected, "unchanged screen was retransmitted");
+      const samples = captured.filter(f => f.type === "screen.frame");
+      assert.equal(samples.length, 1, "Unexpected static screen uploads with JPEG lengths " + samples.map(f => f.image.length).join(", "));
       for (const shot of captured) {
         const jpeg = shot.image;
         const dimensions = await page.evaluate(async data => {
