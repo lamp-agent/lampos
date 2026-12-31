@@ -16,6 +16,7 @@ import (
 )
 
 const usage = `Usage:
+  lamp-edge --version
   lamp-edge login --gateway https://gateway.example.org [--device-name NAME]
   lamp-edge up --workspace DIR [--alias NAME] [--allow-write] [--allow-exec] [--allow-preview-ports PORTS]
   lamp-edge checkpoint --workspace DIR --session ID [--alias NAME] [--request ID]
@@ -40,6 +41,10 @@ Review the local plan, then repeat the command with --approve-sha256 HASH to app
 `
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("LampOS v" + lifecycle.ReleaseVersion)
+		return
+	}
 	telemetry.InstallLogging()
 	identity.SetKeyRotationObserver(telemetry.AuditKeyRotation)
 	ctx, stop := lifecycle.ProcessContext()

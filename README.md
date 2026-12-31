@@ -27,7 +27,7 @@
 
 ## Did the cancellation actually work?
 
-From the repository root with Go installed, run this demo without an API key or a database.
+Open [the offline order demo](examples/order-demo/index.html) in a browser from your checkout. Select a scenario to inspect the tool receipts, inventory and notices. You can also run it at the command line with Go. Neither path requires an API key or a database.
 
 ```sh
 go run ./cmd/lamp-eval demo
@@ -44,7 +44,7 @@ All three runs say “Order cancelled.” and match both tool calls. One leaves 
 
 **Would your agent confirm an order before checking stock?** [Test tool dependencies offline](docs/RSI_ITERATION.md#offline-business-tool-trials) with simulated results. Set `stage` to `1` for two independent checks and `2` for confirmation. A correct final reply still fails if the model requests confirmation before it receives both results.
 
-[SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0041.md)
+[SDK guide](sdk/README.md) · [Register Lumi with its own tests](examples/lumi/README.md) · [Business feedback and rollout](docs/BUSINESS_CANARY.md) · [Upgrade an existing database](docs/UPGRADE_0042.md) · [SDK compatibility](docs/SDK_COMPATIBILITY.md)
 
 ---
 
@@ -87,7 +87,7 @@ The workbench loads a Three.js scene when you sign in, start a conversation or j
 
 ## Start a persistent workbench
 
-**Existing database?** Back up your database and follow the additive [schema migration guides](deploy/postgres/migrations/). Migrations `0041–0042` maintain a rolling `N-1 / N` compatibility window (`min_binary_version = 41`) for zero-downtime rollouts, and see [the upgrade guide for 0041](docs/UPGRADE_0041.md) when upgrading from earlier schemas.
+**Existing database?** Check the [0042 upgrade guide](docs/UPGRADE_0042.md) before starting the services. An installation already on 0042 needs no SQL change for v1.4. Upgrade the workers before publishing cases with business state checks.
 
 With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Windows or run `pwsh -File ./LampOS.ps1 -Interactive` to launch a persistent demo. See [Personal setup](docs/PERSONAL.md) for first sign-in and local Ollama.
 

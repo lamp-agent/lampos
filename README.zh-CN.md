@@ -27,7 +27,7 @@
 
 ## 订单取消了，库存释放了吗？
 
-安装 Go 后，在仓库根目录运行下面的演示，无需 API 密钥和数据库。
+下载仓库后，用浏览器打开[订单取消演示](examples/order-demo/index.html)，切换场景就能查看工具回执、库存和通知记录。也可以安装 Go 后在仓库根目录运行下面的命令。两种方式都无需 API 密钥和数据库。
 
 ```sh
 go run ./cmd/lamp-eval demo
@@ -44,7 +44,7 @@ go run ./cmd/lamp-eval demo
 
 **Agent 会不会还没查库存就确认订单？** 用[分阶段工具评测](docs/CREATOR_EVAL.md#检查同一轮的工具调用顺序)离线验证。把查库存和查报价都设为 `stage: 1`，确认订单设为 `stage: 2`。如果模型没等两项结果就提出确认请求，即使最终回答正确，整题也会失败。
 
-[平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0041.md)
+[平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0042.md) · [SDK 兼容性](docs/SDK_COMPATIBILITY.md)
 
 ---
 
@@ -87,7 +87,7 @@ go run ./cmd/lamp-eval demo
 
 ## 启动持久化工作台
 
-**已有数据库？** 升级前请先备份数据库并依次应用[正向迁移](deploy/postgres/migrations/)。`0041–0042` 保持 `N-1 / N` 滚动二进制兼容窗口（`min_binary_version = 41`），旧版本库迁移详情见 [0041 数据库升级指南](docs/UPGRADE_0041.md)。
+**已有数据库？** 请先核对 [0042 数据库升级指南](docs/UPGRADE_0042.md)。已经运行 0042 的环境升级到 v1.4 无需更改数据库结构。先升级所有工作进程，再发布含业务状态检查的题集。
 
 装好本机 Docker 和 Compose 2.24+ 后，Windows 用户可双击仓库根目录的 [LampOS.cmd](LampOS.cmd)，其他系统可执行 `pwsh -File ./LampOS.ps1 -Interactive`。默认启动独立的持久化演示。首次登录与本地 Ollama 配置见[个人版指南](docs/PERSONAL.md)。
 

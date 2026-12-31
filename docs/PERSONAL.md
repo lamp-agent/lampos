@@ -101,7 +101,7 @@ encryption material. A fresh checkout
 with missing profile metadata refuses to replace passwords on existing
 volumes. Restore the matching file or choose another profile. Rebuilding
 images does not migrate an existing database. For a version 0030 or 0034 database,
-follow the [0041 upgrade guide](UPGRADE_0041.md) before starting this release.
+follow the [0042 upgrade guide](UPGRADE_0042.md) before starting this release.
 
 For a profile that used MinIO, keep its original configuration and volumes.
 The launcher accepts local media profiles only. Use a new profile name to try

@@ -7,7 +7,7 @@ snapshot of the counts. Customer messages, live event payloads, tool output,
 participant IDs and room IDs stay out of the training cases and the
 architect's feedback input.
 
-Use the [PostgreSQL deployment](UPGRADE_0041.md) with a scheduler, a Runtime
+Use the [PostgreSQL deployment](UPGRADE_0042.md) with a scheduler, a Runtime
 and `lamp-evolved`. The app backend uses the Gateway under `/v1/agent-api`.
 The creator can use the same prefix with a personal bearer token or the
 authenticated `/bff/v1` routes in Evolution Lab.
@@ -301,7 +301,7 @@ If only briefing evidence is missing, it stops with
 `briefing_feedback_not_reproduced`. Check `diagnosis_summary` and
 publish new synthetic cases. The original votes stay consumed.
 
-Use the [0041 maintenance window](UPGRADE_0041.md). Upgrade all campaign
+Use the [schema upgrade guide](UPGRADE_0042.md). Upgrade all campaign
 readers, workers and rollout verifiers before restarting the scheduler. Existing campaigns keep their original rules.
 
 ## Verify business outcomes
@@ -311,7 +311,7 @@ in the pinned suite enables this gate for **every enrolled human conversation
 run in both arms** of a business canary. This includes ordinary questions
 in mixed suites. Personal trials and suites without a state check keep the
 previous rules. Deploy compatible readers and workers before publishing
-these cases. The existing 0041 schema supports the new receipts.
+these cases. The 0042 schema stores receipts in the existing run journal.
 
 Reconcile the order, inventory and notification records on the application
 server. Use the same app key, user and initiating human actor to send

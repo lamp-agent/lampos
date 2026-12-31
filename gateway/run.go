@@ -97,6 +97,10 @@ func RuntimeMain(args []string) int {
 }
 
 func mainWithRoles(args []string, fixedRoles string, start DevHandsStarter, app DevAppMount, evolution ...DevEvolutionStarter) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("LampOS v" + lifecycle.ReleaseVersion)
+		return 0
+	}
 	ctx, stop := lifecycle.ProcessContext()
 	defer stop()
 	telemetry.InstallLogging()
