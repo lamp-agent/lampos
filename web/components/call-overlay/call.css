@@ -485,8 +485,84 @@ dialog.call-overlay::backdrop {
   display: grid;
   gap: 6px;
 }
-.voice-history-meta { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
-.voice-history-item p { font-size: 13.5px; color: var(--ink); line-height: 1.55; }
+.voice-history-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12.5px; }
+.voice-history-item p { font-size: 13.5px; color: var(--ink); line-height: 1.55; overflow-wrap: anywhere; }
+.voice-task-link { justify-self: start; margin-left: -8px; min-height: 36px; }
+.call-task {
+  width: min(540px, calc(100% - 24px));
+  max-height: min(88dvh, 860px);
+  margin: auto;
+  padding: 0;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: 0 24px 88px rgb(0 0 0 / 24%);
+  overflow-wrap: anywhere;
+}
+.call-task::backdrop { background: rgb(8 16 25 / 48%); }
+.call-task[open] { display: flex; flex-direction: column; }
+.call-task header, .call-task footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.call-task header {
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.call-task footer { justify-content: flex-end; }
+.call-task h2 { font-size: 17px; }
+.call-task h3, .call-task label { font-size: 13px; font-weight: 650; }
+.call-task-body {
+  padding: 18px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.call-task-body :is(label,section) { display: grid; gap: 6px; }
+.call-task-body :is(p,h3,blockquote) { margin: 0; }
+.call-task-body :is(input[type="text"],select,textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+.call-task-body textarea { resize: vertical; min-height: 90px; }
+.call-task-body .call-task-check { grid-template-columns: auto 1fr; gap: 10px; align-items: center; cursor: pointer; }
+.call-task-check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.call-task blockquote {
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border-radius: 10px;
+  white-space: pre-wrap;
+  max-height: 20dvh;
+  overflow: auto;
+}
+.call-task :is(small, code) { display: block; font-size: 12px; color: var(--sub); white-space: pre-wrap; }
+.call-task-summary h3:not(:first-child) { margin-top: 6px; }
+.call-task-scope { padding: 12px 14px; background: var(--accent-bg); border-radius: 12px; }
+.call-task-status h3, .call-task-scope h3 { color: var(--accent); }
+.call-task-status summary { cursor: pointer; font-weight: 600; }
+.call-task-status details small { margin-top: 6px; font-weight: 600; }
+@media (max-width: 540px) {
+  .call-task header { padding: 12px 14px; }
+  .call-task-body { padding: 14px; }
+  .call-task-body :is(select,textarea,input[type="text"]) { font-size: 16px; }
+  .call-task :is(button,select) { min-height: 44px; }
+  .call-task footer button { flex: auto; }
+}
 
 .turn-source { margin-left: 4px; color: var(--accent); font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 99px; background: var(--accent-bg); }
 .turn-media { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }

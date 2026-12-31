@@ -565,7 +565,10 @@ export function DotStage() {
           <Fleet onSession={choose} onDock={() => setDock(true)} />
         ) : view === "voice" ? (
           <VoiceStudio
+            key={JSON.stringify([me.user.tenant_id, me.user.id, me.primary_session.id])}
             me={me}
+            taskRooms={personal ? [selected, ...tasks] : undefined}
+            onOpenTask={activate}
             onDock={() => setDock(true)}
             onOpenChat={() => void openKnown(me.primary_session)}
             onRefresh={refresh}

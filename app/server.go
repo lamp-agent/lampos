@@ -217,6 +217,26 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 	// verifies the single-use state and proof cookie bound to the owner.
 	routes.Handle("GET /bff/v1/connectors/{provider}/callback", proxy)
 	routes.Handle("POST /bff/v1/sessions/{sid}/runs/{run}/previews/{preview}/open", proxy)
+	// Call handoffs are personal. Never exchange an application key or
+	// accept mixed credentials. Gateway verifies the subject of the bearer.
+	for _, route := range []string{
+		"POST /bff/v1/call-handoffs/preview", "POST /bff/v1/call-handoffs/confirm",
+		"GET /bff/v1/runs/{run_id}/call-handoff",
+	} {
+		routes.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			if !hasBearer(r.Header) {
+				problem(w, http.StatusUnauthorized, "owner_credentials_required")
+				return
+			}
+			for _, name := range appCredentialHeaders {
+				if len(r.Header.Values(name)) != 0 {
+					problem(w, http.StatusUnauthorized, "owner_credentials_required")
+					return
+				}
+			}
+			proxy.ServeHTTP(w, r)
+		})
+	}
 	ownerProxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !hasBearer(r.Header) && len(r.Header.Values("X-Lamp-App-Key")) != 1 {
 			problem(w, http.StatusUnauthorized, "owner_credentials_required")
@@ -489,7 +509,7 @@ func upstreamPath(p string) string {
 			if p == "/auth/token" {
 				return "/v1/agent-api" + p
 			}
-		case "specialists", "agents", "developer", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "inbox", "triggers", "channels", "skills":
+		case "call-handoffs", "specialists", "agents", "developer", "runs", "edge", "mission-control", "canvases", "plugins", "mcp", "memory", "inbox", "triggers", "channels", "skills":
 			return "/v1/agent-api" + p
 		case "me":
 			if len(parts) > 1 && parts[1] == "agents" {
@@ -531,6 +551,8 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			limit = 0
 		case p == "eval/runs":
 			limit = 8 << 20
+		case parts[0] == "call-handoffs":
+			limit = 32 << 10
 		case len(parts) == 3 && (parts[2] == "messages" || parts[2] == "queue"):
 			limit = 256 << 10
 		}

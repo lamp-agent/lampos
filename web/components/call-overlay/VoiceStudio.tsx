@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, type HistoryEvent, type Me } from "../../lib/gateway";
+import { api, errorMessage, type HistoryEvent, type Me, type Session } from "../../lib/gateway";
+import { callRunHints, savedFinal, taskTargets, type ViewedRoom } from "../../lib/call-handoff";
+import { CallHandoff } from "./CallHandoff";
 import { Icon } from "../workbench/Symbol";
 import { LumiField } from "../lumi/LumiField";
 import { CallStageContent } from "./CallControls";
@@ -111,11 +113,15 @@ function createSyntheticVideoStream(kind: "camera" | "screen"): MediaStream | nu
 
 export function VoiceStudio({
   me,
+  taskRooms,
+  onOpenTask,
   onDock,
   onOpenChat,
   onRefresh,
 }: {
   me: Me;
+  taskRooms?: Session[];
+  onOpenTask: (room: Session, seq?: number) => void;
   onDock: () => void;
   onOpenChat: () => void;
   onRefresh: () => void;
@@ -126,6 +132,9 @@ export function VoiceStudio({
   const [elapsed, setElapsed] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
+  const [source, setSource] = useState<ViewedRoom>();
+  const [choice, setChoice] = useState<HistoryEvent>();
+  const [hints, setHints] = useState(new Map<string, string>());
   const [historyError, setHistoryError] = useState("");
   const [engine, setEngine] = useState<{ transport?: CallTransport; status: string }>({ status: "Checking voice pipeline…" });
   const call = useRef<BrowserCall | null>(null);
@@ -152,19 +161,26 @@ export function VoiceStudio({
   }, []);
 
   useEffect(() => {
+    if (view) return;
     const c = new AbortController();
-    void api<HistoryEvent[]>(
-      "/sessions/" + encodeURIComponent(me.primary_session.id) + "/events",
-      { signal: c.signal },
-    )
-      .then((rows) => {
-        if (!c.signal.aborted && Array.isArray(rows)) {
-          setHistory(rows.filter((e) => e.modality === "AUDIO_CALL" || e.modality === "VIDEO_CALL").slice(-10).reverse());
-        }
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) setHistoryError(errorMessage(e));
-      });
+    const path = "/sessions/" + encodeURIComponent(me.primary_session.id);
+    const options = { signal: c.signal, redirect: "error" } as const;
+    setHistoryError("");
+    setSource(undefined);
+    setHistory([]);
+    setChoice(undefined);
+    void (async () => {
+      const current = await api<ViewedRoom>(path, options);
+      const after = Math.max(0, (current.active_head_seq_no ?? 0) - 200);
+      const rows = await api<HistoryEvent[]>(path + "/events?limit=200&after_seq=" + after, options);
+      if (c.signal.aborted || !Array.isArray(rows)) return;
+      setHistory(rows.filter(e => e.session_id === me.primary_session.id &&
+        (e.modality === "AUDIO_CALL" || e.modality === "VIDEO_CALL")).slice(-10).reverse());
+      setSource(current);
+      setHints(callRunHints(me.primary_session.id));
+    })().catch(e => {
+      if (!c.signal.aborted) setHistoryError(errorMessage(e));
+    });
     return () => c.abort();
   }, [me.primary_session.id, view === null]);
 
@@ -190,6 +206,10 @@ export function VoiceStudio({
     },
     [],
   );
+
+  const personalSource = !view && !demoMode && taskRooms ? source : undefined;
+  const targets = personalSource && taskRooms ? taskTargets(me, [personalSource, ...taskRooms]) : [];
+  const zh = typeof navigator !== "undefined" && /^zh/i.test(navigator.language);
 
   function startRealCall(mode: "voice" | "video" | "screen") {
     if (call.current) return;
@@ -368,7 +388,7 @@ export function VoiceStudio({
           {!history.length && !historyError && (
             <div className="voice-history-empty">
               <Icon name="phone" size={24} />
-              <p>When you save calls to chat, the latest ten turns will appear here.</p>
+              <p>When you save a call to chat, its recent turns appear here.</p>
             </div>
           )}
           <div className="voice-history-list">
@@ -385,6 +405,11 @@ export function VoiceStudio({
                   )}
                 </div>
                 {event.text && <p>{event.text}</p>}
+                {personalSource && savedFinal(me, personalSource, event) && (targets.length > 0 || hints.has(event.id)) && (
+                  <button type="button" className="text-btn voice-task-link" onClick={() => setChoice(event)}>
+                    {hints.has(event.id) ? (zh ? "查看任务" : "View task") : (zh ? "创建任务" : "Create task")}
+                  </button>
+                )}
                 {event.media?.map((item) =>
                   event.call ? (
                     <CallMedia key={item.uri} session={me.primary_session.id} event={event} item={item} />
@@ -395,6 +420,12 @@ export function VoiceStudio({
           </div>
         </section>
       </div>
+
+      {personalSource && choice && savedFinal(me, personalSource, choice) && (
+        <CallHandoff me={me} source={personalSource} event={choice} targets={targets} zh={zh}
+          hint={hints.get(choice.id)} onClose={() => setChoice(undefined)} onOpen={onOpenTask}
+          onRun={id => setHints(callRunHints(personalSource.id, [choice.id, id]))} />
+      )}
 
       <dialog
         ref={dialog}

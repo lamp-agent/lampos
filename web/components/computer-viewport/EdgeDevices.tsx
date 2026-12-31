@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, jsonBody } from "../../lib/gateway";
+import type { EdgeDevice as Device, EdgeMount as Mount, EdgeTarget as Target } from "../../lib/edge";
 import { Icon } from "../workbench/Symbol";
 
 interface PairInfo { device_name: string; os_arch: string; key_fingerprint: string; expires_at: string }
-interface Mount { mount_id: string; device_id: string; alias: string; root_path_display: string; exec_policy: string; capabilities?: { read: boolean; write?: boolean; exec?: boolean; preview_ports?: number[] }; status: string; online: boolean }
-interface Device { device_id: string; device_name: string; os_arch: string; status: string; online: boolean; last_seen_at?: string; mounts: Mount[] | null }
-interface Target { target_edge_device_id?: string; target_mount_id?: string }
 
 function mountAccess(mount: Mount): string | null {
   if (mount.exec_policy === "READ_ONLY") return "Read-only";

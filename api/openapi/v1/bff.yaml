@@ -7,6 +7,12 @@ servers:
   - url: /bff/v1
 security: [{bearer: []}]
 paths:
+  '/call-handoffs/preview':
+    $ref: './agent-api.yaml#/paths/~1call-handoffs~1preview'
+  '/call-handoffs/confirm':
+    $ref: './agent-api.yaml#/paths/~1call-handoffs~1confirm'
+  '/runs/{run_id}/call-handoff':
+    $ref: './agent-api.yaml#/paths/~1runs~1%7Brun_id%7D~1call-handoff'
   '/inbox':
     $ref: './agent-api.yaml#/paths/~1inbox'
   '/inbox/metrics':
