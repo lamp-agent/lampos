@@ -400,12 +400,23 @@ func mergeRecall(ctx context.Context, facts, graph []rankedMemory, q Query) []ra
 		if i, ok := byID[edge.sourceID]; ok {
 			fact := &facts[i]
 			fact.ppr = max(fact.ppr, edge.ppr)
-			if !q.IncludeSupersededHistory && fact.Fact == edge.Fact && fact.Scope == edge.Scope && fact.AgentID == edge.AgentID {
+			// Only phrases present in the query and matched against current,
+			// authorized entity metadata can support a name in local ranking.
+			if edge.aliases != "" && len(fact.aliases)+len(edge.aliases) < 1024 {
+				fact.aliases += " " + edge.aliases
+			}
+			// Historical edges can have independent validity. Collapse the
+			// live edge only when its source also covers the same interval.
+			sameLiveInterval := fact.SupersededAt == nil && edge.InvalidatedAt == nil && edge.ValidTo == nil &&
+				fact.ValidFrom.Equal(edge.ValidFrom) && fact.IngestedAt != nil && edge.IngestedAt != nil &&
+				fact.IngestedAt.Equal(*edge.IngestedAt)
+			if (!q.IncludeSupersededHistory || sameLiveInterval) && fact.Fact == edge.Fact && fact.Scope == edge.Scope && fact.AgentID == edge.AgentID {
 				continue
 			}
 		}
 		facts = append(facts, edge)
 	}
+	facts = focusMatches(facts, q)
 	rerank(ctx, facts, q)
 	n := min(q.Limit, len(facts))
 	results := facts[:n:n]

@@ -9,17 +9,24 @@ import (
 	"github.com/lamp-agent/lampos/harness"
 )
 
-// ResolveRelativeRange interprets a calendar phrase in the given IANA zone.
-// The caller supplies the reference instant so retried runs keep the same range.
-func ResolveRelativeRange(axis, period, timezone string, now time.Time) (*harness.MemoryRange, error) {
+func memoryLocation(timezone string) (*time.Location, error) {
 	// Require an explicit geographic zone or UTC. Local depends on the host,
 	// and bare abbreviations such as CST are ambiguous across countries.
-	if now.IsZero() || len(period) > 64 || len(timezone) > 64 ||
+	if len(timezone) > 64 ||
 		(timezone != "UTC" && !strings.Contains(timezone, "/")) ||
 		strings.HasPrefix(timezone, "right/") || strings.HasPrefix(timezone, "posix/") {
 		return nil, api.ErrInvalid
 	}
-	loc, err := time.LoadLocation(timezone)
+	return time.LoadLocation(timezone)
+}
+
+// ResolveRelativeRange interprets a calendar phrase in the given IANA zone.
+// The caller supplies the reference instant so retried runs keep the same range.
+func ResolveRelativeRange(axis, period, timezone string, now time.Time) (*harness.MemoryRange, error) {
+	if now.IsZero() || len(period) > 64 {
+		return nil, api.ErrInvalid
+	}
+	loc, err := memoryLocation(timezone)
 	if err != nil {
 		return nil, api.ErrInvalid
 	}

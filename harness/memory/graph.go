@@ -61,6 +61,7 @@ const graphNeighborhood = `WITH owner AS (` + authorized + ` AND s.dot_id=$10),
  ),
  seed_matches AS (
    SELECT m.id, (m.normalized_name=ANY($7::text[]) OR m.normalized_aliases && $7::text[]) AS exact,
+     array_to_string(ARRAY(SELECT alias FROM unnest(m.normalized_aliases) alias WHERE alias=ANY($7::text[]) LIMIT 16),' ') AS aliases,
      ts_rank_cd(to_tsvector('simple', m.canonical_name || ' ' || m.summary), terms.q) AS rank
    FROM seed_entities m CROSS JOIN terms
    WHERE
@@ -114,7 +115,9 @@ const graphNeighborhood = `WITH owner AS (` + authorized + ` AND s.dot_id=$10),
    coalesce((SELECT successor.id::text FROM visible_edges successor WHERE successor.id=edges.superseded_by_id),''),
    coalesce(source_memory_id::text,''),coalesce(source_session_id::text,''),
    EXISTS(SELECT 1 FROM seeds WHERE seeds.id=edges.source_entity_id),
-   EXISTS(SELECT 1 FROM seeds WHERE seeds.id=edges.target_entity_id)
+   EXISTS(SELECT 1 FROM seeds WHERE seeds.id=edges.target_entity_id),
+   coalesce((SELECT string_agg(aliases,' ' ORDER BY id) FROM seed_matches
+             WHERE id IN (edges.source_entity_id,edges.target_entity_id) AND aliases<>''),'')
  FROM edges ORDER BY hop,invalidated_at DESC NULLS FIRST,weight DESC,id LIMIT 512`
 
 type graphEdge struct {
@@ -126,6 +129,7 @@ type graphEdge struct {
 	targetWeight float64
 	sourceSeed   bool
 	targetSeed   bool
+	aliases      string
 }
 
 type rankedMemory struct {
@@ -135,6 +139,7 @@ type rankedMemory struct {
 	sourceID string
 	vector   float64
 	ppr      float64
+	aliases  string
 	score    float64
 }
 
@@ -204,7 +209,7 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 		var sourceID string
 		if err := rows.Scan(&m.ID, &m.Scope, &m.AgentID, &e.sourceID, &e.targetID, &m.Fact, &e.weight,
 			&e.sourceWeight, &e.targetWeight, &m.ValidFrom, &m.ValidTo, &ingested, &m.InvalidatedAt,
-			&m.SupersededByID, &sourceID, &m.SourceSessionID, &e.sourceSeed, &e.targetSeed); err != nil {
+			&m.SupersededByID, &sourceID, &m.SourceSessionID, &e.sourceSeed, &e.targetSeed, &e.aliases); err != nil {
 			return nil, err
 		}
 		m.IngestedAt = &ingested
@@ -219,7 +224,7 @@ func recallGraph(ctx context.Context, tx *sql.Tx, s harness.Session, global bool
 	for pos, match := range rankGraph(edges) {
 		i := match.index
 		e := edges[i]
-		ranked = append(ranked, rankedMemory{Memory: e.memory, rrf: reciprocalRank(pos + 1), sourceID: sourceIDs[i], ppr: match.score})
+		ranked = append(ranked, rankedMemory{Memory: e.memory, rrf: reciprocalRank(pos + 1), sourceID: sourceIDs[i], ppr: match.score, aliases: e.aliases})
 	}
 	return ranked, nil
 }

@@ -180,7 +180,7 @@ func (h *DynamicHarness) prepareModelInput(ctx context.Context, session harness.
 		},
 		Recall: func(c context.Context) error {
 			var err error
-			messages, err = h.recallModelMemory(c, session, messages, p)
+			messages, err = h.recallModelMemory(c, session, messages, p, durable)
 			return err
 		},
 		PinTail: func(c context.Context) error {
@@ -213,11 +213,16 @@ func (h *DynamicHarness) prepareModelInput(ctx context.Context, session harness.
 	return h.projectInput(ctx, session, messages, state, p, defs, nil)
 }
 
-func (h *DynamicHarness) recallModelMemory(ctx context.Context, session harness.Session, messages []providers.Message, p HarnessProfile) ([]providers.Message, error) {
+func (h *DynamicHarness) recallModelMemory(ctx context.Context, session harness.Session, messages []providers.Message, p HarnessProfile, durable *runStep) ([]providers.Message, error) {
 	if h.sessionMemory(session) != nil && (p.grants("search_memory") || p.grants("memory_search")) && canReadMemory(p) {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i].Role != api.User || messages[i].CacheBreakpoint {
 				continue
+			}
+			if h.cfg.TemporalMemory != nil {
+				if dated, ok := durable.ownerHistoryQuestion(ctx, session, messages[i]); ok {
+					return h.appendDatedMemory(ctx, session, p, messages, dated)
+				}
 			}
 			var topics []string
 			for _, part := range messages[i].Parts {

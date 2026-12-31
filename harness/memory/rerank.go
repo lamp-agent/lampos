@@ -71,6 +71,55 @@ func rankOrder(a, b rankedMemory) int {
 	return cmp.Or(cmp.Compare(b.score, a.score), b.ValidFrom.Compare(a.ValidFrom), strings.Compare(a.ID, b.ID))
 }
 
+// A project name is a useful expansion seed, but it is weak evidence for
+// a particular attribute. Avoid spending both lexical and graph rank on
+// unrelated matches when one assertion contains the whole multi-word topic.
+// Keep graph-only paths, procedures and explicit version chains. Semantic
+// and learned rerankers need to see their full candidate pool.
+func focusMatches(facts []rankedMemory, q Query) []rankedMemory {
+	if len(facts) < 2 || q.IncludeSupersededHistory && q.Range == nil || len(q.Embedding) > 0 || q.Reranker != nil || q.GraphText != "" {
+		return facts
+	}
+	terms := focusTerms(q.Text)
+	if len(terms) < 2 || len(terms) > 32 || strings.ContainsAny(q.Text, ",，、;/；") {
+		return facts
+	}
+	// Overlapping CJK n-grams from a single name are one clue.
+	words := strings.FieldsFunc(q.Text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(words) < 2 {
+		return facts
+	}
+	hits := make([]float64, len(facts))
+	best := 0.0
+	for i, f := range facts {
+		text := f.Fact
+		if f.aliases != "" {
+			text += " " + f.aliases
+		}
+		hits[i] = spanCoverage(terms, text)
+		best = max(best, hits[i])
+	}
+	if best == 0 {
+		return facts
+	}
+	selected := facts[:0]
+	for i, f := range facts {
+		if hits[i] > 0 && hits[i] < best && f.Kind != harness.MemoryProcedural && f.Kind != harness.MemoryGraph && f.SupersededAt == nil {
+			if best == 1 {
+				continue
+			}
+			// With partial coverage, keep the evidence but avoid double
+			// counting an entity match via graph fusion and PageRank.
+			if f.ppr > 0 {
+				f.rrf = min(f.rrf, reciprocalRank(1))
+				f.ppr = 0
+			}
+		}
+		selected = append(selected, f)
+	}
+	return selected
+}
+
 func rerank(ctx context.Context, facts []rankedMemory, q Query) {
 	terms := boundedTerms(q.Text)
 	for i := range facts {

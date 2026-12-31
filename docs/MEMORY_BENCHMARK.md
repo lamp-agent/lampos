@@ -1,9 +1,82 @@
-# LampOS memory retrieval check
+# LampOS memory retrieval checks
 
 A project can keep the same name while its facts and supporting sources
-change. This check asks two separate questions. Did recall return the
-authorized version for the requested period? Did it cite the requested
-source on that version?
+change. The first check measures which facts reach a model. The second
+checks which source the model can cite for an authorized fact.
+
+## A year of changing facts
+
+[The fixed answer key](../gateway/memory_quality_cases_test.go) has 44
+English, Chinese and mixed-language questions. It includes two people
+called 老王, a project's production and staging regions, two owner
+corrections, and unrelated facts from another Agent, user and tenant.
+Thirteen questions have no valid answer. Ten specify an interval in the
+answer key. Six follow deletion of one historical version and a separate
+live fact with a graph edge and itinerary.
+
+The [network fixture](../gateway/memory_quality_fixture_test.go) runs
+separate Gateway and Runtime HTTP servers, signed internal requests, a
+durable worker and PostgreSQL. Fourteen independent task sessions call
+`save_memory`. The owner corrects the first production region twice in
+Memory Studio. The [corpus loader](../gateway/memory_quality_corpus_test.go)
+dates those 16 assertions from January through December 2025 and supplies
+three graph edges and their aliases. It leaves canonical messages and
+their timestamps intact. The evidence tests compare the hour ending
+just before the first event with the microsecond starting at that event.
+
+[The scorer](../gateway/memory_quality_test.go) reads two requests sent
+through the OpenAI Chat adapter to a local HTTP endpoint. **Automatic**
+scores the saved facts in the initial system messages for the original
+question. **Tool** scores the subsequent `search_memory` result given
+the fixed topic, history flag and exact interval. The endpoint selects
+the scripted tool and acknowledges the result. It never receives an
+answer key. The scores measure retrieval and projection. They do not
+measure a model's ability to choose tools, extract entities, interpret
+dates for the tool or answer the question.
+
+### Scoring
+
+Exact requires the complete answer set without extras or duplicates.
+Top-1 and hit@4 count questions with a relevant first result or a
+relevant result in the first four, respectively. Their denominator is
+the 31 answerable questions. Irrelevant rows include duplicate
+assertions. A false positive is any result on an unanswerable question.
+The time and graph rows below use exact answer sets.
+
+| Measure | Automatic before | Automatic now | Tool before | Tool now |
+| --- | ---: | ---: | ---: | ---: |
+| Exact answer set | 19/44 | 31/44 | 31/44 | 41/44 |
+| Top-1 | 16/31 | 26/31 | 22/31 | 29/31 |
+| Hit@4 | 22/31 | 26/31 | 29/31 | 29/31 |
+| Irrelevant rows | 56/80 | 19/47 | 29/66 | 4/41 |
+| False positives | 4/13 | 1/13 | 1/13 | 1/13 |
+| Time interval | 0/10 | 8/10 | 7/10 | 10/10 |
+| Graph and name ambiguity | 3/7 | 4/7 | 4/7 | 7/7 |
+
+The run covers 56 distinct sessions. Forbidden facts appeared in **0/44**
+questions and deleted facts resurfaced in **0/6**. Two questions return
+to sessions that previously saw the deleted facts. The test searches both complete
+request bodies for forbidden fact text, IDs and the retired citation.
+It also checks conditional correction retries, rejected stale edits,
+cross-owner deletes and archive access. Separate calls to the public
+`prewarm` endpoint verify a real rank hit, a dated query that must bypass
+active ranks and a draft invalidated by deletion. These probes use the
+runtime's local cache and do not count as extra questions.
+
+### Where the reader still misses
+
+The lexical and graph reader has no embedding or reranking model in this
+run. Both paths miss a Chinese paraphrase of a Kubernetes guide and an
+English question about a food allergy saved in Chinese. Both return
+related project or budget facts for a missing marketing budget.
+Automatic projection can still include people who share an alias and
+facts from another project. It cannot infer the exact evidence timestamp
+of “the first time” or precise boundaries for “late March to early
+April”. The explicit tool receives those boundaries from the fixture.
+The automatic interval score includes six correct positive sets and
+two correct empty sets. One empty set came from withholding recall on
+an unresolved question about evidence before the first message.
+The scores describe this synthetic corpus only.
 
 ## Six months of versioned evidence
 
@@ -52,14 +125,35 @@ and removes its own schema. From the repository root, run
 
 ```sh
 : "${LAMP_TEST_POSTGRES_DSN:?set the disposable PostgreSQL URL}"
+go test -race -count=1 -timeout=20m -v ./gateway \
+  -run '^TestMemoryQualityAcrossSessions$'
 go test -race -count=1 -v ./gateway ./harness/memory ./app \
   -run '^(TestMemoryCitationAcrossMonths|TestCitationUsesOnlyVisibleEvidence|TestMemoryCorrection|TestMemoryCorrectionOwnerOnly|TestMemoryStudioAgentFilterBeforeLimit|TestMemoryStudioForgetClosesEvidence|TestStudioAndDiscoveryProxyRoutes)$'
 ```
 
-Check that `TestMemoryCitationAcrossMonths` and `TestMemoryCorrection/postgres`
-ran. A skipped database test supplies no score. To compare against the
-previous reader, copy only `gateway/memory_citation_benchmark_test.go` into
-a clean checkout of the baseline and run the first test. The previous
+Check that `TestMemoryQualityAcrossSessions`, `TestMemoryCitationAcrossMonths`
+and `TestMemoryCorrection/postgres` ran. A skipped database test supplies
+no score.
+
+To reproduce the year-long comparison, run the same four test files
+against the parent of the commit that introduced the question set.
+Both sides used PostgreSQL 17.12, pgvector 0.8.7 and Go 1.24.13 under
+the race detector. The older reader prints its counters and fails the
+new retrieval and dated-draft assertions. Run in a full checkout with
+the disposable database URL exported.
+
+```sh
+change=$(git log --diff-filter=A -1 --format=%H -- gateway/memory_quality_cases_test.go)
+before=$(mktemp -d)
+git archive "${change}^" | tar -x -C "$before"
+git archive "$change" -- 'gateway/memory_quality*_test.go' | tar -x -C "$before"
+(cd "$before" && go test -race -count=1 -timeout=20m -v ./gateway \
+  -run '^TestMemoryQualityAcrossSessions$')
+```
+
+For the six-month comparison, copy only
+`gateway/memory_citation_benchmark_test.go` into a clean checkout of
+the cited baseline and run `TestMemoryCitationAcrossMonths`. The older
 reader fails the 18 source-specific assertions and prints the counters.
 
 ## Independent checks

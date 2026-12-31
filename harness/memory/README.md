@@ -102,6 +102,29 @@ See the [six-month retrieval check](../../docs/MEMORY_BENCHMARK.md).
 
 ## Time ranges
 
+### Direct questions
+
+For a personal text turn on PostgreSQL, a direct question such as “Where was
+the office in April 2025?” or “2025年4月仓库在哪里？” can select past records
+before the first model call. An absolute month or day uses UTC unless you
+specify an IANA zone. For a relative period, include the zone in the
+question, as in “上周二提到的地址是什么 Asia/Shanghai？”.
+
+Automatic lookup accepts one completed day, week or month. It uses the
+original run timestamp, including after takeover. A question about when
+something was saved uses recording time. A question about what was said
+uses conversation evidence time. Other dated questions use validity time.
+The model receives the interval and at most four historical facts. A
+recognized but unresolved period leaves automatic recall empty so the
+model can ask for a date or use the explicit tool.
+
+Only the original question from the signed-in owner can select this
+path. Draft ranks, today's profile, undated episodes and past procedures
+stay out of that historical projection. Archived sessions cannot read
+memory. Forgetting still excludes the selected fact from every date.
+
+### Explicit search
+
 The `search_memory` and `memory_search` tools accept either `relative_range`
 or `time_range`. Sending both fails validation. Keep the topic in `query`.
 For “上周二决定了什么？” the model can use the owner's stated time zone and

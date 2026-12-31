@@ -73,8 +73,56 @@ func lexicalSpans(text string, query bool) []string {
 	return terms
 }
 
+// Normalize question phrasing for precision after recall. The index still
+// gets the literal CJK terms, including names that end in a particle.
+func focusTerms(text string) []string {
+	text = strings.TrimSpace(text)
+	if strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？") {
+		// CJK n-grams would otherwise attach a question tail to a topic
+		// (e.g. 仓库在哪里), denying a complete match even for the exact name.
+		body := strings.TrimRight(text, "?？")
+		for _, suffix := range []string{"在哪里", "在哪", "是什么", "是谁", "是哪个", "多少", "吗", "呢"} {
+			if topic, found := strings.CutSuffix(body, suffix); found && strings.TrimSpace(topic) != "" {
+				body = topic
+				break
+			}
+		}
+		fields := strings.Fields(body)
+		for i, word := range fields {
+			if i+1 < len(fields) && word != "的" {
+				word = strings.TrimSuffix(word, "的")
+			}
+			if i > 0 && word != "的" {
+				word = strings.TrimPrefix(word, "的")
+			}
+			fields[i] = word
+		}
+		text = strings.Join(fields, " ") + "?"
+	}
+	return boundedTerms(text)
+}
+
 func boundedTerms(text string) []string {
-	return LimitQueryTerms(QueryTerms(strings.ToLower(text)), 1024)
+	text = strings.TrimSpace(text)
+	question := strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？")
+	terms := LimitQueryTerms(QueryTerms(strings.ToLower(text)), 1024)
+	// A question like "Where is the guide?" must not recall every fact
+	// containing "is" or "the". Preserve literal phrase and name lookups.
+	if question {
+		var topic []string
+		for _, word := range terms {
+			switch word {
+			case "what", "where", "who", "which", "when", "how", "did", "do", "does",
+				"is", "was", "were", "are", "the", "an", "in", "at", "for", "of", "we", "our", "的":
+				continue
+			}
+			topic = append(topic, word)
+		}
+		if len(topic) > 0 {
+			return topic
+		}
+	}
+	return terms
 }
 
 // LimitQueryTerms bounds the number of lookups for large pasted documents.
