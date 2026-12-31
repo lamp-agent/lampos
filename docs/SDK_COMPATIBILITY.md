@@ -9,6 +9,8 @@ SDK `1.1.0`. LampOS v1.5 and v1.6 include SDK `1.2.0`. LampOS v1.7 adds
 calendar preparation and inbox metrics in SDK `1.3.0`. LampOS v1.8 adds
 memory corrections and recent answer references in SDK `1.4.0`.
 LampOS v1.9 adds call handoffs and file downloads in SDK `1.5.0`.
+LampOS v1.10 adds the creator's paginated [evolution history](BOUNDED_OPTIMIZATION.md)
+in SDK `1.6.0`. Omitting the history window preserves the previous list response.
 The checks build source from Git.
 
 ## Compatibility matrix

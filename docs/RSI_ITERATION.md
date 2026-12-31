@@ -283,7 +283,7 @@ instruction in `prompt`. Encode one synthetic JSON object as the
 Never include customer data or credentials. The configured model
 processes the synthetic event.
 
-Upgrade to [schema 0044](UPGRADE_0044.md) before publishing event cases.
+Upgrade to [schema 0045](UPGRADE_0045.md) before publishing event cases.
 Any stored suite version with an event case blocks a downgrade to 0038.
 For these cases the split uses the normalized instruction together with
 the [canonical event object](../api/evolution/agent_event.go). Two

@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-const PostgreSQLVersion = 44
+const PostgreSQLVersion = 45
 
 var ErrSchemaUnavailable = errors.New("database schema watermark unavailable")
 var ErrSchemaMismatch = errors.New("database schema differs from the binary")
@@ -197,6 +197,20 @@ SELECT m.version, COALESCE((pg_catalog.to_jsonb(m)->>'min_binary_version')::inte
         AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('prep_connection_id')) > 0
         AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('google_calendar_next_24h')) > 0
         AND pg_catalog.strpos(pg_catalog.pg_get_constraintdef(k.oid), pg_catalog.quote_literal('gmail_unread_counts')) > 0
+  ))
+  AND ($1<45 OR EXISTS (
+        SELECT FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+        JOIN pg_catalog.pg_am m ON m.oid=c.relam AND m.amname='btree'
+        WHERE i.indrelid=pg_catalog.to_regclass(format('%I.evolution_campaigns',current_schema()))
+          AND i.indexrelid=pg_catalog.to_regclass(format('%I.evolution_creator_history',current_schema()))
+          AND NOT i.indisunique AND i.indnkeyatts=4 AND i.indnatts=4
+          AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indoption::text='0 0 3 3'
+          AND i.indisvalid AND i.indisready AND i.indislive
+          AND pg_catalog.pg_get_indexdef(i.indexrelid,1,true)='user_id'
+          AND pg_catalog.pg_get_indexdef(i.indexrelid,2,true)='agent_id'
+          AND pg_catalog.pg_get_indexdef(i.indexrelid,3,true)='created_at'
+          AND pg_catalog.pg_get_indexdef(i.indexrelid,4,true)='id'
   ))
 FROM lamp_schema_version m WHERE m.id=1`
 	var observed, minimum int

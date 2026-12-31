@@ -319,6 +319,15 @@ jobs:
           PYTHONPATH=sdk/python python3 -m unittest discover -s examples/business-sdk -p 'test_*.py'
           python3 sdk/test_creator_stack.py
           make evolution-e2e
+      - name: Verify bounded guidance edits, promotion and rollback history
+        timeout-minutes: 15
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+          LAMP_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          python3 deploy/tests/bounded_optimization.py
+          python3 deploy/tests/evolution_history.py
       - name: Verify tool isolation, signed business calls, canary promotion and rollback across five services
         timeout-minutes: 15
         env:

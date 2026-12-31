@@ -234,7 +234,7 @@ func unsafePostgresDDL(version int, sql string) []string {
 }
 
 func TestPostgresDDLGuard(t *testing.T) {
-	for _, pair := range [][2]int{{42, 43}, {43, 42}, {43, 44}, {44, 43}} {
+	for _, pair := range [][2]int{{42, 43}, {43, 42}, {43, 44}, {44, 43}, {44, 45}, {45, 44}} {
 		from, to := pair[0], pair[1]
 		defaultFloor := fmt.Sprintf("ALTER TABLE lamp_schema_version ALTER COLUMN min_binary_version SET DEFAULT %d;", to-1)
 		step := fmt.Sprintf("UPDATE lamp_schema_version SET version=%d,min_binary_version=%d WHERE id=1 AND version=%d;", to, to-1, from)
