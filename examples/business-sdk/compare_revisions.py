@@ -129,6 +129,12 @@ def index_cases(job: EvalJob, agent: str) -> dict[str, EvalCaseResult]:
                 if (not expected or not count(early) or early > observed - matched
                         or tool_mismatch != (observed != expected or matched != expected)):
                     raise Incomparable("Inconsistent staged tool replay counters.")
+        outcome_error = row.get("error_code") == "business_outcome_mismatch"
+        if outcome_error or "state_matched" in row or "effects_matched" in row:
+            state, effects = row.get("state_matched"), row.get("effects_matched")
+            if (type(state) is not bool or type(effects) is not bool or "tool_calls_premature" not in row
+                    or outcome_error != (not tool_mismatch and not (state and effects))):
+                raise Incomparable("Inconsistent business outcome verdicts.")
         indexed[key] = row
     passed = sum(row["status"] == "PASSED" for row in rows)
     if (job["passed"], job["failed"]) != (passed, len(rows) - passed):
@@ -202,6 +208,9 @@ def compare(agent: str, baseline: EvalJob, candidate: EvalJob) -> dict:
         raise Incomparable("Staged tool coverage differs for a paired case.")
     if any(row.get("continuation_mode") != after[key].get("continuation_mode") for key, row in before.items()):
         raise Incomparable("Continuation mode differs or was reported for only one version of a paired case.")
+    outcomes = {key for key, row in before.items() if "state_matched" in row}
+    if outcomes != {key for key, row in after.items() if "state_matched" in row}:
+        raise Incomparable("Business outcome coverage differs for a paired case.")
     if any(row.get("checked_turns", []) != after[key].get("checked_turns", []) for key, row in before.items()):
         raise Incomparable("Intermediate turn coverage differs for a paired case.")
     schemas = {key for key, row in before.items() if "json_schema_matched" in row}
@@ -271,6 +280,17 @@ def compare(agent: str, baseline: EvalJob, candidate: EvalJob) -> dict:
             "total": len(staged), "fixed": len(old - new), "regressed": len(new - old),
             "unchanged": len(staged) - len(old ^ new),
         }
+    if outcomes:
+        # A correct final state can still come with duplicate notifications.
+        for field, name in (("state_matched", "business_state"), ("effects_matched", "business_effects")):
+            old = {key for key in outcomes if before[key][field]}
+            new = {key for key in outcomes if after[key][field]}
+            report["baseline"][field] = len(old)
+            report["candidate"][field] = len(new)
+            report[name] = {
+                "total": len(outcomes), "fixed": len(new - old), "regressed": len(old - new),
+                "unchanged": len(outcomes) - len(old ^ new),
+            }
     # A single proposal violates the constraint, regardless of the final
     # text grade. An ordinary case with no measurement contributes nothing.
     restraint = {key for key, row in before.items() if row.get("tool_calls_expected") == 0}
