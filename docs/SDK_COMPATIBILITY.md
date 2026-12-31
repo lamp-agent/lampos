@@ -13,6 +13,7 @@ SDK `1.1.0` and v1.5 includes `1.2.0`. The checks build source from Git.
 | --- | --- | --- | --- |
 | v1.3.0 and v1.4.0 Python | Current checkout | Personal, business and creator HTTP flows below | [Released SDK check](../sdk/test_compatibility.py) |
 | v1.3.0 and v1.4.0 TypeScript | Current checkout | Same flows, built from each original lockfile | [Released SDK check](../sdk/test_compatibility.py) |
+| Each pinned release ↔ checkout, within one language | Current checkout | Upgrade and rollback during a pending approval | [Python](../sdk/compat_handoff.py) and [TypeScript](../sdk/compat_handoff.mjs) |
 | Current Python and TypeScript | Same checkout | Shared OpenAPI requests and client tests against a local Gateway | [Contract suite](../sdk/test_contracts.py) |
 | Current Python and TypeScript | Same checkout, split services and PostgreSQL | Evaluation jobs, application rotation, feedback and evolution | [Creator suite](../sdk/test_creator_stack.py) |
 | New clients | Older Gateway | Keep new features disabled until the service upgrade finishes. | No automated gate |
@@ -33,6 +34,27 @@ The released-client check uses temporary storage. The PostgreSQL-only
 sections of the creator tests run separately with the current SDKs.
 A call ticket covers admission only. Media transport needs its own tests.
 
+## Changing SDK versions during an approval
+
+For each pinned tag, both languages run the same scenario twice. First the
+released SDK submits the request and the checkout SDK takes over. Then the
+checkout SDK starts a fresh run and the released SDK takes over. The Gateway
+stays on the checkout build. This tests a client rollback only.
+
+1. The first client stops at a canvas approval and saves its stream cursor.
+   A second client signs in independently as the same user. Retrying the
+   message must return the same run. A different message under the same
+   key must return 409.
+2. A different user cannot approve the edit (404). The owner edits and
+   approves the draft, then resumes from the first client's cursor. The
+   stream must advance, resolve the same interaction and tool call, report
+   one canvas creation and finish successfully.
+3. The first client retries the identical approval and attempts to replace
+   it with a rejection (409). It checks the completed run, user and assistant
+   messages and a single tool result in history. It then selects the edited
+   line at revision 1. The Gateway must reject the original text (400) and
+   accept the approved content.
+
 ## Run the upgrade check
 
 Use Git, Go from [go.mod](../go.mod), Python 3.12 and Node.js 24 with npm.
@@ -44,15 +66,25 @@ python -m pip install -r sdk/requirements-test.txt
 python sdk/test_compatibility.py
 ```
 
-The fetch is optional if both tags are already local. The script verifies
-each tag against its pinned commit before running the archived code.
+The fetch is optional if both tags are already local. Use a Git checkout
+with the selected tags. A source archive cannot establish the baseline.
+The script verifies each tag against its pinned commit before running the
+archived code.
 Use `--baseline v1.4.0` to check just one release.
 It extracts both SDKs, their tests and fixtures to a temporary directory,
 runs Python without installed site packages and builds TypeScript with
-`npm ci` and the pinned compiler. It requires three passing HTTP tests per
-language per release. A missing or mismatched tag, a skipped scenario or a failed
-request fails the check. To test an existing local build, supply
+`npm ci` and each build's pinned compiler. It compiles the working copy
+in a fresh directory, even when the package version matches a release.
+With dependencies cached, set `npm_config_offline=true` to keep npm offline.
+Each language must pass all three original HTTP tests and both handoffs
+per release. A missing or mismatched tag, a skipped scenario or a failed
+assertion fails the check. To test an existing local build, supply
 `--lampd /path/to/lampd`.
+
+For a new baseline, add the source tag and full release commit to
+`BASELINES` in [the check](../sdk/test_compatibility.py). Verify that the
+archived test names still select the required paths, run the full matrix
+and update the table and fetch command above.
 
 ## Enabling business outcomes
 

@@ -1,4 +1,4 @@
-"""Run released clients and their HTTP tests against this checkout's Gateway."""
+"""Exercise released clients and in-flight SDK upgrades against this checkout's Gateway."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from test_contracts import ROOT, gateway
+from test_contracts import ROOT, SDK, gateway
 
 
 # The package version alone cannot identify a released source tree.
@@ -48,9 +48,41 @@ def extract_clients(work: Path, tag_name: str, commit: str) -> Path:
     return work / "sdk"
 
 
+def build_typescript(ts: Path, env: dict[str, str]) -> Path:
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if not npm:
+        raise RuntimeError("Install Node.js and npm before running the SDK compatibility check")
+    subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--include=dev"],
+                   cwd=ts, env=env, check=True, timeout=120)
+    subprocess.run(["node", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
+                   cwd=ts, env=env, check=True, timeout=90)
+    return ts / "dist" / "index.js"
+
+
+def build_checkout(work: Path, env: dict[str, str]) -> Path:
+    # Compile the working copy without relying on its version, HEAD, or a stale dist/.
+    source, ts = SDK / "typescript", work / "checkout"
+    shutil.copytree(source / "src", ts / "src")
+    for name in ("package.json", "package-lock.json", "tsconfig.json"):
+        shutil.copyfile(source / name, ts / name)
+    return build_typescript(ts, env)
+
+
+def run_handoffs(sdk: Path, released: Path, current: Path, url: str, env: dict[str, str]) -> None:
+    commands = {
+        "Python": [sys.executable, "-I", "-S", "-B", SDK / "compat_handoff.py", sdk / "python", SDK / "python"],
+        "TypeScript": ["node", SDK / "compat_handoff.mjs", released, current],
+    }
+    for language, command in commands.items():
+        result = subprocess.run([*command, url], cwd=sdk, env=env, stdout=subprocess.PIPE, text=True,
+                                timeout=90, check=True)
+        if result.stdout.splitlines() != ["handoff upgrade", "handoff rollback"]:
+            raise AssertionError(f"Missing {language} upgrade or rollback evidence")
+        print(f"{language} SDK upgrade and rollback passed", flush=True)
+
+
 def run_clients(sdk: Path, url: str, fixture: dict[str, str], env: dict[str, str]) -> None:
-    env = {**env, **fixture, "LAMP_SDK_GATEWAY": url, "NO_PROXY": "localhost,127.0.0.1",
-           "no_proxy": "localhost,127.0.0.1"}
+    env = {**env, **fixture, "LAMP_SDK_GATEWAY": url}
     # -E and -S keep Python on the archived source and standard library.
     # Both suites can report a successful exit after skipping every live
     # case. Require positive evidence for all three paths in each language.
@@ -78,31 +110,33 @@ def main() -> None:
     parser.add_argument("--lampd", type=Path, help="Gateway binary to test, defaults to building ./cmd/lampd")
     parser.add_argument("--baseline", choices=BASELINES, help="Check one release. By default check all pinned tags.")
     args = parser.parse_args()
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True)
+    if root.returncode or not ROOT.samefile(root.stdout.strip()):
+        raise RuntimeError("The compatibility check requires a Git checkout with the selected release tags.")
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LAMP_", "SDK_", "OTEL_")) and k not in ("NODE_PATH", "NODE_OPTIONS")}
+    env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1"
     with tempfile.TemporaryDirectory(prefix="lampos-compat-") as directory:
         work = Path(directory)
+        clients = {}
+        for tag, commit in BASELINES.items():
+            if args.baseline and args.baseline != tag:
+                continue
+            (work / tag).mkdir()
+            clients[tag] = extract_clients(work / tag, tag, commit)
+        if not clients:
+            raise RuntimeError("No pinned release selected")
         binary = args.lampd
         if not binary:
             binary = work / ("lampd.exe" if os.name == "nt" else "lampd")
             subprocess.run(["go", "build", "-o", str(binary), "./cmd/lampd"], cwd=ROOT, check=True)
-        for tag_name, commit in BASELINES.items():
-            if args.baseline and args.baseline != tag_name:
-                continue
-            release = work / tag_name
-            release.mkdir()
-            sdk = extract_clients(release, tag_name, commit)
-            print(f"Testing released SDKs from {tag_name} ({commit})", flush=True)
-            npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-            if not npm:
-                raise RuntimeError("Install Node.js and npm before running the SDK compatibility check")
-            ts = sdk / "typescript"
-            subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--include=dev"],
-                           cwd=ts, env=env, check=True, timeout=120)
-            subprocess.run(["node", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
-                           cwd=ts, env=env, check=True, timeout=90)
-            with gateway(release, binary.resolve()) as (url, fixture):
+        current = build_checkout(work, env)
+        for tag, sdk in clients.items():
+            print(f"Testing released SDKs from {tag} ({BASELINES[tag]})", flush=True)
+            released = build_typescript(sdk / "typescript", env)
+            with gateway(work / tag, binary.resolve(), canvas_read=True) as (url, fixture):
                 run_clients(sdk, url, fixture, env)
+                run_handoffs(sdk, released, current, url, env)
 
 
 if __name__ == "__main__":

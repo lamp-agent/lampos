@@ -497,7 +497,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def gateway(tmp: Path, executable: Path):
+def gateway(tmp: Path, executable: Path, *, canvas_read: bool = False):
     with (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as model,
           http.server.HTTPServer(("127.0.0.1", 0), Receiver) as hooks):
         thread = threading.Thread(target=model.serve_forever, daemon=True)
@@ -517,6 +517,8 @@ def gateway(tmp: Path, executable: Path):
                                       "allowed_agent_ids": ["dot-default"], "webhook_url": receiver + "/callback",
                                       "webhook_signing_secret_env": "SDK_WEBHOOK_KEY"}]
             config["profiles"]["primary"]["tool_names"] = ["canvas_create"]
+            if canvas_read:
+                config["profiles"]["primary"]["tool_names"].append("canvas_read")
             providers = config["providers"]
             providers["endpoints"]["sdk"] = {
                 "protocol": "openai-chat", "model": "local-chat", "timeout": "10s", "max_concurrency": 4,
