@@ -51,3 +51,24 @@ LAMP_RUN_LOCAL_DISPATCH=1 LAMP_LOCAL_DISPATCH_MODEL=my-local-model \
 ```
 
 This mode replaces the decision rule with one local request per trial, eight in total. Reads, delegation and execution remain scripted. The request contains the same instructions and only the records visible at the decision step. The local model cannot call tools. A proposed dispatch is applied only to the trial's local register. Incorrect citations, malformed answers and unwanted writes count as failures. `LocalCalls` is a subset of `ModelCalls`. `LocalInputTokens` and `LocalOutputTokens` use provider receipts when supplied. Keep these runs separate from the scripted timings.
+
+### What happened with a small decision model?
+
+We used the [same local Qwen2.5 1.5B server](LONG_HORIZON.md#can-a-small-model-pick-the-right-sources) with the data seed `1703`. For each scenario, both strategies produced the same measured outcome and decision-token counts. The server did not constrain the output to a JSON schema.
+
+| Scenario | Single Agent | Swarm | Proof records per arm | Register writes per arm | Decision tokens in / out per arm |
+| --- | --- | --- | ---: | ---: | ---: |
+| Dispatch | Failed | Failed | 0/3 | 0 | 390 / 346 |
+| Hold | Failed | Failed | 0/3 | 0 | 390 / 337 |
+| Missing source | Failed | Failed | 0/2 | 0 | 296 / 200 |
+| Failed reader | Failed | Failed | 0/2 | 0 | 313 / 249 |
+
+None of the eight runs completed with a usable decision. Leaving the register untouched was the correct final state in three scenarios, but those cases still required a decision with evidence. The additional Agents did not help this reader. The result describes four orders with one set of weights and one decision prompt.
+
+```sh
+LAMP_RUN_LOCAL_DISPATCH=1 LAMP_LOCAL_DISPATCH_MODEL=survey-local \
+  LAMP_DISPATCH_SEED=1703 LAMP_LOCAL_DISPATCH_URL=http://127.0.0.1:35391/v1 \
+  go test -timeout 20m -count=1 -v -run '^TestLocalDispatchComparison$' ./internal/evalhost
+```
+
+Inspect all eight `dispatch_score` lines even when the test exits nonzero. `StateOK` covers the register. `Success` also requires the correct reply, source references and execution path.
