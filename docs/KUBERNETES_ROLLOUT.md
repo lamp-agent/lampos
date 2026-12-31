@@ -64,4 +64,17 @@ One node cannot demonstrate availability-zone failover. Inspect [workload placem
 
 The [original samples](evidence/kubernetes-rollout-baseline.txt) show one available Gateway, two under load and one after load stopped. The first upgrade returned 22 successful App readiness responses out of 23. A separate run recorded 20 of 22 during upgrade and 25 of 28 during rollback. All five errors in that run were HTTP 503 responses from App with `gateway_unavailable`. In the following direct checks Gateway was ready, and both Services had a ready endpoint and a terminating endpoint.
 
-These measurements precede the change to retire idle HTTP/1 connections at drain and the new rollout timing. A new acceptance run must pass both readiness and the normal BFF route without retries.
+These measurements precede the change to retire idle HTTP/1 connections at drain and the new rollout timing.
+
+## Results after the change
+
+On 2026-12-31 UTC, a [single-node rehearsal](evidence/kubernetes-rollout-keepalive.txt) on Linux amd64 under WSL2 ran the new chart and binaries. It used Go 1.24.13, Helm 3.18.6, kind 0.30.0, Kubernetes 1.32.8, kubectl 1.32.2 and Metrics Server 0.8.0. The Gateway scaled from one to two available pods under 5,016 requests and returned to one after traffic stopped. The disruption budget allowed 0, 1 and 0 voluntary disruptions respectively.
+
+| Transition | App readiness | BFF capabilities | Client connection reuses |
+| --- | ---: | ---: | ---: |
+| Upgrade | 51/51 | 51/51 | 50 |
+| Rollback | 50/50 | 50/50 | 49 |
+
+Neither probe retried a failed request. These are samples from a rolling replacement of the same binaries. They cover the connection from the test client to the Service proxy. They cannot establish zero downtime between samples or compatibility between different binary versions.
+
+The SHA-256 of the original LF-terminated sample file is `d184f032efb0503c3bef3532e4532b8130b90fdea1bd98b13db9e1d7b9d27d00`.

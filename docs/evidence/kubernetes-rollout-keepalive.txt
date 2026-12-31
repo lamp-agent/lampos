@@ -1,0 +1,26 @@
+Build the Gateway and App images
+Start the private node and import local images
+Provision Metrics Server and the restricted namespace
+Install the chart and verify pod security and readiness
+Check CPU scaling and disruption budgets
+CPU utilization pending, replicas 1 -> 0
+CPU utilization 50%, replicas 1 -> 1
+Observed 1 available gateways after 0 requests, PDB disruptions allowed 0
+CPU utilization 50%, replicas 1 -> 1
+CPU utilization 10%, replicas 1 -> 1
+CPU utilization 520%, replicas 1 -> 2
+CPU utilization 520%, replicas 2 -> 2
+Observed 2 available gateways after 5016 requests, PDB disruptions allowed 1
+CPU utilization 520%, replicas 2 -> 2
+CPU utilization 800%, replicas 2 -> 2
+CPU utilization 455%, replicas 2 -> 2
+CPU utilization 10%, replicas 2 -> 2
+CPU utilization 10%, replicas 2 -> 1
+CPU utilization 10%, replicas 1 -> 1
+Observed 1 available gateways after 0 requests, PDB disruptions allowed 0
+Upgrade both Deployments
+upgrade: ready 51/51, BFF 51/51, reused client connection 50 times
+Roll back both Deployments
+rollback: ready 50/50, BFF 50/50, reused client connection 49 times
+Uninstall the chart and remove the private node
+Helm install, restricted pods, HPA 1 -> 2 -> 1, upgrade, rollback, uninstall and node cleanup passed.
