@@ -22,6 +22,7 @@ BASELINES = {
     "v1.5.0": "b8f8de6dda9249e3d9505b79546294db409f26f8",
     "v1.6.0": "872d2e2bee9ff7b2c03cd45158a205ae2a3ee89b",
     "v1.7.0": "7a779643a412107eab1c4de09cf01ae3e87b9894",
+    "v1.7.1": "e7cd1bd89652a2e77541c066bc18ff9acb430cca",
 }
 PYTHON_TESTS = (
     "tests.test_client.TestLamposClient.test_live_gateway",
