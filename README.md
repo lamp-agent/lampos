@@ -87,7 +87,7 @@ The workbench loads a Three.js scene when you sign in, start a conversation or j
 
 ## Start a persistent workbench
 
-**Existing database?** Back up your data, apply [migration 0045](docs/UPGRADE_0045.md) and finish updating Gateway, Runtime and Scheduler before enabling calendar preparation or GitHub Actions alerts. [Reconcile an order after a lost acknowledgement](examples/order-ledger/README.md) to check your setup.
+**Existing database?** Back up your data and follow the [0045 upgrade guide](docs/UPGRADE_0045.md). Complete the offline worker rollout before [editing generated guidance](docs/BOUNDED_OPTIMIZATION.md). [Reconcile an order after a lost acknowledgement](examples/order-ledger/README.md) to check your setup.
 
 With local Docker and Compose 2.24+, double-click [LampOS.cmd](LampOS.cmd) on Windows or run `pwsh -File ./LampOS.ps1 -Interactive` to launch a persistent demo. See [Personal setup](docs/PERSONAL.md) for first sign-in and local Ollama.
 
@@ -110,7 +110,7 @@ Open [the workbench](http://127.0.0.1:3000), use handle `personal`, and paste th
 
 - For local Ollama, set `LAMP_CONFIG_FILE=./deploy/configs/lamp.ollama.yaml` with demo mode off. Make the configured model reachable from the container.
 - For another provider, start from a clean checkout with Go 1.24+ and run `go run ./cmd/lampd init --provider anthropic` **instead of copying** `.env.example`. This creates independent signing and encryption keys, `.env`, a persistent `lamp.compose.yaml` and a local memory-only `lamp.local.yaml`. Configure the selected API key in `.env` and run Compose. Use the ticket from that file. Other presets include `gemini`, `openai`, `ollama` and `loopback`.
-- Compose runs forward migrations on an empty volume automatically. For existing deployments, back up your database and apply pending [migrations](deploy/postgres/migrations/); additive releases keep an `N-1 / N` rolling binary window (`0045–0045`). See [checkpoint upgrades](docs/RUN_CHECKPOINTS.md).
+- Compose runs forward migrations on an empty volume automatically. For existing deployments, back up your database and apply pending [migrations](deploy/postgres/migrations/); additive releases keep an `N-1 / N` rolling binary window (`0044–0045`). See [checkpoint upgrades](docs/RUN_CHECKPOINTS.md).
 - The optional `voice`, `tracing`, and `search` profiles start infrastructure services configured in your deployment profile.
 
 ### Local UI fixture without Docker
