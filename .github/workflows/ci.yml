@@ -407,3 +407,20 @@ jobs:
           done
           "$RUNNER_TEMP/lamp-call-tests/bin/python" deploy/tests/phase5_call.py
           python3 deploy/tests/phase17_canvas_media.py
+      - name: Verify the spoken request, confirmed file read and downloaded sales briefs
+        timeout-minutes: 12
+        env:
+          LAMP_TEST_MINIO_IMAGE: lamp-phase5-minio:ci
+        run: |
+          set -euo pipefail
+          if ! ffmpeg -hide_banner -filters 2>/dev/null | grep ' flite ' >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -hide_banner -filters | grep ' flite '
+          py="$RUNNER_TEMP/lamp-call-tests/bin/python"
+          "$py" -m pip install -r examples/sales-brief/requirements.txt
+          "$py" -m unittest discover -s examples/sales-brief
+          "$py" examples/sales-brief/demo.py --approve-demo-read --seed 2026 --output "$RUNNER_TEMP/sales-brief"
+          test -s "$RUNNER_TEMP/sales-brief/index.html"
+          test -s "$RUNNER_TEMP/sales-brief/receipts.json"
