@@ -5,7 +5,9 @@ and which features require a coordinated rollout. Use the LampOS source
 tag to identify an SDK build. The [Python package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/python/pyproject.toml)
 and [TypeScript package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/typescript/package.json)
 in LampOS v1.3.0 both declare version `1.0.0`. LampOS v1.4 includes
-SDK `1.1.0`. LampOS v1.5 and v1.6 include SDK `1.2.0`. The checks build source from Git.
+SDK `1.1.0`. LampOS v1.5 and v1.6 include SDK `1.2.0`. LampOS v1.7 adds
+calendar preparation and inbox metrics in SDK `1.3.0`. The checks build
+source from Git.
 
 ## Compatibility matrix
 

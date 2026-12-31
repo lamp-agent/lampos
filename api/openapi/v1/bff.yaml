@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: lamp Consumer Application
-  version: 0.29.0
+  version: 0.30.0
   description: Consumer requests and resumable component events. A business backend can exchange its application key at /auth/token for a short-lived owner- and actor-bound bearer. A session view, its event sequence and hydrated cards belong to the authenticated application, owner, session and actor (ID and type). Raw application credentials belong on the business server.
 servers:
   - url: /bff/v1
