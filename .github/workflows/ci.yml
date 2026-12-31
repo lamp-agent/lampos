@@ -87,7 +87,7 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: web
@@ -100,7 +100,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: node --experimental-strip-types --test tests/connectors-callback.cjs tests/lumi-im.cjs tests/creator-followups.mjs tests/creator-signals.mjs tests/creator-tools.mjs
+      - run: node --experimental-strip-types --test tests/connectors-callback.cjs tests/lumi-im.cjs tests/*.mjs
       - run: npm run build
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -123,9 +123,19 @@ jobs:
           trap 'kill "$backend" "$web" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry-connrefused --retry 8 --max-time 15 "$LAMP_APP_URL/readyz" >/dev/null
           curl --fail --silent --show-error --retry-connrefused --retry 8 --max-time 15 "$LAMP_WORKBENCH_TEST_URL/" >/dev/null
-          for suite in lumi lumi-im interactive timeline timeline-live canvas prewarm memory-live automations-live pwa plugins evolution creator eval; do
+          for suite in lumi lumi-im interactive timeline timeline-live canvas prewarm memory-live automations-live inbox-entry inbox-activity calendar-prep pwa plugins evolution creator eval; do
             node "tests/$suite-browser.cjs"
           done
+      - name: Book a private preparation block through Chrome with disposable services
+        working-directory: .
+        env:
+          LAMP_TEST_CALENDAR_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/calendar-browser.log"
+          python3 deploy/tests/golden_services.py -- go test -count=1 -v -timeout=5m \
+            -run '^TestCalendarPrepBrowser$' ./gateway | tee "$log"
+          grep -q '^--- PASS: TestCalendarPrepBrowser ' "$log"
 
   go:
     runs-on: ubuntu-latest
@@ -221,6 +231,18 @@ jobs:
           go test -race -count=1 -v ./computer/edge/routing
           go test -race -count=1 -v ./pkg/crypto/envelope
           go test -race -count=1 -v ./pkg/outbox ./gateway -run '^(TestPostgresScopedEnvelopeCredentials|TestPostgresEnvelopeRotationPreservesPushGeneration|TestPostgresA2APushAtomicSignedDelivery|TestTenantAppPostgresEncryptedWebhook|TestTenantAppPostgresRevisionRotation)$'
+      - name: Check calendar decisions and signed repository notices through the Gateway
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/personal-inbox.log"
+          go test -p 1 -race -count=1 -v -timeout=10m ./gateway \
+            -run '^Test(CalendarPrepThroughAgentAPI|InboxMetricsAuthorizationAndWindow|ConnectorGitHub.*)$' | tee "$log"
+          for test in CalendarPrepThroughAgentAPI InboxMetricsAuthorizationAndWindow ConnectorGitHubSignedIssues ConnectorGitHubWorkflowFailures ConnectorGitHubPullRequests ConnectorGitHubPullRequestCompatibility; do
+            grep -q "^--- PASS: Test$test " "$log"
+          done
       - name: Check creator workflows, personal tools and replicated dispatch with real storage
         timeout-minutes: 8
         env:
