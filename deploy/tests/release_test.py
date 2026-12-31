@@ -16,6 +16,7 @@ sys.path.insert(0, str(DEPLOY))
 import release
 import publish_release as publish
 from release_oci_test import image
+from release_checks_test import ReleaseChecksTest  # Also exercised by the ordinary delivery CI job.
 
 
 class ReleaseTest(unittest.TestCase):
@@ -75,8 +76,8 @@ class ReleaseTest(unittest.TestCase):
         job = jobs["github-release"]
         stage = jobs["stage-images"]
         self.assertEqual(set(job["needs"]), {"metadata", "containers", "stage-images", "binaries", "chart"})
-        self.assertEqual(set(stage["needs"]), {"metadata", "containers"})
-        self.assertEqual(stage["permissions"], {"contents": "read", "packages": "write"})
+        self.assertEqual(set(stage["needs"]), {"metadata", "containers", "release-checks"})
+        self.assertEqual(stage["permissions"], {"actions": "read", "contents": "read", "packages": "write"})
         self.assertNotIn("publish_release.py", str(stage))
         self.assertIn("stage_images.py", str(stage))
         upload, = [s["with"] for s in jobs["containers"]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
@@ -94,7 +95,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("refs/tags/v", job["if"])
         self.assertFalse(job["concurrency"]["cancel-in-progress"])
         self.assertNotIn("github.ref", job["concurrency"]["group"])
-        self.assertEqual(job["permissions"], {"contents": "write", "packages": "write"})
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "write", "packages": "write"})
         installer, = [s for s in job["steps"] if s.get("uses", "").startswith("oras-project/setup-oras@")]
         self.assertRegex(installer["uses"], r"@[0-9a-f]{40}$")
         self.assertRegex(installer["with"]["checksum"], r"^[0-9a-f]{64}$")

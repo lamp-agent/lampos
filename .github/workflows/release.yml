@@ -137,11 +137,30 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  release-checks:
+    name: Require successful CI for the exact release commit
+    needs: [metadata]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify main and, for a tag, its own push runs
+        env:
+          RELEASE_COMMIT: ${{ needs.metadata.outputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I -B deploy/release_checks.py --wait
+
   stage-images:
     name: Stage verified OCI indexes without tags
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [metadata, containers]
+    needs: [metadata, containers, release-checks]
     permissions:
+      actions: read
       contents: read
       packages: write
     runs-on: ubuntu-24.04
@@ -158,6 +177,12 @@ jobs:
           url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
           checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
           token: ''
+      # A partial rerun can reuse the successful read-only job from an older attempt.
+      - name: Recheck CI before staging images
+        env:
+          RELEASE_COMMIT: ${{ needs.metadata.outputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I -B deploy/release_checks.py
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -205,6 +230,7 @@ jobs:
     needs: [metadata, binaries, containers, stage-images, chart]
     timeout-minutes: 35
     permissions:
+      actions: read
       contents: write
       packages: write
     concurrency:
@@ -244,6 +270,11 @@ jobs:
           checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
           token: ''
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Recheck CI after staging and before publication
+        env:
+          RELEASE_COMMIT: ${{ needs.metadata.outputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I -B deploy/release_checks.py
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
