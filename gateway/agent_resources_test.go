@@ -263,7 +263,7 @@ func TestAgentResourcePostgresMinIO(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := strings.Repeat("s", 32)
-	runtime := &service{roles: Roles{Harness: true}, repo: pg, runs: pg, artifacts: repo, objects: blobs, internalToken: key}
+	runtime := &service{roles: Roles{Harness: true}, repo: pg, agents: pg.AgentRegistry(), runs: pg, artifacts: repo, objects: blobs, internalToken: key}
 	rmux := http.NewServeMux()
 	runtime.mountBrain(rmux)
 	rpc := httptest.NewServer(rmux)
@@ -295,7 +295,11 @@ func TestAgentResourcePostgresMinIO(t *testing.T) {
 	for _, tc := range []struct {
 		mime string
 		data []byte
-	}{{"application/pdf", singlePagePDF()}, {"audio/wav", callWAV(bytes.Repeat([]byte{0x12, 0x34}, 240))}} {
+	}{
+		{"application/pdf", singlePagePDF()},
+		{"text/csv", bytes.Repeat([]byte("Paris,105\n"), 65000)},
+		{"audio/wav", callWAV(bytes.Repeat([]byte{0x12, 0x34}, 240))},
+	} {
 		t.Run(tc.mime, func(t *testing.T) {
 			w := req("POST", base, tc.mime, tc.data, "owner", 201)
 			var ref artifacts.Reference
@@ -308,12 +312,35 @@ func TestAgentResourcePostgresMinIO(t *testing.T) {
 			req("POST", base, tc.mime, tc.data, "foreign", 404)
 			req("GET", base+"/"+ref.ID, "", nil, "foreign", 404)
 			req("GET", base+"/"+ref.ID+"/access", "", nil, "foreign", 404)
+			download := base + "/" + ref.ID + "/download"
+			req("GET", download, "", nil, "foreign", 404)
+			if tc.mime == "audio/wav" {
+				// An uploaded WAV has no generation or archived call receipt.
+				req("GET", download, "", nil, "owner", 404)
+			} else {
+				w := req("GET", download, "", nil, "owner", 200)
+				if !bytes.Equal(w.Body.Bytes(), tc.data) || w.Header().Get("X-Lamp-Artifact-SHA256") != ref.SHA256 {
+					t.Fatal("owner download differs from the original")
+				}
+			}
 			if meta := req("GET", base+"/"+ref.ID, "", nil, "owner", 200); meta.Body.String() != w.Body.String() {
 				t.Fatal("read metadata differs")
 			}
 			access := req("GET", base+"/"+ref.ID+"/access", "", nil, "owner", 200)
 			var link artifactLink
-			if json.Unmarshal(access.Body.Bytes(), &link) != nil || !strings.Contains(link.URL, "X-Amz-Signature=") || time.Until(link.Expires) <= 0 {
+			if json.Unmarshal(access.Body.Bytes(), &link) != nil || time.Until(link.Expires) <= 0 {
+				t.Fatal("preview grant")
+			}
+			if tc.mime == "text/csv" {
+				if !strings.HasPrefix(link.URL, base+"/"+ref.ID+"/content?ticket=") {
+					t.Fatal("CSV preview should use the scoped gateway")
+				}
+				if got := req("GET", link.URL, "", nil, "owner", 200); !bytes.Equal(got.Body.Bytes(), tc.data) {
+					t.Fatal("CSV preview differs from the original")
+				}
+				return
+			}
+			if !strings.Contains(link.URL, "X-Amz-Signature=") {
 				t.Fatal("MinIO access grant")
 			}
 			for _, partial := range []bool{false, true} {
