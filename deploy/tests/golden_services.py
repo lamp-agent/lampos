@@ -122,7 +122,7 @@ def minio_image():
 
 
 @contextlib.contextmanager
-def services():
+def services(*, objects=True):
     tag = "lamp-golden-" + secrets.token_hex(6)
     private = {**os.environ, "POSTGRES_USER": "lamp_test", "POSTGRES_DB": "lamp_test",
                "POSTGRES_PASSWORD": secrets.token_hex(24), "MINIO_ROOT_USER": "lampfixture",
@@ -181,9 +181,14 @@ def services():
                            internal_ready=lambda cid: bool(docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "lamp_test", timeout=5)))
         _, vkaddr = start("cache", "valkey/valkey:8-alpine", 6379, (),
                           internal_ready=lambda cid: docker("exec", cid, "valkey-cli", "ping", timeout=5) == "PONG")
-        _, s3addr = start("objects", minio_image(), 9000, ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"), "server", "/data")
-        endpoint = "http://" + s3addr
-        create_bucket(endpoint, "lamp-golden", private["MINIO_ROOT_USER"], private["MINIO_ROOT_PASSWORD"])
+        storage = {}
+        if objects:
+            _, s3addr = start("objects", minio_image(), 9000, ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"), "server", "/data")
+            endpoint = "http://" + s3addr
+            create_bucket(endpoint, "lamp-golden", private["MINIO_ROOT_USER"], private["MINIO_ROOT_PASSWORD"])
+            storage = {"LAMP_TEST_S3_ENDPOINT": endpoint, "LAMP_TEST_S3_BUCKET": "lamp-golden",
+                       "LAMP_TEST_S3_REGION": "us-east-1", "LAMP_TEST_S3_ACCESS_KEY": private["MINIO_ROOT_USER"],
+                       "LAMP_TEST_S3_SECRET_KEY": private["MINIO_ROOT_PASSWORD"]}
 
         def sql(db, text):
             return docker("exec", "-i", pg, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "lamp_test",
@@ -196,9 +201,7 @@ def services():
         pgurl = f"postgres://lamp_test:{private['POSTGRES_PASSWORD']}@{pgaddr}"
         test = {"LAMP_TEST_POSTGRES_DSN": pgurl + "/lamp_test?sslmode=disable",
                 "LAMP_TEST_ARENA_SEPARATE_DSN": pgurl + "/lamp_arena?sslmode=disable",
-                "LAMP_TEST_PG_CONTAINER": pg, "LAMP_TEST_VALKEY_ADDR": vkaddr, "LAMP_TEST_S3_ENDPOINT": endpoint,
-                "LAMP_TEST_S3_BUCKET": "lamp-golden", "LAMP_TEST_S3_REGION": "us-east-1",
-                "LAMP_TEST_S3_ACCESS_KEY": private["MINIO_ROOT_USER"], "LAMP_TEST_S3_SECRET_KEY": private["MINIO_ROOT_PASSWORD"]}
+                "LAMP_TEST_PG_CONTAINER": pg, "LAMP_TEST_VALKEY_ADDR": vkaddr, **storage}
         yield test
 
 
