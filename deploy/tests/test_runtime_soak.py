@@ -72,6 +72,48 @@ def rechain(rows):
 
 
 class SoakTest(unittest.TestCase):
+    def test_status_is_a_prefix_until_the_final_record(self):
+        data = diagnostic()
+        rows = data.splitlines(keepends=True)
+        for length, expected in enumerate(("stack", "window", "window", "audit", "summary"), 1):
+            prefix = b"".join(rows[:length])
+            status = verify(io.BytesIO(prefix), status=True)
+            self.assertFalse(status["complete"] or status["qualified_72h"])
+            self.assertEqual(status["next_record"], expected)
+            self.assertEqual(status["windows"], min(2, max(0, length - 2)))
+            self.assertEqual(status["prefix_sha256"], hashlib.sha256(prefix).hexdigest())
+            self.assertNotIn("sha256", status)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                verify(io.BytesIO(prefix), allow_short=True)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                verify(io.BytesIO(prefix), status=True, expected_sha256=status["prefix_sha256"])
+        with self.assertRaisesRegex(ValueError, "72 hours"):
+            verify(io.BytesIO(data), status=True)
+        for bad in (b"", data[:-1], b"".join(rows[:2] + rows[3:]), data.replace(b'"batch":1', b'"batch":3')):
+            with self.assertRaises(ValueError):
+                verify(io.BytesIO(bad), status=True)
+
+    def test_status_aggregates_verified_windows_only(self):
+        data = diagnostic()
+        original = verify(io.BytesIO(data), allow_short=True)
+        details = verify(io.BytesIO(data), allow_short=True, status=True, expected_sha256=original["sha256"])
+        for key, value in original.items():
+            self.assertEqual(details[key], value)
+        self.assertTrue(details["complete"])
+        self.assertFalse(details["qualified_72h"])
+        self.assertEqual(details["per_worker_model_calls"], {"runtime-0": 6, "runtime-1": 4})
+        self.assertEqual(details["per_tenant"]["quiet"]["confirmed"], 2)
+        self.assertEqual(details["per_tenant"]["hot"]["confirmed"], 8)
+        self.assertEqual(details["sampled_wal_bytes"], 2)
+        self.assertEqual(details["sampled_service_cpu_s"], 2)
+        rows = list(map(json.loads, data.splitlines()))
+        rows[2]["per_tenant"]["quiet"]["end_to_end_ms"]["p99"] = 9
+        rows[3]["per_tenant"]["quiet"]["end_to_end_ms"]["p99"] = 2
+        rows[2]["sampled_peak"]["pg_clients"] = 15
+        details = verify(rechain(rows), allow_short=True, status=True)
+        self.assertEqual(details["per_tenant"]["quiet"]["max_window_p99_ms"], 9)
+        self.assertEqual(details["sampled_peak"]["pg_clients"], 15)
+
     def test_only_full_duration_qualifies(self):
         self.assertEqual(report.FULL_SECONDS, 259200)
         short = diagnostic()

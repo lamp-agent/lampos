@@ -89,6 +89,20 @@ python3 deploy/tests/verify_runtime_soak.py "$reports/soak.jsonl"
 
 The example uses 864 five-minute windows, 259,200 scheduled turns and five additional warm-up admissions. Each window has 240 busy and 60 quiet offers. The sample objective requires at least 95% of each tenant's replies within five seconds in **every** window. Change the profile before starting a new experiment. Compare matching rates, window sizes, limits, model delays, binary hashes and host allocations. The runner also accepts shorter durations, one to seven offers per second at 72 hours, and at most two million scheduled offers overall. Complete windows round the slot count up to a multiple of `--runs`.
 
+### Inspect a running measurement
+
+From another terminal, point `reports` at the same directory. Leave the original sender and witness connected.
+
+```sh
+python3 deploy/tests/verify_runtime_soak.py "$reports/soak.jsonl" --status
+```
+
+The command validates the chain up to the last complete record. An unfinished measurement exits with code 2 and reports `complete=false`, `qualified_72h=false` and the next expected record. A prefix digest identifies only the bytes seen so far. A stopped writer can also leave a valid prefix. Check that the window count advances. A partial line or a failed check exits with code 1. If the writer was appending a line, read the file again.
+
+Only a completed measurement with its final audit and summary can qualify. Use `--status --sha256 HEX` for a completed run with a separately recorded digest. For a finished diagnostic, include `--allow-short`. The usual verifier and the live witness always reject incomplete files.
+
+The report shows the lowest fraction within the time objective and the highest window P99 for each tenant. A maximum of window P99s is different from a percentile of all requests. Worker calls are totals, and resource peaks are maxima across observed samples. The CPU and WAL counters sum the sampled intervals within each window. They exclude setup and can miss work between samples.
+
 ### What a pass means
 
 - [The sender](../deploy/tests/runtime_capacity_soak.py) assigns every slot from one monotonic origin. It sends the next window while checking the previous window's callbacks and SQL rows. Boundaries never wait for an earlier reply. Pending receipts and verification work have finite limits. Exceeding them fails the run.

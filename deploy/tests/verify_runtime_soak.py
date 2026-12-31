@@ -245,8 +245,51 @@ class Journal:
         self.emit("summary", passed=passed and not self.failed, recovery=recovery, **totals)
 
 
-def verify(stream, allow_short=False, expected_sha256=None, watch=False):
+class WindowStats:
+    """A bounded view of accepted windows. Never feeds the qualification decision."""
+
+    def __init__(self):
+        self.per_tenant = {}
+        self.worker_calls = {}
+        self.peaks = {}
+        self.storage = {}
+        self.cpu_seconds = self.wal_bytes = 0
+
+    def observe(self, row):
+        if row["kind"] == "stack":
+            self.storage["initial_bytes"] = row["database_bytes"]
+        if row["kind"] != "window":
+            return
+        for name in TENANTS:
+            sample = row["per_tenant"][name]
+            cur = self.per_tenant.setdefault(name, dict(confirmed=0, worst_window_on_time=1, max_window_p99_ms=0))
+            cur["confirmed"] += sample["confirmed"]
+            cur["worst_window_on_time"] = min(cur["worst_window_on_time"], sample["within_slo_fraction"])
+            cur["max_window_p99_ms"] = max(cur["max_window_p99_ms"], sample["end_to_end_ms"]["p99"])
+        for name, count in row["per_worker_model_calls"].items():
+            self.worker_calls[name] = self.worker_calls.get(name, 0) + count
+        for name in ("pg_clients", "active_queries", "lock_waiters", "running", "queued", "outbox",
+                     "runtime_rss_bytes", "gateway_rss_bytes", "scheduler_rss_bytes", "runner_rss_bytes"):
+            value = row["sampled_peak"][name]
+            require(integer(value), "invalid peak sample")
+            self.peaks[name] = max(self.peaks.get(name, 0), value)
+        self.storage["last_window_bytes"] = row["database_bytes"]
+        free = row["volume_free_bytes"]
+        self.storage["min_window_free_bytes"] = min(self.storage.get("min_window_free_bytes", free), free)
+        self.cpu_seconds += row["service_cpu_s"]
+        self.wal_bytes += row["wal_bytes"]
+
+    def snapshot(self, proof):
+        return dict(complete=proof.next_kind is None, next_record=proof.next_kind,
+                    expected_windows=proof.batches, replicas=proof.replicas, slo_ms=proof.c["slo_ms"],
+                    per_tenant=self.per_tenant, per_worker_model_calls=self.worker_calls,
+                    sampled_peak=self.peaks, database=self.storage, sampled_wal_bytes=self.wal_bytes,
+                    sampled_service_cpu_s=round(self.cpu_seconds, 3))
+
+
+def verify(stream, allow_short=False, expected_sha256=None, watch=False, *, status=False):
     proof, previous, run_id, digest = Evidence(), ZERO, None, hashlib.sha256()
+    stats = WindowStats() if status else None
     started = None
     for index, line in enumerate(iter(lambda: stream.readline((1 << 20) + 1), b"")):
         require(len(line) <= 1 << 20 and line.endswith(b"\n"), "truncated or oversized record")
@@ -262,6 +305,8 @@ def verify(stream, allow_short=False, expected_sha256=None, watch=False):
         previous = row.pop("record_sha256")
         require(hashlib.sha256(encode(row)).hexdigest() == previous, "edited record")
         proof.accept(row)
+        if stats:
+            stats.observe(row)
         if watch and row["kind"] == "stack":
             started = time.monotonic_ns()
         if watch and row["kind"] == "window":
@@ -269,7 +314,11 @@ def verify(stream, allow_short=False, expected_sha256=None, watch=False):
             # can make a report early. Draining a window can make it late.
             behind = time.monotonic_ns() - started - proof.active
             require(-NS // 4 <= behind <= (proof.c["timeout"] + 30) * NS, "live arrival time disagrees")
-    require(proof.next_kind is None, "incomplete report")
+    if proof.next_kind is not None:
+        require(status and run_id is not None and not watch and expected_sha256 is None, "incomplete report")
+        return dict(stats.snapshot(proof), qualified_72h=False, windows=proof.batch,
+                    confirmed=proof.batch * proof.c["runs"], measured_seconds=round(proof.active / NS, 6),
+                    prefix_sha256=digest.hexdigest(), exercise_id=run_id)
     require(expected_sha256 is None or expected_sha256 == digest.hexdigest(), "file digest mismatch")
     result = proof.totals()
     require(result["qualified_72h"] or allow_short, "diagnostic run only, 72 hours required")
@@ -277,6 +326,8 @@ def verify(stream, allow_short=False, expected_sha256=None, watch=False):
         observed = time.monotonic_ns() - started
         require(not result["qualified_72h"] or observed >= FULL_SECONDS * NS, "live observation shorter than 72h")
         result["watched_seconds"] = round(observed / NS, 6)
+    if stats:
+        result.update(stats.snapshot(proof))
     return dict(result, sha256=digest.hexdigest(), exercise_id=run_id)
 
 
@@ -286,16 +337,19 @@ if __name__ == "__main__":
     parser.add_argument("--allow-short", action="store_true", help="check diagnostic windows without 72h qualification")
     parser.add_argument("--sha256", help="verify against a separately retained digest of the original JSONL file")
     parser.add_argument("--watch", action="store_true", help="check live arrival cadence using a second monotonic clock")
+    parser.add_argument("--status", action="store_true", help="report tenant and resource totals, exit 2 if unfinished")
     args = parser.parse_args()
     if args.watch and args.report != "-":
         parser.error("--watch requires a live pipe on stdin (-)")
     try:
         if args.report == "-":
-            result = verify(sys.stdin.buffer, args.allow_short, args.sha256, args.watch)
+            result = verify(sys.stdin.buffer, args.allow_short, args.sha256, args.watch, status=args.status)
         else:
             with open(args.report, "rb") as stream:
-                result = verify(stream, args.allow_short, args.sha256)
+                result = verify(stream, args.allow_short, args.sha256, status=args.status)
         print(encode(result).decode())
+        if args.status and not result["complete"]:
+            sys.exit(2)
     except (KeyError, IndexError, TypeError, AttributeError, OSError, OverflowError, ValueError) as exc:
         message = str(exc) if type(exc) is ValueError else type(exc).__name__
         sys.exit("Rejected soak report: " + message)
