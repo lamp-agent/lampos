@@ -4,6 +4,8 @@ A caller can review the original user transcript next to a proposed task, then s
 
 ## From Voice Studio
 
+In the built-in Loopback demo, the reply confirms that a task arrived. The demo does not read a file, send a message or perform the requested work. For a local example with a verified file read, run the [sales brief](../examples/sales-brief/README.md).
+
 1. Save a voice or video call to chat. After the call, open **Voice Studio → Recent conversations**. Choose **Create task** under one of your own saved turns. The list shows up to ten call turns from the latest 200 event positions. Live captions, unsaved calls and demo captions cannot start a task.
 2. Check the transcript. Choose your main chat, the personal chat you opened Voice Studio from, or an active independent task. Write the instructions separately. Only the signed-in owner's personal chats qualify.
 3. Device access starts off. If the destination already has an online, read-only workspace, you can opt in to one file by entering its relative path, such as `reports/sales.csv`. The workbench cannot pair a device or change the mount here.

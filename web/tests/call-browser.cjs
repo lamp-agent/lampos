@@ -113,11 +113,14 @@ async function handoff(page, event) {
   await task.getByText("Answer ready").waitFor();
   assert.equal(requests.length, 3, "reopening a receipt must be read-only");
   const path = "**/sessions/" + receipt.session_id + "/events?after_seq=" + (receipt.result_seq_no - 1) + "&limit=1";
+  const acknowledgment = "Call task received. This demo shows the handoff only. No file was read or message sent.";
   let injected = false;
   await page.route(path, async route => {
     const original = await route.fetch();
     const [row] = await original.json();
     assert.equal(row.id, receipt.result_event_id);
+    assert.equal(row.role, "assistant");
+    assert.equal(row.text, acknowledgment);
     injected = true;
     await route.fulfill({ response: original, json: [{...row, id: event.id}] });
   }, { times: 1 });
@@ -126,7 +129,9 @@ async function handoff(page, event) {
   assert(injected, "the request for the answer must encounter the stale row");
   await click("Refresh status");
   await click("View result");
-  await page.locator(".turn-block.located").filter({hasText: draft.text}).waitFor();
+  const located = page.locator(".turn-block.located").filter({hasText: acknowledgment});
+  await located.waitFor();
+  assert(!(await located.innerText()).includes("lamp_untrusted_data_"));
   assert.equal(requests.length, 3);
   console.log("Saved call, review, explicit confirmation, receipt and exact answer passed");
 }

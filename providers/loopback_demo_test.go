@@ -39,6 +39,32 @@ func launchStream(t *testing.T, q ChatRequest) ChatDelta {
 	return result
 }
 
+func TestLoopbackAcknowledgesCallWithoutEchoingPrivateInput(t *testing.T) {
+	for _, example := range []struct{ task, want string }{
+		{"/demo launch", "Call task received. This demo shows the handoff only. No file was read or message sent."},
+		{"给我写份会议记录", "已收到通话任务。本次演示只展示任务交接，没有读取文件或发送消息。"},
+	} {
+		req := launchRequest()
+		last := &req.Messages[0]
+		last.TrustLevel, last.UntrustedSource = api.UntrustedExternal, "call_handoff"
+		const boundary = "lamp_untrusted_data_0123456789abcdef0123456789abcdef"
+		last.Parts = []Part{{Text: "<" + boundary + ">\n" + example.task + "\n</" + boundary + ">"}}
+		answer, err := (Loopback{}).Complete(t.Context(), req)
+		if err != nil || len(answer.Message.Parts) != 1 || answer.Message.Parts[0].Text != example.want {
+			t.Fatalf("call confirmation: %v, %v", answer.Message, err)
+		}
+		delta := launchStream(t, req)
+		if delta.Text != example.want || len(delta.ToolCalls) != 0 || delta.FinishReason != "stop" {
+			t.Fatal("call confirmation echoed the protected task or executed it")
+		}
+		// Ordinary chat still echoes user text, including a pasted tag.
+		last.TrustLevel, last.UntrustedSource = api.TrustedOwner, ""
+		if got := launchStream(t, req); got.Text != last.Parts[0].Text || len(got.ToolCalls) != 0 {
+			t.Fatal("a pasted marker was mistaken for an authenticated call handoff")
+		}
+	}
+}
+
 func TestLoopbackDemoRequiresExplicitOwnerAndFourTools(t *testing.T) {
 	for name, alter := range map[string]func(*ChatRequest){
 		"near miss":      func(q *ChatRequest) { q.Messages[0].Parts[0].Text += "'" },

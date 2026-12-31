@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
@@ -33,9 +34,23 @@ func echoReply(ctx context.Context, req ChatRequest) (ChatResult, error) {
 	if len(req.Messages) == 0 {
 		return ChatResult{}, errors.New("no messages")
 	}
+	last := req.Messages[len(req.Messages)-1]
 	text := ""
-	for _, p := range req.Messages[len(req.Messages)-1].Parts {
+	for _, p := range last.Parts {
 		text += p.Text
+	}
+	// A confirmed call task reaches the model inside a private data boundary.
+	// The local demo has no model to perform that task. Acknowledge receipt
+	// without quoting the boundary or claiming a successful external action.
+	if last.Role == api.User && last.UntrustedSource == "call_handoff" && last.TrustLevel == api.UntrustedExternal {
+		reply := "Call task received. This demo shows the handoff only. No file was read or message sent."
+		for _, r := range text {
+			if unicode.Is(unicode.Han, r) {
+				reply = "已收到通话任务。本次演示只展示任务交接，没有读取文件或发送消息。"
+				break
+			}
+		}
+		text = reply
 	}
 	return ChatResult{Message: Message{Role: api.Assistant, Parts: []Part{{Text: text}}}, FinishReason: "stop"}, nil
 }
