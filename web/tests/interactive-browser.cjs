@@ -12,7 +12,8 @@ const session = { id: sid, agent_id: "dot-default", agent_version: 1, dot_id: "d
 const def = { agent_id: session.agent_id, latest_version: 1, archetype: "COMPANION", status: "ACTIVE" };
 const answer = { kind: "ask_user", interaction_id: "question", call_id: "ask", question: "Which reports should I open?",
   options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }], allow_multiple: true, allow_freeform: true };
-const approval = { kind: "hitl_required", tool_name: "publish_report", call_id: "publish", proposed_args: { count: 1 }, risk_reason: "external_mutation" };
+const approval = { kind: "hitl_required", tool_name: "publish_report", call_id: "publish", proposed_args: { count: 1 },
+  risk_reason: "external_mutation", allowed_decisions: ["APPROVE", "MODIFY_AND_APPROVE", "REJECT"] };
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
 const video = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAG7EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggGl7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2fVc3PSY8CLY8WIAAAAAAAAAAFnyJxFo4dFTkNPREVSRIePTGF2YyBsaWJ2cHgtdnA5Z8iiRaOIRFVSQVRJT05Eh5QwMDowMDowMS4wMDAwMDAwMDAAAB9DtnW654EAo6CBAACAgkmDQgAA8AD2ADgkHBhKAAAwYAAAEL///RZwAKOTgQH0AIYAQJKcAFAAAAMgAABCQBxTu2uRu4+zgQC3iveBAfGCAWbwgQM=", "base64");
 function samplePDF() {
@@ -181,6 +182,10 @@ async function installFixture(page) {
     if (p === "/runs/" + run.id + "/respond" || p === "/runs/" + run.id + "/hitl") {
       assert.equal(body.interaction_id, run.interaction.interaction_id);
       assert.equal(body.call_id, run.interaction.call_id);
+      if (body.decision) {
+        assert(run.interaction.allowed_decisions.includes(body.decision));
+        emit("interaction.resolved", { interaction_id: body.interaction_id, call_id: body.call_id, decision: body.decision });
+      }
       status("RUNNING"); return json(run);
     }
     if (p === "/runs/" + run.id + "/cancel") {
@@ -198,6 +203,70 @@ async function installFixture(page) {
     }
   });
   return { emit, status, run, history, journal, log, errors, streams, inbox };
+}
+
+async function checkRecovery(page, ui, button) {
+  const strip = page.locator(".run-strip");
+  const card = page.getByRole("region", { name: "Approval requested" });
+  const retry = button("Approve retry");
+  const checked = page.getByRole("checkbox", { name: /I checked the destination/ });
+  const review = { ...approval, interaction_id: "retry-one", risk_reason: "uncertain_side_effect_recovery" };
+  Object.assign(ui.run, { id: "interrupted", crash_takeover_count: 1, checkpoint_step: 3, lease_epoch: 2 });
+  ui.status("RUNNING");
+  await strip.filter({ hasText: "Running after recovery · Step 4" }).waitFor();
+  ui.emit("run.resuming", { lease_epoch: 2 });
+  await strip.filter({ hasText: "Resuming · Step 4" }).waitFor();
+  ui.status("WAITING_APPROVAL", { ...review, interaction_id: "no-grant", allowed_decisions: undefined });
+  await card.getByText(/No decisions available/).waitFor();
+  assert.equal(await card.getByRole("button").count(), 0);
+  ui.status("WAITING_APPROVAL", review);
+  await strip.filter({ hasText: "Check external action" }).waitFor();
+  await card.getByRole("alert").filter({ hasText: /previous attempt may have worked/ }).waitFor();
+  await retry.waitFor();
+  assert(await retry.isDisabled());
+  await checked.focus(); await checked.press("Space");
+  assert(await retry.isEnabled());
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await retry.waitFor();
+  assert(await retry.isDisabled());
+  await checked.check(); await button("Edit arguments").click();
+  assert(await button("Retry with changes").isDisabled());
+  await checked.check();
+  await page.getByLabel("Modified arguments").fill('{"count":2}');
+  assert(await button("Retry with changes").isDisabled());
+  await checked.check();
+  ui.status("WAITING_APPROVAL", { ...review, interaction_id: "retry-two" });
+  await retry.waitFor();
+  assert(await retry.isDisabled());
+  await checked.check();
+  ui.status("WAITING_APPROVAL", { ...review, interaction_id: "retry-two", allowed_decisions: ["APPROVE", "REJECT"] });
+  await button("Edit arguments").waitFor({ state: "detached" });
+  assert(await retry.isDisabled());
+  assert.equal(await button("Edit arguments").count(), 0);
+  await page.setViewportSize({ width: 375, height: 740 });
+  assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await checked.check(); await retry.press("Enter");
+  await card.waitFor({ state: "detached" });
+  await strip.filter({ hasText: "Retry approved" }).waitFor();
+  assert.doesNotMatch(await strip.innerText(), /Completed|Run finished/);
+  assert.deepEqual(ui.log.filter(r => r.p === "/runs/interrupted/hitl").map(r => r.body),
+    [{ interaction_id: "retry-two", call_id: review.call_id, decision: "APPROVE" }]);
+  ui.status("COMPLETED");
+  await strip.filter({ hasText: "Run finished" }).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await strip.filter({ hasText: "Retry approved · Check the result in the destination app." }).waitFor();
+  assert.match(await strip.innerText(), /Run finished/);
+  assert.equal(await button("Stop run").count(), 0);
+  Object.assign(ui.run, { id: "stop-review", crash_takeover_count: 0, lease_epoch: 1 });
+  ui.status("WAITING_APPROVAL", { ...review, interaction_id: "stop", risk_reason: "uncertain_effect_requires_reconciliation" });
+  await card.getByText(/This action can’t be retried/).waitFor();
+  assert.equal(await retry.count() + await button("Approve").count() + await button("Edit arguments").count(), 0);
+  await button("Stop run").click();
+  await strip.filter({ hasText: "Canceled" }).waitFor();
+  assert.match(await strip.innerText(), /Check the result/);
+  assert.doesNotMatch(await strip.innerText(), /Retry approved/);
+  assert.equal(ui.log.filter(r => r.p === "/runs/stop-review/hitl").length, 0);
+  await page.setViewportSize({ width: 1360, height: 900 });
 }
 
 async function main() {
@@ -407,13 +476,16 @@ async function main() {
     await security.waitFor({ state: "detached" });
     assert.equal(ui.log.filter(r => r.p.endsWith("/hitl")).at(-1).body.interaction_id, "ifc-intent");
     await submit("Keep this item"); await row("Keep this item").waitFor();
-    await button("Stop run").click(); await text("Canceled").waitFor(); await row("Keep this item").waitFor();
+    await button("Stop run").click();
+    await page.locator(".run-strip").filter({ hasText: "Canceled" }).filter({ hasText: "Retry declined" }).waitFor();
+    await row("Keep this item").waitFor();
     assert.equal(ui.log.at(-1).clear, "false");
     ui.run.id = "run-2"; ui.status("RUNNING");
     await button("Stop run").waitFor();
     await page.getByLabel("Clear queue on stop").check(); await button("Stop run").click();
     await queued.waitFor({ state: "detached" });
     assert.equal(ui.log.at(-1).clear, "true");
+    await checkRecovery(page, ui, button);
     await page.reload({ waitUntil: "domcontentloaded" });
     await text("Steering instruction expired").first().waitFor();
     assert(ui.streams.some(seq => seq > 0), "reconnect resumes at a business cursor");

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, request, errorMessage, type Interaction, type Run, type Session } from "../../lib/gateway";
 import { readFrames } from "../../lib/stream";
-import { InteractionCard, SecurityWarning } from "./InteractionCard";
+import { interactionKey, InteractionCard, RecoveryWarning, SecurityWarning } from "./InteractionCard";
 import { Icon } from "./Symbol";
 import { TraceButton, TraceDialog } from "./TraceTree";
 
@@ -39,6 +39,7 @@ function InboxAction({ item, changed }: {item: Item; changed: () => void}) {
     } catch (e) { if (!c.signal.aborted) { setError(errorMessage(e)); changed(); } }
   }
   return <>{item.interaction && <SecurityWarning prompt={item.interaction}/>}
+    {item.interaction && <RecoveryWarning prompt={item.interaction}/>}
     <button className="secondary" onClick={()=>void review()}>Review request</button>{error && <p role="alert">{error}</p>}</>;
 }
 
@@ -107,7 +108,7 @@ export function Fleet({ onSession, onDock }: { onSession: (s: Session) => void; 
         <div className="fleet-kpi"><span>Recent runs</span><strong>{snapshot.recent_runs.length}</strong></div>
         <div className="fleet-kpi"><span>Telemetry stream</span><strong>{status}</strong></div>
       </div><section aria-label="Action required inbox"><h2>Action required</h2>{!snapshot.action_inbox.length && <p>No pending decisions.</p>}
-      {snapshot.action_inbox.map(i => <article key={i.run_id + "/" + i.interaction?.interaction_id} className="fleet-inbox"><div className="edge-row"><strong>{i.agent_id}</strong><button className="text-btn" onClick={() => void jump(i.session_id)}>Open session</button></div>
+      {snapshot.action_inbox.map(i => <article key={interactionKey(i.run_id, i.interaction)} className="fleet-inbox"><div className="edge-row"><strong>{i.agent_id}</strong><button className="text-btn" onClick={() => void jump(i.session_id)}>Open session</button></div>
         <InboxAction item={i} changed={() => refresh.current()}/></article>)}</section>
       <section aria-label="Active fleet"><h2>Active fleet</h2>{!snapshot.active_fleet.length && <p>No active runs.</p>}<div className="fleet-grid">{snapshot.active_fleet.map(card)}</div></section>
       {!!snapshot.recent_runs.length && <section><h2>Recent runs</h2><div className="fleet-grid">{snapshot.recent_runs.map(card)}</div></section>}

@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, GatewayError, jsonBody, type Interaction } from "../../lib/gateway";
+import { api, errorMessage, GatewayError, jsonBody, recoveryMode, type Interaction } from "../../lib/gateway";
 
 const untrustedEgress = "TAINTED_UNTRUSTED_EGRESS_EXFILTRATION_RISK";
+
+// A new request or a change of authority must discard any draft and confirmation.
+export function interactionKey(run: string, prompt?: Interaction) {
+  return JSON.stringify([run, prompt?.interaction_id, prompt?.call_id, prompt?.tool_name,
+    prompt?.risk_reason, prompt?.allowed_decisions]);
+}
 
 function isSecurityReview(prompt: Interaction) {
   return prompt.kind === "hitl_required" && !!prompt.interaction_id && !!prompt.call_id &&
@@ -18,6 +24,18 @@ export function SecurityWarning({ prompt }: { prompt: Interaction }) {
   </div>;
 }
 
+export function RecoveryWarning({ prompt }: { prompt: Interaction }) {
+  const mode = recoveryMode(prompt.risk_reason);
+  if (!mode || prompt.kind !== "hitl_required") return null;
+  return <div role="alert" className="recovery-warning">
+    <strong>The previous attempt may have worked.</strong>
+    <span>{mode === "retry"
+      ? "Check the destination app first. If the action already happened or you’re unsure, reject the retry."
+      : "Check the destination app and tell the agent what happened. This action can’t be retried."}</span>
+    <span>Rejecting or stopping the run won’t undo an earlier action.</span>
+  </div>;
+}
+
 function reviewArguments(prompt: Interaction) {
   const text = JSON.stringify(prompt.proposed_args ?? {}, null, 2);
   if (prompt.tool_name === "edge_exec_command") {
@@ -27,7 +45,7 @@ function reviewArguments(prompt: Interaction) {
       ch.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
   }
   // Keep directional formatting controls visible without changing JSON values.
-  return isSecurityReview(prompt) ? text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
+  return isSecurityReview(prompt) || recoveryMode(prompt.risk_reason) ? text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
     ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")) : text;
 }
 
@@ -89,17 +107,23 @@ export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction
   const [args, setArgs] = useState(() => reviewArguments(prompt));
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [submitted, setSubmitted] = useState("");
+  const [checked, setChecked] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const ask = prompt.kind === "ask_user";
   const localExec = !ask && prompt.tool_name === "edge_exec_command";
   const highRisk = isSecurityReview(prompt);
-  const offered = prompt.allowed_decisions ?? ["APPROVE", "MODIFY_AND_APPROVE", "REJECT"];
-  const decisions = localExec ? offered.filter(value => value !== "MODIFY_AND_APPROVE") : offered;
+  const mode = !ask && recoveryMode(prompt.risk_reason);
+  const offered = prompt.interaction_id && prompt.call_id && Array.isArray(prompt.allowed_decisions) ? prompt.allowed_decisions : [];
+  const decisions = offered.filter(value => value === "REJECT" || (mode !== "review" &&
+    (value === "APPROVE" || (!localExec && value === "MODIFY_AND_APPROVE"))));
+  const retry = mode === "retry";
+  const canApprove = decisions.includes(edit ? "MODIFY_AND_APPROVE" : "APPROVE");
   async function send(decision?: "APPROVE" | "MODIFY_AND_APPROVE" | "REJECT") {
-    if (request.current || submitted || decision && !decisions.includes(decision)) return;
+    if (request.current || submitted || (decision && !decisions.includes(decision))) return;
+    if (retry && decision !== "REJECT" && !checked) return;
     const c = new AbortController(); request.current = c;
     setBusy(true); setError("");
     try {
@@ -113,9 +137,14 @@ export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction
       await api("/runs/" + encodeURIComponent(run) + (ask ? "/respond" : "/hitl"), {
         ...jsonBody({ interaction_id: prompt.interaction_id, call_id: prompt.call_id, ...data }), signal: c.signal,
       });
-      if (!c.signal.aborted) { setSubmitted(true); onChange(); }
+      if (!c.signal.aborted) {
+        setSubmitted(ask ? "Answer sent" : !mode ? "Decision sent" : decision === "REJECT" ?
+          "Retry declined. Waiting for a run update." : "Retry approved. Waiting for a run update.");
+        onChange();
+      }
     } catch (e) {
       if (!c.signal.aborted) {
+        setChecked(false);
         setError(errorMessage(e));
         if (e instanceof GatewayError && (e.status === 404 || e.status === 409)) onChange();
       }
@@ -123,7 +152,7 @@ export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction
   }
   return <section className="interaction-card" aria-label={ask ? "Agent question" : "Approval requested"} aria-busy={busy}>
     <h3>{ask ? prompt.question : "Review " + (prompt.tool_name || "tool action")}</h3>
-    <fieldset disabled={busy || submitted}>
+    <fieldset disabled={busy || !!submitted}>
       {ask ? <>
         {(prompt.options || []).map(o => <label key={o.id} className="answer-option">
           <input name={prompt.interaction_id} type={prompt.allow_multiple ? "checkbox" : "radio"} checked={selected.includes(o.id)}
@@ -133,20 +162,28 @@ export function InteractionCard({ prompt, run, onChange }: { prompt: Interaction
         <button className="primary" disabled={!selected.length && !freeform.trim()} onClick={() => void send()}>Send answer</button>
       </> : <>
         {localExec && <p>This command starts in the selected workspace and runs with your device account’s permissions, including access to files outside that workspace.</p>}
-        {highRisk ? <SecurityWarning prompt={prompt}/> : <p className="action-reason">{prompt.risk_reason === "uncertain_effect_requires_reconciliation"
-          ? "This action may already have taken effect. Check the external record, then reject the retry and tell the agent what happened."
-          : prompt.risk_reason === "uncertain_side_effect_recovery" ? "The previous dispatch may have taken effect. Check its outcome before approving a retry." : prompt.risk_reason?.replaceAll("_", " ")}</p>}
+        {mode ? <RecoveryWarning prompt={prompt}/> : highRisk ? <SecurityWarning prompt={prompt}/> :
+          <p className="action-reason">{prompt.risk_reason?.replaceAll("_", " ")}</p>}
         <ImpactPreview prompt={prompt} edited={edit ? args : undefined} />
-        {edit ? <label>Modified arguments<textarea className="json-args" spellCheck={false} value={args} onChange={e => setArgs(e.target.value)}/></label>
+        {retry && edit && <details><summary>Previous attempt</summary><pre>{reviewArguments(prompt)}</pre></details>}
+        {edit ? <label>Modified arguments<textarea className="json-args" spellCheck={false} value={args} onChange={e => { setArgs(e.target.value); setChecked(false); }}/></label>
           : <pre aria-label="Proposed arguments">{reviewArguments(prompt)}</pre>}
         {decisions.includes("REJECT") && <label>Feedback for the agent<textarea placeholder="Explain a rejection (optional)" value={feedback} onChange={e => setFeedback(e.target.value)}/></label>}
-        <div className="rich-actions">{decisions.includes(edit ? "MODIFY_AND_APPROVE" : "APPROVE") &&
-          <button className={highRisk ? "secondary" : "primary"} onClick={() => void send(edit ? "MODIFY_AND_APPROVE" : "APPROVE")}>{edit ? "Approve changes" : "Approve"}</button>}
-          {decisions.includes("MODIFY_AND_APPROVE") && <button className="secondary" onClick={() => setEdit(!edit)}>{edit ? "Use original" : "Edit arguments"}</button>}
-          {decisions.includes("REJECT") && <button className={highRisk ? "primary" : "secondary"} onClick={() => void send("REJECT")}>Reject</button>}</div>
+        {retry && canApprove && <label className="retry-check">
+          <input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
+          I checked the destination and confirmed the previous action did not happen.
+        </label>}
+        {!decisions.length && <p role="status">No decisions available. Refresh to check this request.</p>}
+        <div className="rich-actions">{canApprove &&
+          <button className={highRisk || mode ? "secondary" : "primary"} disabled={retry && !checked}
+            onClick={() => void send(edit ? "MODIFY_AND_APPROVE" : "APPROVE")}>
+            {retry ? (edit ? "Retry with changes" : "Approve retry") : (edit ? "Approve changes" : "Approve")}
+          </button>}
+          {decisions.includes("MODIFY_AND_APPROVE") && <button className="secondary" onClick={() => { setEdit(!edit); setChecked(false); }}>{edit ? "Use original" : "Edit arguments"}</button>}
+          {decisions.includes("REJECT") && <button className={highRisk || mode ? "primary" : "secondary"} onClick={() => void send("REJECT")}>Reject</button>}</div>
       </>}
     </fieldset>
-    {submitted && <p role="status">{ask ? "Answer sent" : "Decision sent"}</p>}
+    {submitted && <p role="status">{submitted}</p>}
     {error && <p role="alert" className="error">{error}</p>}
   </section>;
 }

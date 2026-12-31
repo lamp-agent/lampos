@@ -7,7 +7,7 @@ import { agentName, agentPath, defaultAgent, edgeWorkspaceTools, type AgentSnaps
 import { RunStatus } from "./RunStatus";
 import { RichResponse } from "./RichResponse";
 import { TurnQueue } from "./TurnQueue";
-import { InteractionCard } from "./InteractionCard";
+import { interactionKey, InteractionCard } from "./InteractionCard";
 import { CallControls } from "../call-overlay/CallControls";
 import { CallMedia } from "../call-overlay/CallMedia";
 import { ComputerDrawer } from "../computer-viewport/ComputerDrawer";
@@ -456,7 +456,7 @@ export function Thread({
               ))}
               {active && prompt && (
                 <InteractionCard
-                  key={prompt.interaction_id}
+                  key={interactionKey(active.id, prompt)}
                   run={active.id}
                   prompt={prompt}
                   onChange={() => {
@@ -482,6 +482,7 @@ export function Thread({
               queued={thread.queue.length}
               run={latest}
               recoveryEpoch={thread.recovery?.run === latest.id ? thread.recovery.epoch : undefined}
+              recovery={thread.turns.get(latest.id)?.recovery}
               onChange={() => {
                 thread.refresh();
                 onRefresh();

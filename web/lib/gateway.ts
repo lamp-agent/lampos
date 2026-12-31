@@ -97,7 +97,7 @@ export interface StreamEvent {
   type: string;
   session_id: string;
   run_id: string;
-  data: Partial<Plan & Swarm & PortPreview> & Omit<Partial<Interaction>, "kind"> & { canvas_id?:string; current_revision?:number; title?:string; kind?: string; id?: string; text?: string; step?: number; status?: string; result?: { status?: string }; lease_epoch?: number; event_id?: string; slot_id?: string; component_type?: string; props?: Record<string, unknown>; event?: HistoryEvent; checkpoint_id?: string; files_changed_count?: number; lines_added?: number; lines_deleted?: number };
+  data: Partial<Plan & Swarm & PortPreview> & Omit<Partial<Interaction>, "kind"> & { decision?: string; canvas_id?:string; current_revision?:number; title?:string; kind?: string; id?: string; text?: string; step?: number; status?: string; result?: { status?: string }; lease_epoch?: number; event_id?: string; slot_id?: string; component_type?: string; props?: Record<string, unknown>; event?: HistoryEvent; checkpoint_id?: string; files_changed_count?: number; lines_added?: number; lines_deleted?: number };
 }
 
 interface Tokens {
@@ -284,8 +284,19 @@ export function isTerminal(status: Run["status"]) {
 
 export function isActive(run?: Run) { return !!run && !isTerminal(run.status); }
 
+export function recoveryMode(reason?: string) {
+  if (reason === "uncertain_side_effect_recovery") return "retry";
+  if (reason === "uncertain_effect_requires_reconciliation") return "review";
+}
+
 export function runLabel(run: Run, recoveryEpoch?: number) {
-  if (run.status === "RUNNING") return (run.lease_epoch === recoveryEpoch ? "Resuming" : "Running") + " · Step " + (run.checkpoint_step + 1);
+  if (run.status === "WAITING_APPROVAL" && recoveryMode(run.interaction?.risk_reason ?? run.last_error))
+    return "Check external action";
+  if (run.status === "RUNNING") {
+    const state = recoveryEpoch !== undefined && run.lease_epoch === recoveryEpoch ? "Resuming" :
+      run.crash_takeover_count ? "Running after recovery" : "Running";
+    return state + " · Step " + (run.checkpoint_step + 1);
+  }
   if (run.status === "QUARANTINED_POISON_PILL") return "Quarantined";
   const label = run.status.toLowerCase().replaceAll("_", " ");
   return label[0].toUpperCase() + label.slice(1);

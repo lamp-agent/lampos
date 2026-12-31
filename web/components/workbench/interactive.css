@@ -61,6 +61,12 @@
 .security-warning { display: grid; gap: 5px; padding: 10px 12px; border-inline-start: 3px solid var(--error); border-radius: 4px; background: color-mix(in srgb, var(--error) 9%, var(--surface)); color: var(--ink); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .security-warning strong { color: var(--error); font-weight: 650; }
 .fleet-inbox > .security-warning { margin: 10px 0; }
+.recovery-warning { display: grid; gap: 4px; padding: 10px 12px; background: var(--bg-subtle); border-inline-start: 3px solid var(--accent); border-radius: 4px; font-size: 13px; line-height: 1.5; }
+.fleet-inbox > .recovery-warning { margin: 10px 0; }
+.interaction-card .retry-check { display: flex; align-items: flex-start; gap: 9px; line-height: 1.5; cursor: pointer; }
+.retry-check input { flex: none; margin-top: 3px; accent-color: var(--accent); }
+.interaction-card h3,.run-recovery { overflow-wrap: anywhere; }
+.run-recovery { font-weight: 500; color: var(--ink); }
 .interaction-card button { justify-self: start; }
 .interaction-card label,.queued-content label { font-size: 13px; font-weight: 500; }
 .interaction-card textarea,.queued-content textarea { display: block; width: 100%; min-height: 48px; }

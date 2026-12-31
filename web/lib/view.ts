@@ -1,4 +1,4 @@
-import type { Plan, PortPreview, StreamEvent, Swarm } from "./gateway";
+import { recoveryMode, type Plan, type PortPreview, type StreamEvent, type Swarm } from "./gateway";
 import { canvasID } from "./canvas";
 
 export type Block =
@@ -9,6 +9,7 @@ export type Block =
 export interface ResponseStep { step: number; blocks: Block[] }
 export interface AssistantTurn {
   id: string;
+  recovery?: { interaction: string; call: string; decision?: "REJECT" | "APPROVE" | "MODIFY_AND_APPROVE" };
   eventId?: string;
   steps: ResponseStep[];
   finished?: boolean;
@@ -31,6 +32,16 @@ export function applyView(previous: Transcript, e: StreamEvent): Transcript {
   const blocks = [...(steps[index]?.blocks || [])];
   let next: AssistantTurn = { ...turn };
   switch (e.type) {
+    case "ui.interaction.hitl_required":
+      if (!recoveryMode(data.risk_reason) || !data.interaction_id || !data.call_id) return previous;
+      return new Map(previous).set(e.run_id, { ...turn, recovery: { interaction: data.interaction_id, call: data.call_id } });
+    case "ui.interaction.resolved": {
+      // An approval records permission to try again. Only a run update can end the run.
+      const review = turn.recovery;
+      if (!review || review.decision || data.interaction_id !== review.interaction || data.call_id !== review.call ||
+          (data.decision !== "APPROVE" && data.decision !== "MODIFY_AND_APPROVE" && data.decision !== "REJECT")) return previous;
+      return new Map(previous).set(e.run_id, { ...turn, recovery: { ...review, decision: data.decision } });
+    }
     case "ui.canvas.created": {
       const id=data.canvas_id,revision=data.current_revision;
       if(!id || !canvasID.test(id) || typeof revision!=="number" || !Number.isSafeInteger(revision) || revision<1)return previous;

@@ -32,7 +32,7 @@ function tab(respond) {
   const gateway = load("gateway.ts");
   storage.setItem(gateway.tokenKey, JSON.stringify({ access_token: "first", refresh_token: "first-refresh" }));
   const im = load("im.ts", { "./gateway": gateway });
-  const view = load("view.ts", { "./canvas": load("canvas.ts") });
+  const view = load("view.ts", { "./canvas": load("canvas.ts"), "./gateway": gateway });
   const stream = load("stream.ts", { "./gateway": gateway });
   const reader = new im.MessageReader("chat", 2);
   return { gateway, ...im, ...view, ...stream, calls, next: () => reader.next(new AbortController().signal) };
@@ -47,6 +47,34 @@ const page = (messages, cursor, more = false, revision = 2) => Response.json({
 }, { headers: { "X-Lineage-Revision": String(revision) } });
 
 const replyRunID = "98ae2357-3ab9-4beb-b779-7793e68ce102";
+
+test("recovery decisions follow the exact run, interaction and call across replay", () => {
+  const { applyView, gateway } = tab();
+  const run = { id: "r", checkpoint_step: 3, lease_epoch: 9, crash_takeover_count: 1, status: "RUNNING" };
+  assert.equal(gateway.runLabel(run, 9), "Resuming · Step 4");
+  assert.equal(gateway.runLabel(run, 8), "Running after recovery · Step 4");
+  const prompt = { risk_reason: "uncertain_side_effect_recovery", interaction_id: "retry", call_id: "call" };
+  assert.equal(gateway.runLabel({ ...run, status: "WAITING_APPROVAL", interaction: prompt }), "Check external action");
+  assert.equal(gateway.runLabel({ ...run, status: "WAITING_APPROVAL", last_error: "uncertain_effect_requires_reconciliation" }), "Check external action");
+  const event = (type, data, run_id = run.id) => ({ type: "ui." + type, data, run_id });
+  const pending = applyView(new Map(), event("interaction.hitl_required", prompt));
+  const decision = { interaction_id: "retry", call_id: "call", decision: "APPROVE" };
+  assert.equal(applyView(pending, event("interaction.resolved", decision, "other")), pending);
+  for (const bad of [{ interaction_id: "old" }, { call_id: "other" }, { decision: "RESPOND" }]) {
+    assert.equal(applyView(pending, event("interaction.resolved", { ...decision, ...bad })), pending);
+  }
+  const accepted = applyView(pending, event("interaction.resolved", decision));
+  assert.equal(accepted.get("r").recovery.decision, "APPROVE");
+  assert.equal(accepted.get("r").finished, undefined);
+  const resumed = applyView(accepted, event("run.resuming", { lease_epoch: 10 }));
+  assert.equal(resumed.get("r").recovery.decision, "APPROVE");
+  const newer = applyView(resumed, event("interaction.hitl_required", { ...prompt, interaction_id: "retry2" }));
+  assert.equal(newer.get("r").recovery.decision, undefined);
+  assert.equal(applyView(newer, event("interaction.resolved", decision)), newer);
+  const canceled = applyView(newer, event("run.canceled", {}));
+  assert.equal(canceled.get("r").finished, true);
+  assert.equal(canceled.get("r").recovery.interaction, "retry2");
+});
 
 test("Pulse approvals bind the displayed hash and keep their operation key through a token refresh", async () => {
   const hash = "fa".repeat(32);

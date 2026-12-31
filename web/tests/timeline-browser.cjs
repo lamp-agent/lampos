@@ -22,11 +22,16 @@ async function main() {
   let cloudCase="", cloudStops=0;
   const egress = {kind:"hitl_required", interaction_id:"approval-id", call_id:"tool-id", tool_name:"publish",
     risk_reason:"TAINTED_UNTRUSTED_EGRESS_EXFILTRATION_RISK", allowed_decisions:["REJECT"]};
+  let needsRetry = true;
+  const retry = { ...egress, interaction_id: "retry-id", risk_reason: "uncertain_side_effect_recovery",
+    allowed_decisions: ["APPROVE", "REJECT"] };
   function snapshot(pageKey) {
     if (pageKey === "next") return {cursor:"page-two",active_fleet:[],recent_runs:[{run_id:"older",session_id:"source",agent_id:"dot-default",title:"Older run",status:"COMPLETED"}],action_inbox:[]};
     const inbox=[];
     if(needsAnswer)inbox.push({session_id:"source",run_id:"ask",agent_id:"dot-default",interaction:{kind:"ask_user",interaction_id:"i",call_id:"c",question:"Which evidence?",allow_freeform:true}});
     if(needsApproval)inbox.push({session_id:"source",run_id:"approve",agent_id:"dot-default",interaction:egress,args_omitted:true});
+    else if (needsRetry) inbox.push({ session_id: "source", run_id: "retry", agent_id: "dot-default",
+      interaction: retry, args_omitted: true });
     return {cursor:"cursor-"+inbox.length,active_fleet:[{run_id:"ask",session_id:"source",agent_id:"dot-default",title:"Study",topology:"DIRECT",status:"RUNNING",plan:{completed:2,total:3},tokens_used:12,token_quota:100}],recent_runs:[],action_inbox:inbox,next_page:"next"};
   }
   await page.route("**/bff/v1/**",async route=>{
@@ -50,6 +55,13 @@ async function main() {
       if(p==="/runs/ask/respond"){const q=req.postDataJSON();assert.equal(q.call_id,"c");assert.equal(q.freeform,"Use A");needsAnswer=false;return j({});}
       if(p==="/runs/approve")return j({id:"approve",session_id:"source",status:"WAITING_APPROVAL",interaction:{...egress,proposed_args:{scope:"study"}}});
       if(p==="/runs/approve/hitl"){const q=req.postDataJSON();assert.equal(q.interaction_id,"approval-id");assert.equal(q.call_id,"tool-id");assert.equal(q.decision,"REJECT");needsApproval=false;return j({});}
+      if (p === "/runs/retry") return j({ id: "retry", session_id: "source", status: "WAITING_APPROVAL",
+        interaction: { ...retry, proposed_args: { title: "Study" } } });
+      if (p === "/runs/retry/hitl") {
+        assert.deepEqual(req.postDataJSON(), { interaction_id: "retry-id", call_id: "tool-id", decision: "REJECT", feedback: "" });
+        needsRetry = false;
+        return j({});
+      }
       const match=p.match(/^\/sessions\/(source|branch|nested|secondary-branch|secondary)(.*)$/);
       if(!match)throw Error("Unexpected "+p);
       const [,sid,sub]=match,s=sessions[sid];
@@ -143,6 +155,13 @@ async function main() {
     assert.match(await warning.innerText(),/SECURITY WARNING/);
     assert.equal(await button("Approve").count(),0);
     assert.match(await page.getByLabel("Proposed arguments").innerText(),/study/);
+    await button("Reject").click();
+    await page.locator(".fleet-inbox .recovery-warning[role=alert]").waitFor();
+    assert.equal(await button("Approve retry").count(), 0);
+    await button("Review request").click();
+    await button("Approve retry").waitFor();
+    assert(await button("Approve retry").isDisabled());
+    assert.equal(await button("Edit arguments").count(), 0);
     await button("Reject").click();await txt("No pending decisions.").waitFor();assert(missionStreams>=1);assert.equal(sessionStreamsInFleet,0);
     await button("Next page").click();await txt("Older run").waitFor();await button("Previous page").click();await txt("2/3 steps").waitFor();
     await button("Open session").click();await txt("First decision").waitFor();
