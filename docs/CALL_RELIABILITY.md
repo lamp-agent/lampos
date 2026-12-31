@@ -50,7 +50,7 @@ rtc:
   enable_loopback_candidate: true'
 ```
 
-Run the browser checks and stop the disposable server when they finish.
+Run the browser checks from another terminal. Stop the disposable server once all the selected checks finish.
 
 ```sh
 (cd web && npx playwright install chromium)
@@ -58,6 +58,18 @@ LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -race -count=1 -v -run '^TestL
 ```
 
 All three scenarios resume signaling, send microphone audio and verify advancing browser playback. The first confirms VP8. The second simulates an H.264-only sender and drops a JPEG fragment from a static screen. It requires one retry and checks that repeated uploads stop. The third negotiates real VP8, discards its decoded frames before sampling and requires JPEG recovery without a parallel upload.
+
+To check the JPEG path in Linux WebKit, keep the same local server running and use the WebKit browser installed by Playwright.
+
+```sh
+(cd web && npx playwright install webkit)
+LAMP_CALL_BROWSER=webkit LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 \
+  go test -count=1 -v -run '^TestLiveKitBrowserSFU$/^jpeg$' ./gateway
+```
+
+The test overrides the browser's advertised video codecs to select JPEG. WebKit still establishes a real WebRTC connection and sends Opus and JPEG data through the SFU. The synthetic screen repaints identical pixels after capture starts so WebKit can produce its first frame.
+
+Inside a private Linux network namespace, give the Go peer a non-loopback interface for ICE. A namespace with only `lo` leaves the Go peer waiting for a candidate. A dummy interface with a private address and no default route is sufficient. Keep the LiveKit address and signaling listener on `127.0.0.1`.
 
 ## Check the workbench in Chromium and WebKit
 

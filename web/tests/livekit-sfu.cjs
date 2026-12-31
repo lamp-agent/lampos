@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("typescript");
-const { chromium } = require(process.env.LAMP_UI_PLAYWRIGHT || "playwright");
+const { chromium, webkit } = require(process.env.LAMP_UI_PLAYWRIGHT || "playwright");
 
 function browserModule(name) {
   const src = fs.readFileSync(path.join(__dirname, "../components/call-overlay", name + ".ts"), "utf8");
@@ -17,13 +17,15 @@ async function exercise() {
   const access = JSON.parse(fs.readFileSync(0, "utf8"));
   const scenario = process.argv[2];
   const jpeg = scenario === "jpeg";
-  const browser = await chromium.launch({
+  const engine = process.env.LAMP_CALL_BROWSER || "chromium";
+  if (!["chromium", "webkit"].includes(engine)) throw Error("Unsupported test browser");
+  const browser = engine === "webkit" ? await webkit.launch() : await chromium.launch({
     executablePath: process.env.LAMP_UI_CHROMIUM || undefined,
     args: ["--autoplay-policy=no-user-gesture-required"],
   });
   try {
     const page = await browser.newPage();
-    // Use a real loopback document so Chromium can classify the origin
+    // Use a real loopback document so the browser can classify the origin
     // correctly for local network access during signal reconnects.
     const local = require("node:http").createServer((_, response) => {
       response.writeHead(200, {"Content-Type":"text/html"});
@@ -76,11 +78,16 @@ async function exercise() {
         pixels.data[i+3] = 255;
       }
       paint.putImageData(pixels,0,0);
-      if (!jpeg) setInterval(() => {
-        paint.fillStyle = Math.floor(performance.now()/300)%2 ? "white" : "green";
-        paint.fillRect(0,0,100,100);
-      }, 120);
       const stream = canvas.captureStream(8);
+      // WebKit needs a draw after capture starts. Keep repainting the exact
+      // same pixels for JPEG so a retry still requires a missing receipt.
+      window.repaint = setInterval(() => {
+        if (jpeg) paint.putImageData(pixels,0,0);
+        else {
+          paint.fillStyle = Math.floor(performance.now()/300)%2 ? "white" : "green";
+          paint.fillRect(0,0,100,100);
+        }
+      }, 120);
       const user = call.room.localParticipant;
       const publish = user.publishData.bind(user);
       window.jpegFrames = new Set();
@@ -100,9 +107,13 @@ async function exercise() {
       };
       if (jpeg) {
         const get = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
-        RTCRtpSender.getCapabilities = type => type === "video" ? {codecs:[{mimeType:"video/H264"}]} : get(type);
-        navigator.mediaDevices.getDisplayMedia = async () => stream;
-      } else navigator.mediaDevices.getUserMedia = async () => stream;
+        Object.defineProperty(RTCRtpSender, "getCapabilities", {
+          value: type => type === "video" ? {codecs:[{mimeType:"video/H264"}]} : get(type),
+        });
+      }
+      Object.defineProperty(MediaDevices.prototype, jpeg ? "getDisplayMedia" : "getUserMedia", {
+        value: async () => stream,
+      });
       window.vision = new CallVision(
         (stream, source) => call.setVision(stream,source),
         (source, jpg) => call.sample(source,jpg),
@@ -113,7 +124,7 @@ async function exercise() {
       if (statuses.at(-1)?.visionCodec !== (jpeg ? "JPEG" : "VP8") || Boolean(call.publishedVideo) === jpeg) {
         throw Error("unexpected path");
       }
-      setInterval(() => call.send({type:"audio.commit"}), 800);
+      window.commit = setInterval(() => call.send({type:"audio.commit"}), 800);
     }, jpeg);
     process.stdout.write("published ");
     await page.waitForFunction(scenario => statuses.at(-1)?.visionState === "receiving" &&
@@ -129,6 +140,8 @@ async function exercise() {
         !statuses.some(s => s.visionState === "retrying"))) throw Error("static frame delivery");
       if (scenario === "vp8" && jpegFrames.size !== 0) throw Error("unneeded fallback");
       if (scenario === "stalled" && (call.publishedVideo || !jpegFrames.size)) throw Error("no fallback");
+      clearInterval(window.repaint);
+      clearInterval(window.commit);
       vision.stop();
       call.close();
     }, scenario);
