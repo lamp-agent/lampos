@@ -65,7 +65,8 @@
 dialog.call-overlay {
   width: min(640px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   padding: 0;
   border-radius: 26px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -84,9 +85,10 @@ dialog.call-overlay::backdrop {
 .call-layout {
   padding: 20px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
-.call-top, .call-footer, .call-tools { display: flex; align-items: center; }
+.call-top, .call-footer { display: flex; align-items: center; }
 .call-top { justify-content: space-between; gap: 12px; padding: 0 4px; }
 .call-top-badges { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 4px; }
 .call-mode-pill, .call-transport-pill {
@@ -275,20 +277,27 @@ dialog.call-overlay::backdrop {
   font-size: 13px;
 }
 
-/* Apple-Style Tactile Floating Control Dock */
-.call-tools { gap: 8px; justify-content: center; flex-wrap: wrap; }
+/* Keep each control in place while playback and mute state change. */
+.call-tools {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 600px);
+  margin-inline: auto;
+}
 .call-tool, .call-end {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
   padding: 10px 16px;
-  min-height: 42px;
+  min-height: 44px;
   border-radius: 99px;
   font-size: 13px;
   font-weight: 600;
 }
 .call-tool {
+  padding-inline: 8px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.11);
   color: #e7f3ec;
@@ -304,7 +313,7 @@ dialog.call-overlay::backdrop {
   border-color: rgba(244, 63, 94, 0.42);
   color: #fda4af;
 }
-.call-tool-interrupt {
+.call-tool-interrupt:not(:disabled) {
   background: rgba(251, 191, 36, 0.18);
   border-color: rgba(251, 191, 36, 0.4);
   color: #fde68a;
@@ -588,4 +597,35 @@ dialog.call-overlay::backdrop {
   .call-entry-btn { padding: 0 7px; }
   .call-layout { padding: 14px; gap: 12px; }
   .call-scene { min-height: 250px; }
+}
+@media (max-width: 640px) {
+  .call-tools { gap: 5px; }
+  .call-tool {
+    flex-direction: column;
+    gap: 4px;
+    padding: 5px 2px;
+    min-height: 56px;
+    border-radius: 15px;
+    font-size: 11px;
+    line-height: 1.15;
+  }
+}
+/* Leave room for the controls after rotating a phone. Longer permission
+   notices and enlarged text can still scroll to the end of the dialog. */
+@media (max-height: 740px) {
+  .call-layout { padding: 12px; gap: 10px; }
+  .call-scene, .call-layout.expanded .call-scene {
+    min-height: 0;
+    height: clamp(120px, 100dvh - 304px, 420px);
+  }
+  .call-subtitles { max-height: min(112px, 100% - 64px); bottom: 8px; }
+  .call-footer { padding-top: 10px; }
+}
+@media (max-height: 500px) and (min-width: 540px) {
+  .call-layout { padding: 10px 12px; gap: 8px; }
+  .call-top-title { display: flex; flex-direction: row-reverse; align-items: center; gap: 12px; }
+  .call-top-badges { margin-bottom: 0; }
+  .call-top h2 { font-size: 25px; }
+  .call-scene, .call-layout.expanded .call-scene { height: clamp(96px, 100dvh - 228px, 272px); }
+  .call-pip-dot canvas { width: 28px; }
 }

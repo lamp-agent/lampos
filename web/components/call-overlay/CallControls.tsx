@@ -173,12 +173,10 @@ export function CallStageContent({
             <Icon name="desktop" size={17} />
             <span>{view.source === "screen" ? "Stop sharing" : "Share screen"}</span>
           </button>
-          {speaking && (
-            <button type="button" className="call-tool call-tool-interrupt" onClick={onInterrupt}>
-              <Icon name="wave" size={17} />
-              <span>Interrupt</span>
-            </button>
-          )}
+          <button type="button" className="call-tool call-tool-interrupt" disabled={!speaking} onClick={onInterrupt}>
+            <Icon name="wave" size={17} />
+            <span>Interrupt</span>
+          </button>
         </div>
       )}
 

@@ -12,6 +12,8 @@ LampOS uses Opus audio in a LiveKit room. Camera and screen sharing are optional
 | A JPEG part or receipt is lost | The browser samples the current view again, including a static screen. **Retrying video…** clears on a matching receipt. |
 | Signaling reconnects | **Reconnecting…** takes precedence. The original participants and call deadline must still match. A confirmed static screen needs no new upload. |
 | WebRTC cannot establish the call | The browser closes the unused room and requests a fresh WebSocket call. An active call cannot silently move its conversation to another participant or room. |
+| A phone rotates during a call | The preview shrinks to leave room for **End call**. If larger text or a permission notice needs more space, scroll inside the call. |
+| Lumi starts a reply | **Interrupt** becomes active. The positions of the microphone, camera and screen controls stay fixed. |
 
 The fallback stays on JPEG until the caller selects a source again. This avoids repeated format changes on a poor connection. A silent VP8 screen share can also switch to JPEG if the sender emits no new keyframes. Voice-only mode disables visual sampling.
 
@@ -57,6 +59,20 @@ LAMP_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 go test -race -count=1 -v -run '^TestL
 
 All three scenarios resume signaling, send microphone audio and verify advancing browser playback. The first confirms VP8. The second simulates an H.264-only sender and drops a JPEG fragment from a static screen. It requires one retry and checks that repeated uploads stop. The third negotiates real VP8, discards its decoded frames before sampling and requires JPEG recovery without a parallel upload.
 
-To check the direct WebSocket path, run the [loopback workbench](../web/README.md#quickstart) and use `cd web && node tests/call-browser.cjs`. Set `LAMP_UI_CHROMIUM` to a local Chromium executable when Chrome is unavailable. This covers camera and screen sharing, microphone muting, playback interruption, recording history and fallback after WebRTC setup fails.
+## Check the workbench in Chromium and WebKit
 
-These checks exercise the browser, transport and gateway with a scripted model. Physical iOS and Safari devices, carrier networks and live model latency require separate measurements.
+Start a disposable [loopback workbench](../web/README.md#quickstart) with `deploy/configs/lamp.loopback.yaml`. The browser checks create local accounts and save test recordings. Use the default address or set `LAMP_WORKBENCH_TEST_URL` to a different loopback origin. Run the following commands from `web` on a Linux worker with the Playwright browser dependencies.
+
+```sh
+npx playwright install webkit
+LAMP_CALL_BROWSER=webkit node tests/call-browser.cjs
+node tests/call-browser.cjs
+```
+
+The last command uses Google Chrome by default. Set `LAMP_UI_CHROMIUM` to a local Chromium executable when Chrome is unavailable. Set `LAMP_CALL_VIDEO_DIR` to an empty private directory to record the first browser scenario as a WebM file. The video shows the screen. The test separately checks the saved WAV against the digest returned by the server.
+
+Both engines use the real browser audio pipeline, JPEG encoder, WebSocket, BFF and Gateway. Chromium receives test media devices. WebKit receives a Web Audio tone and generated camera and screen streams. The model is scripted. The test deliberately makes one WebRTC endpoint unreachable and replaces one answer with a stale event to verify the recovery paths. Playwright blocks the service worker in these contexts so that these two requests reach the test routes.
+
+In WebKit, the test rotates the viewport between 844 × 390 and 390 × 844. It checks the hit targets for all four media controls and **End call**. It aims at the disabled **Interrupt** button before speech begins and taps the same point during playback. The saved transcript must reflect the interruption. The task handoff also checks that a preview alone cannot start work and that reopening a receipt finds the exact answer.
+
+Linux WebKit tests browser behavior with synthetic devices. Before shipping on a physical phone, check the real permission prompts, rotation, switching between speaker and headset, backgrounding and resuming the call, and local recording downloads in the target iOS and Safari versions. Use a separate network test for carrier handovers and measure live model latency independently.

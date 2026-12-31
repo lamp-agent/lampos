@@ -1,11 +1,14 @@
 // Run against the local lamp.loopback.yaml fixture and a running Next workbench.
-// All capture uses Chrome test devices. Screen frames come from a test canvas.
+// Chrome uses test devices. WebKit receives a Web Audio track and canvases.
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { chromium } = require(process.env.LAMP_UI_PLAYWRIGHT || "playwright");
+const { chromium, webkit } = require(process.env.LAMP_UI_PLAYWRIGHT || "playwright");
+const engine = process.env.LAMP_CALL_BROWSER || "chromium";
+assert(["chromium", "webkit"].includes(engine), "Expected chromium or webkit");
+const useWebKit = engine === "webkit";
 
 function tone(file) {
   const rate = 48000, seconds = 5, samples = rate * seconds;
@@ -25,6 +28,29 @@ async function until(check, description, timeout = 15000) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw Error("Timed out waiting for " + description);
+}
+
+async function phoneControls(page, call) {
+  for (const [width, height] of [[844, 390], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await until(() => call.evaluate(dialog => {
+      const actions = [...dialog.querySelectorAll(".call-tool, .call-end")];
+      return actions.length === 5 && actions.every(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return width >= 44 && height >= 44 && x >= 0 && y >= 0 &&
+          x + width <= innerWidth && y + height <= innerHeight &&
+          button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      });
+    }), `reachable call controls at ${width}x${height}`, 4000);
+  }
+  // Aim while listening. The same point must interrupt the upcoming reply.
+  const button = call.getByRole("button", {name:"Interrupt", exact:true});
+  assert(await button.isDisabled());
+  await call.evaluate(async dialog => {
+    await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+  });
+  const { x, y, width, height } = await button.boundingBox();
+  return () => page.touchscreen.tap(x + width / 2, y + height / 2);
 }
 
 // The input is the actual user final saved by the preceding WebSocket call.
@@ -87,14 +113,17 @@ async function handoff(page, event) {
   await task.getByText("Answer ready").waitFor();
   assert.equal(requests.length, 3, "reopening a receipt must be read-only");
   const path = "**/sessions/" + receipt.session_id + "/events?after_seq=" + (receipt.result_seq_no - 1) + "&limit=1";
+  let injected = false;
   await page.route(path, async route => {
     const original = await route.fetch();
     const [row] = await original.json();
     assert.equal(row.id, receipt.result_event_id);
+    injected = true;
     await route.fulfill({ response: original, json: [{...row, id: event.id}] });
   }, { times: 1 });
   await click("View result");
   await task.getByRole("alert").waitFor();
+  assert(injected, "the request for the answer must encounter the stale row");
   await click("Refresh status");
   await click("View result");
   await page.locator(".turn-block.located").filter({hasText: draft.text}).waitFor();
@@ -148,23 +177,84 @@ async function handoffGuards(page, event) {
   console.log("Chinese mobile task editor, read-only path and business viewer controls passed");
 }
 
+function installDevices({ rate, fallback, useWebKit }) {
+  window.AudioContext = class extends AudioContext {
+    constructor(opts = {}) { super({ ...opts, sampleRate: rate }); }
+    get audioWorklet() { return fallback ? undefined : super.audioWorklet; }
+    createScriptProcessor(...args) {
+      window.legacyAudio = true;
+      return super.createScriptProcessor(...args);
+    }
+    createMediaStreamSource(stream) {
+      window.captureRate = this.sampleRate;
+      return super.createMediaStreamSource(stream);
+    }
+  };
+  // Only the test canvas can be shared, even on a physical workstation.
+  const view = (camera = false) => {
+    const canvas = document.createElement("canvas"); canvas.width = 1280; canvas.height = 720;
+    const paint = canvas.getContext("2d");
+    function draw() {
+      paint.fillStyle = camera ? "#284050" : "#2a4934"; paint.fillRect(0, 0, 1280, 720);
+      paint.fillStyle = "#f7f7ee";
+      if (camera) {
+        paint.beginPath(); paint.arc(640, 360, 92, 0, Math.PI * 2); paint.fill();
+        paint.fillStyle = "#5496aa";
+        paint.beginPath(); paint.arc(640, 360, 56, 0, Math.PI * 2); paint.fill();
+      } else {
+        paint.font = "56px sans-serif"; paint.textAlign = "center";
+        paint.fillText("Shared screen", 640, 380);
+      }
+    }
+    draw();
+    const stream = canvas.captureStream(5);
+    const frame = setInterval(draw, 180);
+    const track = stream.getVideoTracks()[0], stop = track.stop.bind(track);
+    track.stop = () => { clearInterval(frame); stop(); };
+    return stream;
+  };
+  const display = async () => view();
+  // A WebKit navigator can supply a fresh MediaDevices wrapper after
+  // initialization. Install the fixture on the prototype before capture.
+  Object.defineProperty(MediaDevices.prototype, "getDisplayMedia", { value: display, configurable: true, writable: true });
+  window.testDisplay = display;
+  if (!useWebKit) return;
+  // WebKit has no Chromium fake-device flags. Leave the audio worklet,
+  // encoding, socket and playback untouched. Inject only the devices.
+  const capture = async constraints => {
+    if (constraints.video) return view(true);
+    const audio = new AudioContext();
+    const output = audio.createMediaStreamDestination();
+    const tone = audio.createOscillator(), gain = audio.createGain();
+    tone.frequency.value = 280; gain.gain.value = 0;
+    tone.connect(gain); gain.connect(output); tone.start();
+    await audio.resume();
+    window.sendTestTone = () => {
+      gain.gain.setValueAtTime(.3, audio.currentTime);
+      gain.gain.setValueAtTime(0, audio.currentTime + .5);
+      return audio.sampleRate;
+    };
+    const track = output.stream.getAudioTracks()[0], stop = track.stop.bind(track);
+    track.stop = () => { stop(); void audio.close(); };
+    return output.stream;
+  };
+  Object.defineProperty(MediaDevices.prototype, "getUserMedia", { value: capture, configurable: true, writable: true });
+  window.testCapture = capture;
+}
+
 async function exercise(browser, origin, rate, fallback, handle, interrupt = false, unreachableSFU = false) {
-  const context = await browser.newContext({ locale:interrupt ? "zh-CN" : "en-US", viewport: { width: 1280, height: 850 }, permissions: ["microphone", "camera"] });
+  const viewport = { width: 1280, height: 850 };
+  const dir = process.env.LAMP_CALL_VIDEO_DIR;
+  const context = await browser.newContext({
+    locale: interrupt ? "zh-CN" : "en-US", viewport,
+    // Route interception must see the deliberately stale answer and the
+    // simulated offline SFU. PWA behavior has its own browser check.
+    serviceWorkers: "block",
+    ...(useWebKit ? { hasTouch: true } : { permissions: ["microphone", "camera"] }),
+    ...(dir && !fallback && !interrupt ? { recordVideo: { dir, size: viewport } } : {}),
+  });
   try {
-    await context.addInitScript(({ rate, fallback }) => {
-      window.AudioContext = class extends AudioContext { constructor(opts = {}) { super({ ...opts, sampleRate: rate }); } };
-      if (fallback) Object.defineProperty(BaseAudioContext.prototype, "audioWorklet", { get: () => undefined });
-      // Only the test canvas can be shared, even on a physical workstation.
-      navigator.mediaDevices.getDisplayMedia = async () => {
-        const canvas = document.createElement("canvas"); canvas.width = 1280; canvas.height = 720;
-        const paint = canvas.getContext("2d"); paint.fillStyle = "#2a4934"; paint.fillRect(0, 0, 1280, 720);
-        const stream = canvas.captureStream(5);
-        const frame = setInterval(() => paint.fillRect(0, 0, 1280, 720), 180);
-        const track = stream.getVideoTracks()[0], stop = track.stop.bind(track);
-        track.stop = () => { clearInterval(frame); stop(); };
-        return stream;
-      };
-    }, { rate, fallback });
+    await context.addInitScript(installDevices, { rate, fallback, useWebKit });
     const page = await context.newPage();
     const errors = [], frames = [], received = [], pcmSizes = [], captured = [];
     let disconnectedRoom;
@@ -192,6 +282,8 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       ws.on("framereceived", ({ payload }) => { if (typeof payload === "string") received.push(JSON.parse(payload).type); });
     });
     await page.goto(origin);
+    assert(await page.evaluate(webkit => !!window.testDisplay && navigator.mediaDevices.getDisplayMedia === window.testDisplay
+      && (!webkit || !!window.testCapture && navigator.mediaDevices.getUserMedia === window.testCapture), useWebKit));
     await page.getByRole("textbox", { name: "Workspace handle" }).fill(handle);
     await page.getByRole("button", { name: "Enter workspace" }).click();
     await page.getByRole("heading", { name: "Lumi" }).waitFor();
@@ -216,16 +308,21 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     const access = await response.json(), id = access.call_id;
     await until(() => pcmSizes.length > 5, "24 kHz binary microphone packets");
     assert(pcmSizes.every(size => size === 960), "20 ms packets must have 480 PCM16 samples");
+    assert.deepEqual(await page.evaluate(() => [window.captureRate, !!window.legacyAudio]), [rate, fallback]);
     const call = page.getByRole("dialog");
     await call.getByText("Direct Duplex WS", { exact: true }).waitFor();
+    const tap = useWebKit && !fallback && await phoneControls(page, call);
+    if (useWebKit) assert.equal(await page.evaluate(() => window.sendTestTone()), rate);
     await until(() => received.includes("transcript.final") && received.includes("audio.done"), "full-duplex response");
     if (interrupt) {
       await until(() => frames.some(f => f.type === "client.playback" && f.played_audio_ms >= 150), "partially audible reply");
-      await call.getByRole("button", { name: "Interrupt" }).click();
+      if (tap) await tap();
+      else await call.getByRole("button", { name: "Interrupt" }).click();
       await until(() => received.includes("server.audio.clear"), "server playback flush");
       await call.getByLabel("Live captions").getByText(/\[interrupted\]/).waitFor();
       const stop = frames.find(f => f.type === "client.barge_in");
       assert(stop && stop.played_audio_ms > 0 && stop.played_audio_ms < 790);
+      console.log(`${engine} interrupted the 800 ms reply at ${stop.played_audio_ms} ms of browser playback`);
     } else {
       await until(() => frames.some(f => f.type === "client.playback" && f.played_audio_ms >= 790), "audible assistant response");
       await call.getByLabel("Live captions").getByText(/offline call response/).waitFor();
@@ -254,8 +351,11 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
     }
     if (process.env.LAMP_CALL_SCREENSHOT && !fallback && !interrupt) await call.screenshot({path: process.env.LAMP_CALL_SCREENSHOT});
     const ended = page.waitForResponse(r => r.request().method() === "DELETE" && r.url().endsWith("/" + id));
-    await call.getByRole("button", { name: "End call" }).click();
+    const hangUp = call.getByRole("button", { name: "End call" });
+    if (tap) await hangUp.tap();
+    else await hangUp.click();
     assert.equal((await ended).status(), 204);
+    if (tap) await page.setViewportSize(viewport);
     const history = await page.evaluate(async () => {
       const headers = { Authorization: "Bearer " + JSON.parse(sessionStorage.getItem("lamp.session.v1")).access_token };
       const me = await (await fetch("/bff/v1/me", { headers })).json();
@@ -293,7 +393,7 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       else await handoff(page, savedUser);
     }
     assert.deepEqual(errors, []);
-    console.log(rate + " Hz " + (unreachableSFU ? "LiveKit connection fallback" : interrupt ? "barge-in and truncated recording" : fallback ? "fallback, isolated" : "AudioWorklet, synchronized") + " passed");
+    console.log(engine + " " + rate + " Hz " + (unreachableSFU ? "LiveKit connection fallback" : interrupt ? "barge-in and truncated recording" : fallback ? "fallback, isolated" : "AudioWorklet, synchronized") + " passed");
   } finally { await context.close(); }
 }
 
@@ -301,11 +401,12 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
   const url = new URL(process.env.LAMP_WORKBENCH_TEST_URL || "http://127.0.0.1:3000");
   assert(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname), "Use the local loopback fixture");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lamp-call-browser-"));
-  const wav = path.join(dir, "input.wav"); tone(wav);
+  const wav = path.join(dir, "input.wav");
+  if (!useWebKit) tone(wav);
   let browser;
   try {
     const executablePath = process.env.LAMP_UI_CHROMIUM;
-    browser = await chromium.launch({ ...(executablePath ? { executablePath } : {channel: "chrome"}), headless: true, args: [
+    browser = useWebKit ? await webkit.launch() : await chromium.launch({ ...(executablePath ? { executablePath } : {channel: "chrome"}), headless: true, args: [
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--use-file-for-fake-audio-capture=" + wav,
       "--autoplay-policy=no-user-gesture-required",
     ] });
