@@ -292,7 +292,7 @@ func (s *service) mutatePulse(w http.ResponseWriter, r *http.Request, p pulse.Ca
 		}
 	}
 	if snap := spec.Snapshot; snap != nil {
-		if spec.Kind != pulse.Cron || snap.Kind != pulse.SnapshotCalendar && snap.Kind != pulse.SnapshotGmail {
+		if spec.Kind != pulse.Cron || snap.Kind != pulse.SnapshotCalendar && snap.Kind != pulse.SnapshotGmail && snap.Kind != pulse.SnapshotCalendarPrep {
 			fail(w, api.ErrInvalid)
 			return
 		}

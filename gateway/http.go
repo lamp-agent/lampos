@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/evolution"
+	"github.com/lamp-agent/lampos/api/pulse"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/pkg/boundary"
@@ -136,6 +137,9 @@ func probes(mux *http.ServeMux, cfg Config, roles Roles, ready func() bool) {
 			available = append(available, "pulse_triggers", "idle_memory_weave", "swarm_barriers")
 			if cfg.supportsPulseSnapshots() {
 				available = append(available, "pulse_personal_snapshots")
+				if cfg.supportsPulseSnapshotKind(pulse.SnapshotCalendarPrep) {
+					available = append(available, "pulse_calendar_prep")
+				}
 			}
 		} else if cfg.Storage.Driver == "memory" && roles.Harness && cfg.SchedulerURL == "" {
 			// initPulses installs a process-local configuration editor here.

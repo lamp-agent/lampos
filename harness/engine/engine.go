@@ -107,7 +107,9 @@ type Config struct {
 	CaptureConnectorBindings func(context.Context, api.Scope, []string) (map[string]string, error)
 	// PulseSnapshot resolves one fixed owner-selected read from the committed
 	// firing. The resulting external evidence is never exposed as a tool.
-	PulseSnapshot func(context.Context, int64, []string) (json.RawMessage, error)
+	PulseSnapshot func(context.Context, int64, []string) (json.RawMessage, *api.CalendarObservation, error)
+	// CalendarPrep executes only an authenticated, approved fixed time block.
+	CalendarPrep func(context.Context, api.ProactiveInboxItem) (string, error)
 	// DisablePulseInbox keeps synthetic briefing trials on the publish-or-suppress contract.
 	DisablePulseInbox bool
 	// AuthorizeAppAgent reloads an application's current status and allowlist.

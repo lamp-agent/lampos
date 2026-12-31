@@ -286,6 +286,8 @@ type RunWatermark struct {
 // Step commits compare the claimed CheckpointStep and advance it once. Running
 // retains the current lease. Waiting states and terminal states relinquish it.
 type RunStep struct {
+	CalendarObservation                         *api.CalendarObservation
+	CalendarOutcome                             string
 	InboxItem                                   *api.ProactiveInboxItem
 	BrowserAgentVersion                         int
 	BrowserTraceIncomplete                      bool
@@ -479,6 +481,10 @@ func TerminalRun(s RunStatus) bool {
 }
 
 func (r *Run) CheckPrivateStep(step RunStep) error {
+	if step.CalendarObservation != nil && (r.Origin != OriginProactiveCron || step.Status != RunCompletedSuppressed || step.InboxItem != nil) ||
+		step.CalendarOutcome != "" && (r.Origin != OriginUserTurn || step.Status != RunCompleted) {
+		return api.ErrInvalid
+	}
 	if step.InboxItem != nil && (!r.IsProactive() || step.Status != RunCompleted) {
 		return api.ErrInvalid
 	}

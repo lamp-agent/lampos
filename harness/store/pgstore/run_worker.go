@@ -385,11 +385,21 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim contracts.Run, step 
 	if err := pgCheckExpiry(ctx, tx, locked.LeaseExpiresAt); err != nil {
 		return contracts.Run{}, err
 	}
-	if (len(step.Events) > 0 || step.WorkspaceCheckpoint != nil || step.InboxItem != nil) && session.LastSeq != step.ExpectedHead {
+	if (len(step.Events) > 0 || step.WorkspaceCheckpoint != nil || step.InboxItem != nil || step.CalendarObservation != nil) && session.LastSeq != step.ExpectedHead {
 		return contracts.Run{}, api.ErrConflict
 	}
 	if step.ExpectedLineageRevision != nil && session.LineageRevision != *step.ExpectedLineageRevision {
 		return contracts.Run{}, api.ErrConflict
+	}
+	if step.CalendarObservation != nil {
+		if err := pgCalendarObservation(ctx, tx, locked, session, step); err != nil {
+			return contracts.Run{}, err
+		}
+	}
+	if step.CalendarOutcome != "" {
+		if err := pgCalendarResult(ctx, tx, locked, step.CalendarOutcome); err != nil {
+			return contracts.Run{}, err
+		}
 	}
 	if step.InboxItem != nil {
 		item, err := contracts.PrepareInboxItem(locked, session, step)

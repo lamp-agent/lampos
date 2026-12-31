@@ -13,6 +13,18 @@ import (
 var _ contracts.ProactiveInboxStore = (*Postgres)(nil)
 
 func pgInsertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.ProactiveInboxItem) error {
+	return insertInbox(ctx, tx, owner, i, nil)
+}
+
+func insertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.ProactiveInboxItem, calendar *api.CalendarPrepBinding) error {
+	var private any
+	if calendar != nil {
+		b, err := json.Marshal(calendar)
+		if err != nil {
+			return err
+		}
+		private = string(b)
+	}
 	events, err := json.Marshal(i.SourceEvents)
 	if err != nil {
 		return err
@@ -22,24 +34,50 @@ func pgInsertInbox(ctx context.Context, tx *sql.Tx, owner api.Scope, i api.Proac
 		expires = i.ExpiresAt
 	}
 	// Keep the prompt apart from model-defined keys in the preview object.
-	_, err = tx.ExecContext(ctx, `INSERT INTO proactive_inbox_items
+	res, err := tx.ExecContext(ctx, `INSERT INTO proactive_inbox_items
 		(tenant_id,user_id,item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,status,
 		 action_kind,target_connector,target_account_label,draft_payload,source_events,action_hash,created_at,expires_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-		 jsonb_build_object('foreground_prompt',$15::text,'preview',$16::jsonb),$17,$18,$19,$20)`,
+		 jsonb_build_object('foreground_prompt',$15::text,'preview',$16::jsonb) ||
+          CASE WHEN $21::jsonb IS NOT NULL THEN jsonb_build_object('calendar',$21::jsonb) ELSE '{}'::jsonb END,
+          $17,$18,$19,$20) ON CONFLICT (tenant_id,user_id,item_id) DO NOTHING`,
 		owner.TenantID, owner.UserID, i.ItemID, i.SessionID, i.SourceRunID, i.AgentID, i.AgentVersion,
 		i.Title, i.Summary, i.Urgency, i.Status, i.ActionKind, i.TargetConnector, i.TargetAccountLabel,
-		i.ForegroundPrompt, string(i.DraftPayload), string(events), i.ActionHash, i.CreatedAt, expires)
+		i.ForegroundPrompt, string(i.DraftPayload), string(events), i.ActionHash, i.CreatedAt, expires, private)
+	if err == nil && calendar == nil {
+		n, e := res.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n != 1 {
+			return api.ErrConflict
+		}
+	}
 	return pgError(err)
 }
 
 // Project expiry at read time so filters and limits see the same snapshot.
-const pgInboxStatus = `CASE WHEN status='PENDING_APPROVAL' AND expires_at <= statement_timestamp()
-	THEN 'EXPIRED' ELSE status END`
+const pgInboxStatus = `CASE
+ WHEN status='PENDING_APPROVAL' AND expires_at <= statement_timestamp() THEN 'EXPIRED'
+ WHEN status='PENDING_APPROVAL' AND action_kind='calendar_prep' AND NOT EXISTS (
+    SELECT FROM triggers t
+    JOIN user_oauth_connections o ON o.id=(t.snapshot->>'connection_id')::uuid AND o.status='ACTIVE'
+    JOIN user_oauth_connections w ON w.id=(t.snapshot->>'prep_connection_id')::uuid AND w.status='ACTIVE'
+    WHERE t.id=(draft_payload#>>'{calendar,trigger_id}')::uuid AND t.status='ACTIVE'
+      AND t.revision::text=draft_payload#>>'{calendar,revision}'
+      AND t.snapshot->>'kind'='google_calendar_prep'
+ ) THEN 'EXPIRED'
+ ELSE status END`
 
 const pgInboxCols = `item_id,session_id,source_run_id,agent_id,agent_version,title,summary,urgency,` + pgInboxStatus + `,
 	action_kind,target_connector,target_account_label,COALESCE(draft_payload->>'foreground_prompt',''),COALESCE(draft_payload->'preview','{}'::jsonb),
-	source_events,action_hash,approval_run_id,created_at,expires_at,decided_at`
+	source_events,action_hash,approval_run_id,created_at,expires_at,decided_at,
+    CASE WHEN action_kind='calendar_prep' AND status='APPROVED' THEN
+        COALESCE(draft_payload#>>'{calendar,outcome}',
+            CASE WHEN EXISTS(SELECT FROM agent_runs r WHERE r.id=NULLIF(approval_run_id,'')::uuid AND r.status IN ('QUEUED','RUNNING')) THEN 'QUEUED'
+            WHEN draft_payload#>>'{calendar,attempted}'='true' THEN 'UNCERTAIN'
+            ELSE 'FAILED' END)
+        ELSE '' END`
 
 const pgInboxOwner = `tenant_id=$1 AND user_id=$2 AND EXISTS(SELECT 1 FROM users WHERE tenant_id=$3 AND subject=$2 AND NOT erasing)`
 
@@ -51,7 +89,7 @@ func scanInboxItem(row scanner) (api.ProactiveInboxItem, error) {
 	var draft, events []byte
 	err := row.Scan(&i.ItemID, &i.SessionID, &i.SourceRunID, &i.AgentID, &i.AgentVersion, &i.Title,
 		&i.Summary, &i.Urgency, &i.Status, &i.ActionKind, &i.TargetConnector, &i.TargetAccountLabel,
-		&i.ForegroundPrompt, &draft, &events, &i.ActionHash, &i.ApprovalRunID, &i.CreatedAt, &expires, &decided)
+		&i.ForegroundPrompt, &draft, &events, &i.ActionHash, &i.ApprovalRunID, &i.CreatedAt, &expires, &decided, &i.ExecutionStatus)
 	if err != nil {
 		return api.ProactiveInboxItem{}, pgError(err)
 	}

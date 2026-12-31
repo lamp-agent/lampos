@@ -154,7 +154,7 @@ func (s *service) approveInboxItem(ctx context.Context, inbox store.ProactiveInb
 		ItemID: item.ItemID, ExpectedActionHash: q.ExpectedActionHash,
 		TargetConnector: item.TargetConnector, TargetAccountLabel: item.TargetAccountLabel,
 	}}
-	if item.ActionKind == "connector_action" {
+	if item.ActionKind == "connector_action" || item.ActionKind == api.CalendarPrep {
 		profile, err := s.kernel.ResolveExecutionSpec(ctx, session, engine.RunOverrides{})
 		if err != nil {
 			return item, err

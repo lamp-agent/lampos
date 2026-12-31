@@ -61,6 +61,10 @@ func (s *runStep) withInboxDraft(ctx context.Context) (context.Context, error) {
 		hash != a.ExpectedActionHash || hash != item.ActionHash {
 		return ctx, api.ErrConflict
 	}
+	if item.ActionKind == api.CalendarPrep {
+		s.calendarApproval = &item
+		return ctx, nil
+	}
 	if item.TargetConnector == "" && string(item.DraftPayload) == "{}" {
 		return ctx, nil
 	}
@@ -252,24 +256,24 @@ func (s *runStep) proposePulse(ctx context.Context, call providers.ToolCall, usa
 
 // Called only on the analysis step, after the lease, quota and personal
 // profile have been established. Never persist a copy in the checkpoint.
-func (s *runStep) readPulseSnapshot(ctx context.Context, allowed []string) error {
+func (s *runStep) readPulseSnapshot(ctx context.Context, allowed []string) (*api.CalendarObservation, error) {
 	if s.c.ModelStep != 1 || len(allowed) == 0 {
-		return api.ErrForbidden
+		return nil, api.ErrForbidden
 	}
 	if err := chargeTool(ctx, api.ToolIdempotencyKey(s.run.ID, s.c.ModelStep, "scheduled-snapshot")); err != nil {
-		return err
+		return nil, err
 	}
-	evidence, err := s.h.cfg.PulseSnapshot(ctx, s.in.SnapshotRevision, allowed)
-	if err != nil {
-		return err
+	evidence, scan, err := s.h.cfg.PulseSnapshot(ctx, s.in.SnapshotRevision, allowed)
+	if err != nil || scan != nil {
+		return scan, err
 	}
 	if len(evidence) < 3 || len(evidence) > 16<<10 || evidence[0] != '[' || !json.Valid(evidence) {
-		return api.ErrInvalid
+		return nil, api.ErrInvalid
 	}
 	// pulseWindow wraps this input as external_events. The projection layer
 	// persists its IFC provenance before any model receives the data.
 	s.in.Events = evidence
-	return nil
+	return nil, nil
 }
 
 func (s *runStep) contextPulseWindow(ctx context.Context) (harness.Window, error) {

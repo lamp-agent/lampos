@@ -164,6 +164,7 @@ func (s *service) configureRunIdentity(cfg *engine.Config) {
 	if s.connectorVault.RuntimeEnabled() {
 		cfg.CaptureConnectorBindings = s.connectorVault.CaptureBindings
 		cfg.PulseSnapshot = s.connectorVault.ReadPulseSnapshot
+		cfg.CalendarPrep = s.connectorVault.ExecuteCalendarPrep
 	}
 	s.captureMCPBindings(cfg)
 	if s.config.Edge.Enabled && s.edgeRegistry != nil {

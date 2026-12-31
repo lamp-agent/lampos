@@ -259,6 +259,7 @@ func (h *DynamicHarness) submittedRun(ctx context.Context, s harness.Session, id
 }
 
 type runStep struct {
+	calendarApproval *api.ProactiveInboxItem
 	replayGeneration uint64
 	replayAllowed    bool
 	toolFailed       bool
@@ -679,6 +680,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		if err != nil {
 			return err
 		}
+		if s.calendarApproval != nil {
+			return s.calendarTurn(ctx)
+		}
 	}
 	if s.proactive() {
 		if !s.c.PulseStarted {
@@ -686,8 +690,18 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			return s.commit(ctx, store.RunStep{Status: store.RunRunning}, nil)
 		}
 		if s.in.SnapshotRevision != 0 {
-			if err := s.readPulseSnapshot(ctx, snapshotTools); err != nil {
+			scan, err := s.readPulseSnapshot(ctx, snapshotTools)
+			if err != nil {
 				return err
+			}
+			if scan != nil {
+				if !s.ownerInbox() || scan.Revision != s.in.SnapshotRevision {
+					return api.ErrForbidden
+				}
+				if err := ifc.Observe(ctx, "external_events"); err != nil {
+					return err
+				}
+				return s.commit(ctx, store.RunStep{Status: store.RunCompletedSuppressed, CalendarObservation: scan}, nil)
 			}
 		}
 		if s.contextMemoryTools() {
@@ -1092,7 +1106,7 @@ func (s *runStep) directPersonalRun() bool {
 // affected receipts at the new head without dispatching the model or tool again.
 func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream []RuntimeEvent, newOrigin bool) error {
 	delta.ExpectedHead = s.session.LastSeq
-	if len(delta.Events) > 0 || delta.WorkspaceCheckpoint != nil || delta.InboxItem != nil {
+	if len(delta.Events) > 0 || delta.WorkspaceCheckpoint != nil || delta.InboxItem != nil || delta.CalendarObservation != nil {
 		delta.ExpectedLineageRevision = &s.session.LineageRevision
 	}
 	checkpoint := s.c

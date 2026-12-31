@@ -25,8 +25,9 @@ import (
 // A real firing and its unchanged trigger must still authorize every read.
 type snapshotGrant struct {
 	pulse.Snapshot
-	firedAt time.Time
-	scope   string
+	firedAt   time.Time
+	scope     string
+	prepScope string
 }
 
 func (c Config) SupportsPulseSnapshots() bool {
@@ -44,6 +45,11 @@ func (c Config) SupportsPulseSnapshotKind(kind string) bool {
 	if err != nil || !providers["google"].snapshotEndpoint() {
 		return false
 	}
+	if kind == pulse.SnapshotCalendarPrep {
+		scopes := providers["google"].Scopes
+		return !slices.Contains(c.ApprovalTools, "gcal_create_event") && slices.Contains(scopes, GoogleScope+"calendar.readonly") &&
+			(slices.Contains(scopes, GoogleScope+"calendar.events.owned") || slices.Contains(scopes, GoogleScope+"calendar.events"))
+	}
 	for _, scope := range providers["google"].Scopes {
 		if (pulse.Snapshot{Kind: kind}).RequiredScope([]string{scope}) != "" {
 			return true
@@ -59,14 +65,16 @@ func (google connectorProvider) snapshotEndpoint() bool {
 
 func (s *Vault) snapshotGrant(ctx context.Context, revision int64, owner api.Scope, actor identity.Actor) (snapshotGrant, error) {
 	var grant snapshotGrant
-	var raw []byte
-	err := s.storage.db.QueryRowContext(ctx, `SELECT t.snapshot->>'kind', c.id::text, f.fired_at, c.scopes
+	var raw, writeScopes []byte
+	err := s.storage.db.QueryRowContext(ctx, `SELECT t.snapshot->>'kind', c.id::text, f.fired_at, c.scopes,COALESCE(w.id::text,''),w.scopes
 		FROM trigger_firings f JOIN triggers t ON t.id=f.trigger_id
 		JOIN agent_runs r ON r.id=f.run_id AND r.session_id=t.session_id
 		JOIN sessions s ON s.id=r.session_id AND s.agent_id=t.agent_id AND s.dot_id=r.dot_id
 		JOIN users u ON u.id=r.user_id
 		JOIN user_oauth_connections c ON c.user_id=u.id AND c.id=(t.snapshot->>'connection_id')::uuid
-		WHERE f.run_id=$1 AND t.session_id=$2 AND t.agent_id=$3 AND t.tenant_id=$4 AND t.user_id=$5
+		LEFT JOIN user_oauth_connections w ON w.user_id=u.id AND w.provider='google' AND w.status='ACTIVE'
+            AND w.id=(t.snapshot->>'prep_connection_id')::uuid
+        WHERE f.run_id=$1 AND t.session_id=$2 AND t.agent_id=$3 AND t.tenant_id=$4 AND t.user_id=$5
 		AND t.actor_id=t.user_id AND t.actor_type='HUMAN' AND t.kind='CRON' AND t.status='ACTIVE'
 		AND t.revision=$6 AND (r.input->>'snapshot_revision')=t.revision::text
 		AND r.origin='PROACTIVE_CRON' AND r.status='RUNNING' AND r.traffic_class='LIVE'
@@ -75,7 +83,7 @@ func (s *Vault) snapshotGrant(ctx context.Context, revision int64, owner api.Sco
 		AND u.tenant_id=sha256(convert_to(t.tenant_id,'UTF8')) AND u.subject=t.user_id AND NOT u.erasing
 		AND c.provider='google' AND c.status='ACTIVE'`,
 		actor.RunID, actor.SessionID, actor.AgentID, owner.TenantID, owner.UserID, revision, actor.LeaseEpoch, actor.DotID).
-		Scan(&grant.Kind, &grant.ConnectionID, &grant.firedAt, &raw)
+		Scan(&grant.Kind, &grant.ConnectionID, &grant.firedAt, &raw, &grant.PrepConnectionID, &writeScopes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return snapshotGrant{}, api.ErrForbidden
 	}
@@ -90,35 +98,46 @@ func (s *Vault) snapshotGrant(ctx context.Context, revision int64, owner api.Sco
 	if grant.scope == "" {
 		return snapshotGrant{}, api.ErrForbidden
 	}
+	if grant.Kind == pulse.SnapshotCalendarPrep {
+		if json.Unmarshal(writeScopes, &scopes) != nil {
+			return snapshotGrant{}, api.ErrForbidden
+		}
+		grant.prepScope = pulse.CalendarWriteScope(scopes)
+		if grant.prepScope == "" {
+			return snapshotGrant{}, api.ErrForbidden
+		}
+	}
 	return grant, nil
 }
 
-func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed []string) (json.RawMessage, error) {
+func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed []string) (json.RawMessage, *api.CalendarObservation, error) {
+	var observed *api.CalendarObservation
 	if !s.RuntimeEnabled() || s.policy.Agents == nil || s.policy.GuardOrgRole == nil || revision < 1 || harness.UntrustedInterop(ctx) {
-		return nil, api.ErrForbidden
+		return nil, nil, api.ErrForbidden
 	}
 	owner, actor, err := identity.BoundPersonalRun(ctx)
 	if err != nil || !authn.LiveTicketOwner(owner) || strings.HasPrefix(owner.TenantID, "app.") {
-		return nil, api.ErrForbidden
+		return nil, nil, api.ErrForbidden
 	}
 	google := s.providers["google"]
 	// A deployment can use a custom relay for attended OAuth. It cannot
 	// silently redirect the fixed background reads or their token refresh.
 	if !google.snapshotEndpoint() {
-		return nil, api.ErrForbidden
+		return nil, nil, api.ErrForbidden
 	}
 	grant, err := s.snapshotGrant(ctx, revision, owner, actor)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tool, host, call := grant.request()
-	if tool == "" || !slices.Contains(allowed, tool) || slices.Contains(s.approvalTools, tool) {
-		return nil, api.ErrForbidden
+	if tool == "" || !slices.Contains(allowed, tool) || slices.Contains(s.approvalTools, tool) ||
+		grant.Kind == pulse.SnapshotCalendarPrep && (!slices.Contains(allowed, "gcal_create_event") || slices.Contains(s.approvalTools, "gcal_create_event")) {
+		return nil, nil, api.ErrForbidden
 	}
 	req := vault.Request{Owner: owner, SessionID: actor.SessionID, AgentID: actor.AgentID,
 		AgentVersion: actor.AgentVersion, ConnectionID: grant.ConnectionID, Provider: "google", Scopes: []string{grant.scope}}
 	// The ordinary tool vault remains restricted to user turns. This separate
-	// resolver exists for exactly one fixed GET and is unreachable from tools.
+	// resolver permits only fixed read operations and is unreachable from tools.
 	check := func(ctx context.Context, _ vault.Request) ([]string, error) {
 		if err := s.policy.GuardOrgRole(ctx, owner, "member"); err != nil {
 			return nil, err
@@ -137,10 +156,15 @@ func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed [
 		if err != nil {
 			return nil, err
 		}
-		if live.Snapshot != grant.Snapshot || live.scope != grant.scope || !live.firedAt.Equal(grant.firedAt) {
+		if live.Snapshot != grant.Snapshot || live.scope != grant.scope || live.prepScope != grant.prepScope || !live.firedAt.Equal(grant.firedAt) {
 			return nil, api.ErrForbidden
 		}
 		if !slices.Contains(policy.ConnectorScopes["google"], grant.scope) {
+			return nil, api.ErrForbidden
+		}
+		if grant.Kind == pulse.SnapshotCalendarPrep &&
+			(!slices.Contains(policy.ConnectorScopes["google"], grant.prepScope) ||
+				!slices.Contains(policy.AlwaysLoadedTools, "gcal_create_event") && !slices.Contains(policy.AllowedTools, "gcal_create_event")) {
 			return nil, api.ErrForbidden
 		}
 		return policy.ConnectorScopes["google"], nil
@@ -149,6 +173,31 @@ func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed [
 	sender := Tools{providers: map[string]connectorProvider{"google": google}, client: s.Client}
 	var result json.RawMessage
 	err = vault.NewResolver(s.storage, check).WithToken(ctx, req, func(ctx context.Context, token []byte) error {
+		if grant.Kind == pulse.SnapshotCalendarPrep {
+			// Only provider-selected metadata is read in this branch. Neither
+			// the token nor change evidence is made available to a model.
+			guard := func() error { _, err := check(ctx, req); return err }
+			now := grant.firedAt.UTC().Truncate(time.Second)
+			calendar, err := sender.calendarIdentity(ctx, token, owner, guard)
+			if err != nil {
+				return err
+			}
+			events, err := sender.calendarWindow(ctx, token, calendar, now, now.Add(24*time.Hour), guard)
+			if err != nil {
+				return err
+			}
+			if err = guard(); err != nil {
+				return err
+			}
+			scan := &api.CalendarObservation{Revision: revision, FiredAt: grant.firedAt, Calendar: calendar, Starts: make(map[string]time.Time)}
+			for _, event := range events {
+				if event.eligible {
+					scan.Starts[event.key] = event.start
+				}
+			}
+			observed = scan
+			return nil
+		}
 		raw, err := sender.send(ctx, connectorTool{provider: "google", effect: api.ReadOnly}, call, token)
 		if err != nil {
 			return err
@@ -160,7 +209,7 @@ func (s *Vault) ReadPulseSnapshot(ctx context.Context, revision int64, allowed [
 		result, err = grant.project(raw)
 		return err
 	})
-	return result, err
+	return result, observed, err
 }
 
 func (g snapshotGrant) request() (tool, host string, call connectorCall) {
@@ -168,6 +217,8 @@ func (g snapshotGrant) request() (tool, host string, call connectorCall) {
 	case pulse.SnapshotGmail:
 		return "gmail_list_messages", "https://gmail.googleapis.com", connectorGet("/gmail/v1/users/me/labels/INBOX",
 			url.Values{"fields": {"messagesUnread,threadsUnread"}})
+	case pulse.SnapshotCalendarPrep:
+		return "gcal_list_events", "https://www.googleapis.com", connectorCall{}
 	case pulse.SnapshotCalendar:
 		start := g.firedAt.UTC().Truncate(time.Second)
 		return "gcal_list_events", "https://www.googleapis.com", connectorGet("/calendar/v3/calendars/primary/events", url.Values{

@@ -37,6 +37,7 @@ type ProactiveInboxItem struct {
 	ForegroundPrompt   string          `json:"foreground_prompt,omitempty"`
 	SourceEvents       []string        `json:"source_events"`
 	ActionHash         string          `json:"action_hash,omitempty"`
+	ExecutionStatus    string          `json:"execution_status,omitempty"`
 	ApprovalRunID      string          `json:"approval_run_id,omitempty"`
 	CreatedAt          time.Time       `json:"created_at"`
 	ExpiresAt          time.Time       `json:"expires_at,omitzero"`
@@ -90,8 +91,14 @@ func InboxActionHash(owner Scope, i ProactiveInboxItem) (string, error) {
 			return "", ErrInvalid
 		}
 	}
-	payload, err := json.Marshal([]any{owner.TenantID, owner.UserID, i.AgentID, i.ActionKind,
-		i.TargetConnector, i.TargetAccountLabel, i.ForegroundPrompt, draft})
+	fields := []any{owner.TenantID, owner.UserID, i.AgentID, i.ActionKind,
+		i.TargetConnector, i.TargetAccountLabel, i.ForegroundPrompt, draft}
+	if i.ActionKind == CalendarPrep {
+		// Two meetings can move to identical times. The trusted item ID
+		// commits to the exact calendar, instance and approved interval.
+		fields = append(fields, i.ItemID, i.SourceRunID, i.SessionID, i.AgentVersion)
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return "", err
 	}

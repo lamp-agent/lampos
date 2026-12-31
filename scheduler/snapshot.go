@@ -16,11 +16,19 @@ func normalizeSnapshot(spec *pulse.Spec) error {
 		return nil
 	}
 	snap := *spec.Snapshot
-	if spec.Kind != pulse.Cron || (snap.Kind != pulse.SnapshotCalendar && snap.Kind != pulse.SnapshotGmail) ||
+	if spec.Kind != pulse.Cron || (snap.Kind != pulse.SnapshotCalendar && snap.Kind != pulse.SnapshotGmail && snap.Kind != pulse.SnapshotCalendarPrep) ||
 		!uuidPattern.MatchString(snap.ConnectionID) {
 		return api.ErrInvalid
 	}
 	snap.ConnectionID = strings.ToLower(snap.ConnectionID)
+	if snap.Kind == pulse.SnapshotCalendarPrep {
+		snap.PrepConnectionID = strings.ToLower(snap.PrepConnectionID)
+		if !uuidPattern.MatchString(snap.PrepConnectionID) || snap.ConnectionID == snap.PrepConnectionID {
+			return api.ErrInvalid
+		}
+	} else if snap.PrepConnectionID != "" {
+		return api.ErrInvalid
+	}
 	spec.Snapshot = &snap
 	return nil
 }
@@ -52,6 +60,22 @@ func bindSnapshot(ctx context.Context, tx *sql.Tx, c pulse.Caller, spec pulse.Sp
 	var scopes []string
 	if json.Unmarshal(raw, &scopes) != nil || spec.Snapshot.RequiredScope(scopes) == "" {
 		return nil, api.ErrForbidden
+	}
+	if spec.Snapshot.Kind == pulse.SnapshotCalendarPrep {
+		// The scheduler only validates metadata. It never acquires this token.
+		err = tx.QueryRowContext(ctx, `SELECT w.scopes FROM user_oauth_connections w
+       JOIN user_oauth_connections r ON w.user_id=r.user_id
+       WHERE r.id=$1 AND w.id=$2 AND w.status='ACTIVE' AND w.provider='google' FOR SHARE OF w`,
+			spec.Snapshot.ConnectionID, spec.Snapshot.PrepConnectionID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, api.ErrForbidden
+		}
+		if err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(raw, &scopes) != nil || pulse.CalendarWriteScope(scopes) == "" {
+			return nil, api.ErrForbidden
+		}
 	}
 	encoded, err := json.Marshal(spec.Snapshot)
 	return string(encoded), err
