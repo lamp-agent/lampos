@@ -45,6 +45,12 @@ func TestConnectorGitHubConfig(t *testing.T) {
 	for _, change := range []func(*GitHubIssueHookConfig){
 		func(h *GitHubIssueHookConfig) { h.ID = "../other" },
 		func(h *GitHubIssueHookConfig) { h.Event = "workflow_run" },
+		func(h *GitHubIssueHookConfig) { h.Event = "pull_request" },
+		func(h *GitHubIssueHookConfig) { h.Event = "pull_request_review" },
+		func(h *GitHubIssueHookConfig) { h.Event, h.RepositoryOwnerID, h.WorkflowID = "pull_request", 100, 7 },
+		func(h *GitHubIssueHookConfig) {
+			h.Event, h.RepositoryOwnerID, h.WorkflowID = "pull_request_review", 100, 7
+		},
 		func(h *GitHubIssueHookConfig) { h.Event = "push" },
 		func(h *GitHubIssueHookConfig) { h.WorkflowID = 7 },
 		func(h *GitHubIssueHookConfig) { h.TriggerRevision = 0 },

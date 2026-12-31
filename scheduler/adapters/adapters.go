@@ -18,14 +18,15 @@ import (
 )
 
 const (
-	Generic         = "trigger.generic"
-	GitHub          = "trigger.github"
-	GitHubFailure   = "trigger.github_failure"
-	Slack           = "trigger.slack"
-	Cron            = "trigger.cron"
-	runtimeID       = "trigger.extension"
-	ExtensionPrefix = "extension."
-	maxPayload      = 64 << 10
+	Generic           = "trigger.generic"
+	GitHub            = "trigger.github"
+	GitHubFailure     = "trigger.github_failure"
+	GitHubPullRequest = "trigger.github_pull_request"
+	Slack             = "trigger.slack"
+	Cron              = "trigger.cron"
+	runtimeID         = "trigger.extension"
+	ExtensionPrefix   = "extension."
+	maxPayload        = 64 << 10
 )
 
 // Input is a private copy for one invocation. Only the manifest dispatcher
@@ -64,6 +65,13 @@ func RegisterBuiltins(r *plugin.Registry) error {
 				return nil, api.ErrInvalid
 			}
 			return json.Marshal(f)
+		}},
+		{GitHubPullRequest, func(_ context.Context, in Input) (json.RawMessage, error) {
+			var p pulse.GitHubPullRequest
+			if json.Unmarshal(in.Payload, &p) != nil || !p.Valid() {
+				return nil, api.ErrInvalid
+			}
+			return json.Marshal(p)
 		}},
 		{Slack, slack},
 		{Cron, cron},

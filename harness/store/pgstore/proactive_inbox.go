@@ -38,7 +38,7 @@ func pgLockSnapshotPublication(ctx context.Context, tx *sql.Tx, r contracts.Run)
 // The owner may cancel the stream after a firing was queued. Bind the
 // publication to a consumed receipt and lock current authorization through
 // the same transaction as the final message and private inbox item.
-func pgLockGitHubFailure(ctx context.Context, tx *sql.Tx, r contracts.Run, i api.ProactiveInboxItem) error {
+func pgLockGitHubNotification(ctx context.Context, tx *sql.Tx, r contracts.Run, i api.ProactiveInboxItem) error {
 	if i.Status != api.InboxInfoOnly {
 		return api.ErrForbidden
 	}

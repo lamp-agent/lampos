@@ -408,8 +408,8 @@ func (p *Postgres) CommitRunStep(ctx context.Context, claim contracts.Run, step 
 				return contracts.Run{}, err
 			}
 		}
-		if refs := step.InboxItem.SourceEvents; locked.Origin == contracts.OriginProactiveEventBatch && len(refs) == 1 && pulse.IsGitHubFailureID(refs[0]) {
-			if err := pgLockGitHubFailure(ctx, tx, locked, *step.InboxItem); err != nil {
+		if refs := step.InboxItem.SourceEvents; locked.Origin == contracts.OriginProactiveEventBatch && len(refs) == 1 && pulse.IsGitHubNotificationID(refs[0]) {
+			if err := pgLockGitHubNotification(ctx, tx, locked, *step.InboxItem); err != nil {
 				return contracts.Run{}, err
 			}
 		}

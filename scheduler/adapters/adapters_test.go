@@ -83,6 +83,27 @@ func TestCompiledAdapterParityAndBounds(t *testing.T) {
 	}
 }
 
+func TestGitHubNotificationProjections(t *testing.T) {
+	r := registry(t)
+	const pr = `{"source":"github_pull_request","number":37,"action":"review_requested"}`
+	const failure = `{"source":"github_workflow_failure","workflow_id":7,"run_number":2,"run_attempt":1}`
+	in := strings.TrimSuffix(pr, "}") + `,"title":"private","actor":{"id":56}}`
+	if out, err := adapters.Event(t.Context(), r, adapters.GitHubPullRequest, []byte(in)); err != nil || string(out) != pr {
+		t.Fatalf("unexpected pull request projection: %v", err)
+	}
+	for _, bad := range []struct{ adapter, payload string }{
+		{adapters.GitHubFailure, pr},
+		{adapters.GitHubPullRequest, failure},
+		{adapters.GitHubPullRequest, strings.Replace(pr, "37", "0", 1)},
+		{adapters.GitHubPullRequest, strings.Replace(pr, "review_requested", "approved", 1)},
+		{adapters.GitHubPullRequest, strings.Replace(pr, "github_pull_request", "github", 1)},
+	} {
+		if _, err := adapters.Event(t.Context(), r, bad.adapter, []byte(bad.payload)); !errors.Is(err, api.ErrInvalid) {
+			t.Fatalf("accepted invalid %s projection: %v", bad.adapter, err)
+		}
+	}
+}
+
 func TestBuiltinProjectionsAndRuntimeSelection(t *testing.T) {
 	r := registry(t)
 	ctx := t.Context()

@@ -1,6 +1,6 @@
 # Personal connectors and signed GitHub feeds
 
-LampOS can turn GitHub issues or failed Actions runs into private updates in an existing personal session. The repository webhook grants no OAuth access. Connecting an account grants no webhook subscription. Both features are off until configured.
+LampOS can turn GitHub issues, pull requests, reviews and failed Actions runs into private updates in an existing personal session. The repository webhook grants no OAuth access. Connecting an account grants no webhook subscription. Both features are off until configured.
 
 ## Try the local path
 
@@ -61,6 +61,52 @@ github_issue_hooks:
 Read `GET /v1/agent-api/inbox?status=INFO_ONLY`. Each alert carries a `source_events` receipt and the workflow, run and attempt numbers. It also appears in the bound session. The receipt identifies one attempt per subscription, even if the unsigned delivery ID, formatting or title changes. A failed rerun has a new [`run_attempt`](https://docs.github.com/en/rest/actions/workflow-runs). The fixed notification does not call a model, run tools or retry a job. The `trigger.github_failure` adapter is reserved for this verified webhook. Direct events sent to a trigger cannot claim that source. Branch names, commit messages, actor details and URLs stay out of the alert and event buffer.
 
 To stop delivery, send `DELETE /v1/agent-api/triggers/{trigger_id}` with its current quoted `If-Match` revision, then disable the webhook. Cancellation also prevents queued alerts from publishing. A trigger edit invalidates the old binding. On HTTP 412, review the updated trigger, pin its new revision on Gateway and redeliver. If the trigger was canceled, create a fresh subscription. After a repository transfer, verify the new owner ID before updating the binding. Removing a personal OAuth connection has no effect on this independently signed feed.
+
+## Watch pull requests and reviews
+
+The personal inbox can tell you when a pull request opens or a reviewer requests changes. Each notice identifies the pull request by number. A review request is activity in the subscribed repository. Check GitHub to see who was asked to review.
+
+1. Finish upgrading all Gateway, Scheduler and Runtime replicas before enabling these feeds. Older replicas may reject a delivery or fail a queued notification. Use PostgreSQL and the same [signed, single-item trigger setup](#get-a-private-github-actions-failure-alert) as for CI. Create a separate personal root `EVENT_STREAM` for each feed with `max_batch_size: 1`, isolated context and a dedicated signing key. The required instruction can describe the subscription, such as `Tell me when someone requests changes.` It cannot change the notification or select an action.
+2. Add one binding per event type to Gateway's existing `github_issue_hooks` list. Replace the owner, repository, trigger IDs and revisions. Omit `workflow_id`. Use a unique random webhook secret per binding and keep it separate from all stream keys. The stream keys must match the corresponding Scheduler signing grants.
+
+```yaml
+github_issue_hooks:
+  - id: work-pr
+    event: pull_request
+    repository_owner_id: 100
+    repository_id: 42
+    tenant_id: personal-tenant
+    user_id: personal-owner
+    agent_id: dot-default
+    trigger_id: "11111111-2222-3333-4444-555555555555"
+    trigger_revision: 1
+    webhook_secret_env: LAMP_PR_WEBHOOK
+    stream_key_env: LAMP_PR_STREAM
+  - id: work-review
+    event: pull_request_review
+    repository_owner_id: 100
+    repository_id: 42
+    tenant_id: personal-tenant
+    user_id: personal-owner
+    agent_id: dot-default
+    trigger_id: "22222222-3333-4444-5555-666666666666"
+    trigger_revision: 1
+    webhook_secret_env: LAMP_REVIEW_WEBHOOK
+    stream_key_env: LAMP_REVIEW_STREAM
+```
+
+3. In the GitHub repository, configure a JSON webhook for [Pull requests](https://docs.github.com/en/webhooks/webhook-events-and-payloads#pull_request) at `https://<gateway-host>/v1/connectors/github/webhooks/work-pr` and a separate one for [Pull request reviews](https://docs.github.com/en/webhooks/webhook-events-and-payloads#pull_request_review) at `https://<gateway-host>/v1/connectors/github/webhooks/work-review`. Select only the matching event on each. Gateway verifies the signature, repository, repository owner and pull request's base repository. A fork can supply the head branch.
+4. Read `GET /v1/agent-api/inbox?status=INFO_ONLY` as the owner. The fixed notice also appears in the personal session. Only the source, number and action enter the event payload. Names, account IDs, titles, comments, links and code stay out. The notice invokes no model or tools, sends no messages to GitHub and grants no approval. Changing or canceling the trigger also blocks publication of queued notices pinned to its old revision.
+
+| Signed event | When a new notice is created for this subscription |
+| --- | --- |
+| `pull_request` · `opened` | Once for the pull request ID. |
+| `pull_request` · `reopened`, `ready_for_review`, `review_requested` | Once per pull request ID, action and signed `pull_request.updated_at` instant. Requests for multiple reviewers with the same timestamp share one notice, including same-second updates when GitHub supplies whole seconds. |
+| `pull_request_review` · `submitted` with `review.state: changes_requested` | Once per pull request ID and review ID. A second review has its own receipt even when both arrive in the same second. |
+
+Other actions, approvals and ordinary review comments return `204`. Redelivery with a new unsigned delivery header or changed display text produces the same receipt. A new trigger has an independent receipt history. Treat `source_events` as opaque identifiers. All fixed GitHub notifications share the original CI receipt prefix for compatibility. The `trigger.github_pull_request` adapter is reserved for verified deliveries.
+
+Run `go test -race -count=1 -v -run '^TestConnectorGitHubPullRequest' ./gateway` with the [local PostgreSQL fixture](#try-the-local-path) to exercise both feeds, redelivery, cross-repository rejection and cancellation without a GitHub account.
 
 ## Bind a GitHub repository
 

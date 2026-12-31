@@ -41,13 +41,14 @@ type Caller struct {
 	// Older Scheduler RPC readers reject this field instead of treating a
 	// newly admitted app as an operator-managed integration.
 	AnalysisOnly bool `json:"analysis_only,omitempty"`
-	// Only Gateway may set this after validating a bound workflow_run
-	// delivery. Generic event submissions cannot assert its provenance.
-	GitHubWorkflow bool        `json:"github_workflow,omitempty"`
-	Owner          api.Scope   `json:"owner"`
-	ActorID        string      `json:"actor_id"`
-	ActorType      string      `json:"actor_type"`
-	Fence          *LeaseFence `json:"fence,omitempty"`
+	// Only Gateway sets one of these after validating a bound delivery.
+	// Separate flags let older RPC readers reject unfamiliar feeds.
+	GitHubWorkflow    bool        `json:"github_workflow,omitempty"`
+	GitHubPullRequest bool        `json:"github_pull_request,omitempty"`
+	Owner             api.Scope   `json:"owner"`
+	ActorID           string      `json:"actor_id"`
+	ActorType         string      `json:"actor_type"`
+	Fence             *LeaseFence `json:"fence,omitempty"`
 }
 
 type Spec struct {

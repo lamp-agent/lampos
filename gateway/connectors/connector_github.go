@@ -22,8 +22,8 @@ import (
 	"github.com/lamp-agent/lampos/scheduler/adapters"
 )
 
-// GitHubIssueHookConfig binds an issue feed (default) or explicitly selected
-// workflow failures from a single repository to an existing, signed
+// GitHubIssueHookConfig binds issues (default), workflow failures, pull
+// requests or reviews from a single repository to an existing, signed
 // personal event trigger. Neither a URL nor a webhook body chooses an owner,
 // agent, trigger or signing key. No OAuth permission is required for ingress.
 type GitHubIssueHookConfig struct {
@@ -70,11 +70,15 @@ func (c Config) issueHooks(getenv func(string) string) (map[string]githubIssueHo
 		switch cfg.Event {
 		case "", "issues":
 			if cfg.RepositoryOwnerID != 0 || cfg.WorkflowID != 0 {
-				return nil, errors.New("workflow identifiers require a workflow_run binding")
+				return nil, errors.New("issues hooks do not take repository_owner_id or workflow_id")
 			}
 		case "workflow_run":
 			if cfg.RepositoryOwnerID < 1 || cfg.WorkflowID < 1 {
 				return nil, errors.New("workflow_run requires repository_owner_id and workflow_id")
+			}
+		case "pull_request", "pull_request_review":
+			if cfg.RepositoryOwnerID < 1 || cfg.WorkflowID != 0 {
+				return nil, errors.New("pull request hooks require repository_owner_id and cannot specify workflow_id")
 			}
 		default:
 			return nil, errors.New("unsupported github webhook event")
@@ -137,7 +141,7 @@ func (s HTTP) receiveGitHubIssue(w http.ResponseWriter, r *http.Request) {
 		Repository githubRepository `json:"repository"`
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Repository.ID != binding.cfg.RepositoryID ||
-		binding.cfg.Event == "workflow_run" && envelope.Repository.Owner.ID != binding.cfg.RepositoryOwnerID {
+		binding.cfg.RepositoryOwnerID != 0 && envelope.Repository.Owner.ID != binding.cfg.RepositoryOwnerID {
 		s.Fail(w, api.ErrForbidden)
 		return
 	}
@@ -180,11 +184,14 @@ func (s HTTP) receiveGitHubIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b githubIssueHook) project(kind string, body []byte) (pulse.Event, error) {
-	if b.cfg.Event == "workflow_run" {
-		if kind != "workflow_run" {
-			return pulse.Event{}, api.ErrInvalid
-		}
+	if b.cfg.Event != "" && kind != b.cfg.Event {
+		return pulse.Event{}, api.ErrInvalid
+	}
+	switch b.cfg.Event {
+	case "workflow_run":
 		return b.workflowFailure(body)
+	case "pull_request", "pull_request_review":
+		return b.pullRequest(body)
 	}
 	var input githubIssueEvent
 	if kind != "issues" || json.Unmarshal(body, &input) != nil || input.Issue.Number < 1 ||
@@ -213,7 +220,7 @@ func (b githubIssueHook) admit(ctx context.Context, control pulse.Control, input
 	if t.Revision != b.cfg.TriggerRevision {
 		return pulse.Receipt{}, pulse.ErrRevisionConflict
 	}
-	if b.cfg.Event == "workflow_run" && (t.MaxBatchSize != 1 || t.ContextMode != "") {
+	if pulse.IsGitHubNotificationID(input.ExternalEventID) && (t.MaxBatchSize != 1 || t.ContextMode != "") {
 		return pulse.Receipt{}, api.ErrForbidden
 	}
 	event, err := json.Marshal(input)
@@ -224,5 +231,6 @@ func (b githubIssueHook) admit(ctx context.Context, control pulse.Control, input
 	mac.Write(event)
 	caller := b.caller
 	caller.GitHubWorkflow = b.cfg.Event == "workflow_run"
+	caller.GitHubPullRequest = b.cfg.Event == "pull_request" || b.cfg.Event == "pull_request_review"
 	return control.Ingest(ctx, caller, t.ID, event, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 }

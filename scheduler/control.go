@@ -490,10 +490,10 @@ func (s *Store) Update(ctx context.Context, c pulse.Caller, id string, rev int64
 		changed := spec.Instruction != t.Instruction || spec.HMACSecretRef != t.HMACSecretRef || spec.ContextMode != t.ContextMode
 		// Ingest and fire hold the same trigger lock. Buffered messages
 		// must never cross an instruction or producer trust boundary. A
-		// fixed CI receipt also pins single-item delivery and its revision.
+		// fixed GitHub receipt also pins single-item delivery and its revision.
 		var pending bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM trigger_event_buffer
-			WHERE trigger_id=$1 AND consumed_at IS NULL AND ($2 OR external_event_id ~ $3))`, id, changed, "^"+pulse.GitHubFailurePrefix+"[0-9a-f]{64}$").Scan(&pending); err != nil {
+			WHERE trigger_id=$1 AND consumed_at IS NULL AND ($2 OR external_event_id ~ $3))`, id, changed, "^"+pulse.GitHubNotificationPrefix+"[0-9a-f]{64}$").Scan(&pending); err != nil {
 			return t, err
 		}
 		if pending {
@@ -649,12 +649,16 @@ func (s *Store) Ingest(ctx context.Context, c pulse.Caller, id string, body []by
 	}
 	// The reserved ID is meaningful only on a dedicated, signed personal
 	// stream. Do not permit generic or extension payloads to opt into it.
-	if c.GitHubWorkflow || ev.Adapter == adapters.GitHubFailure || pulse.IsGitHubFailureID(ev.ExternalEventID) {
-		if !c.GitHubWorkflow || !grant.personalRoot || ev.Adapter != adapters.GitHubFailure || !pulse.IsGitHubFailureID(ev.ExternalEventID) ||
-			!t.SignedEvents || ev.TriggerRevision != t.Revision || t.MaxBatchSize != 1 || t.ContextMode != "" ||
-			c.ActorType != "HUMAN" || c.ActorID != c.Owner.UserID || strings.HasPrefix(c.Owner.TenantID, "app.") {
-			return rc, api.ErrForbidden
-		}
+	fixed := pulse.IsGitHubNotificationID(ev.ExternalEventID)
+	workflow := ev.Adapter == adapters.GitHubFailure
+	pullRequest := ev.Adapter == adapters.GitHubPullRequest
+	if c.GitHubWorkflow != workflow || c.GitHubPullRequest != pullRequest || fixed != (workflow || pullRequest) {
+		return rc, api.ErrForbidden
+	}
+	if fixed && (!grant.personalRoot || !t.SignedEvents || ev.TriggerRevision != t.Revision ||
+		t.MaxBatchSize != 1 || t.ContextMode != "" || c.ActorType != "HUMAN" ||
+		c.ActorID != c.Owner.UserID || strings.HasPrefix(c.Owner.TenantID, "app.")) {
+		return rc, api.ErrForbidden
 	}
 	// Deduplicate the signed input and adapter selection, never a projection
 	// that could change across installations. Retries do not rerun a plugin.

@@ -129,7 +129,7 @@ func (p Pulse) fire(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 		if len(input.Events) == 0 {
 			return advanced, refreshBatch(ctx, tx, t)
 		}
-		if len(input.Events) == 1 && pulse.IsGitHubFailureID(input.Events[0].ExternalID) {
+		if len(input.Events) == 1 && pulse.IsGitHubNotificationID(input.Events[0].ExternalID) {
 			// The revision pins a fixed snapshot of this delivery. Older
 			// workers reject snapshots on event batches instead of treating
 			// this notification as an ordinary instruction to a model.

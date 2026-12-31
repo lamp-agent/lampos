@@ -699,7 +699,7 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		}
 		if s.in.SnapshotRevision != 0 {
 			if s.run.Origin == store.OriginProactiveEventBatch {
-				return s.publishGitHubFailure(ctx)
+				return s.publishGitHubNotification(ctx)
 			}
 			scan, err := s.readPulseSnapshot(ctx, snapshotTools)
 			if err != nil {
