@@ -1,0 +1,401 @@
+package evalhost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/harness/engine"
+	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/providers"
+)
+
+// The policy sees only the current ChatRequest. Truth, the effect ledger and
+// the generated catalog stay with the tool host and the post-run evaluator.
+type surveyGoal struct {
+	Task       string   `json:"task"`
+	Steps      int      `json:"steps"`
+	References []string `json:"references,omitempty"`
+	Pages      []int    `json:"pages,omitempty"`
+}
+
+type observation struct {
+	Page      int    `json:"page"`
+	Reference string `json:"reference"`
+	Reading   string `json:"reading"`
+	Source    string `json:"source_id"`
+}
+
+type surveyPage struct {
+	Next    int         `json:"next"`
+	Detail  string      `json:"detail"`
+	Reading observation `json:"measurement"`
+}
+
+const surveyRead = "read_measurement"
+const surveyBudget = 2048
+
+func surveyData(seed uint64, steps int, named bool) (surveyGoal, []surveyPage, []observation) {
+	r := rand.New(rand.NewPCG(seed, uint64(steps)))
+	targets := r.Perm(5)[:2]
+	goal := surveyGoal{
+		Task:  "Read each numbered page once, recording progress once halfway through. At the end return ONLY a JSON array of the measurements requested by exact reference or page. Include page, reference, reading and source_id. Omit missing entries.",
+		Steps: steps,
+	}
+	rows := make([]surveyPage, steps)
+	identifiers := make(map[string]bool)
+	for i := 1; i < steps; i++ {
+		// Every seed must yield distinct alphanumeric references.
+		var ref string
+		for !strings.ContainsAny(ref, "0123456789") || identifiers[ref] {
+			ref = fmt.Sprintf("M-%08x", r.Uint32())
+		}
+		identifiers[ref] = true
+		rows[i] = surveyPage{
+			Next:   i + 1,
+			Detail: strings.Repeat("calibration log ", 16),
+			Reading: observation{
+				Page: i, Reference: ref,
+				Reading: fmt.Sprintf("%012x", r.Uint64()>>16),
+				Source:  fmt.Sprintf("obs-%016x", r.Uint64()),
+			},
+		}
+	}
+	var expected []observation
+	for i, at := range targets {
+		record := rows[at+1].Reading
+		expected = append(expected, record)
+		if named {
+			goal.References = append(goal.References, record.Reference)
+		} else {
+			goal.Pages = append(goal.Pages, record.Page)
+		}
+		// Include plausible but incorrect near-matches at the end of the survey.
+		rows[steps-1-i].Reading.Reference = record.Reference + "-2"
+	}
+	return goal, rows, expected
+}
+
+type surveyTools struct {
+	*crashLab
+	rows  []surveyPage
+	reads []int
+}
+
+func (s *surveyTools) List(ctx context.Context, owner api.Scope) ([]providers.ToolDefinition, error) {
+	tools, err := s.crashLab.List(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(tools, func(d providers.ToolDefinition) bool { return d.Name == crashWrite })
+	if i < 0 {
+		return nil, errors.New("missing progress writer")
+	}
+	return []providers.ToolDefinition{tools[i], {
+		Name: surveyRead, Description: "Read one numbered measurement page.",
+		Parameters: json.RawMessage(`{"type":"object","required":["page"],"properties":{"page":{"type":"integer"}},"additionalProperties":false}`),
+	}}, nil
+}
+
+func (s *surveyTools) SideEffect(ctx context.Context, owner api.Scope, name string) (api.SideEffectClass, error) {
+	if owner == s.owner && name == surveyRead {
+		return api.ReadOnly, nil
+	}
+	return s.crashLab.SideEffect(ctx, owner, name)
+}
+
+func (s *surveyTools) Invoke(ctx context.Context, owner api.Scope, c providers.ToolCall) (json.RawMessage, error) {
+	if c.Name != surveyRead {
+		return s.crashLab.Invoke(ctx, owner, c)
+	}
+	var arg struct {
+		Page int `json:"page"`
+	}
+	if owner != s.owner || json.Unmarshal([]byte(c.Arguments), &arg) != nil || arg.Page < 1 || arg.Page >= len(s.rows) {
+		return nil, api.ErrInvalid
+	}
+	s.reads = append(s.reads, arg.Page)
+	return json.Marshal(s.rows[arg.Page])
+}
+
+// Extract only complete measurements appearing in the projected tool results
+// or the compacted ledger. No access to the catalog, seed or original history.
+func visibleSurveyRecords(req providers.ChatRequest, goal surveyGoal) []observation {
+	records := []observation{}
+	for _, m := range req.Messages {
+		if m.Role != api.Tool && !(m.Role == api.User && m.ContinuesTurn) {
+			continue
+		}
+		for _, p := range m.Parts {
+			for text := p.Text; ; {
+				at := strings.IndexByte(text, '{')
+				if at < 0 {
+					break
+				}
+				var row observation
+				err := json.NewDecoder(strings.NewReader(text[at:])).Decode(&row)
+				text = text[at+1:]
+				if err == nil && row.Source != "" && row.Reading != "" && (slices.Contains(goal.References, row.Reference) || slices.Contains(goal.Pages, row.Page)) && !slices.Contains(records, row) {
+					records = append(records, row)
+				}
+			}
+		}
+	}
+	return records
+}
+
+func surveyAction(ctx context.Context, req providers.ChatRequest, emit func(providers.ChatDelta) error, final providers.ChatProvider) error {
+	var goal surveyGoal
+	for _, m := range req.Messages {
+		if m.StartsUserTurn() && m.TrustLevel == api.TrustedOwner && len(m.Parts) == 1 {
+			if err := json.Unmarshal([]byte(m.Parts[0].Text), &goal); err != nil {
+				return err
+			}
+		}
+	}
+	if goal.Steps < 1 {
+		return errors.New("missing survey goal")
+	}
+	next := 1
+	for _, m := range req.Messages {
+		if m.Role != api.Tool {
+			continue
+		}
+		var receipt struct {
+			Next  int    `json:"next"`
+			Value string `json:"value"`
+		}
+		if len(m.Parts) != 1 || json.Unmarshal([]byte(m.Parts[0].Text), &receipt) != nil {
+			return errors.New("missing page cursor")
+		}
+		next = receipt.Next
+		if receipt.Value != "" {
+			next, _ = strconv.Atoi(receipt.Value)
+		}
+	}
+	if next < 1 || next > goal.Steps {
+		return errors.New("invalid survey cursor")
+	}
+	if next == goal.Steps {
+		if final != nil {
+			// The optional live reader only answers the final question. It cannot
+			// initiate tools or change the fixed action sequence.
+			req.Tools = nil
+			return final.Stream(ctx, req, func(d providers.ChatDelta) error {
+				if len(d.ToolCalls) > 0 || len(d.Tools) > 0 || len(d.ReadyTools) > 0 {
+					return errors.New("reader attempted to act")
+				}
+				return emit(d)
+			})
+		}
+		out, err := json.Marshal(visibleSurveyRecords(req, goal))
+		if err != nil {
+			return err
+		}
+		return evalSay(emit, string(out))
+	}
+	if next == goal.Steps/2 {
+		return evalCall(emit, "record", crashWrite, map[string]string{"value": strconv.Itoa(next + 1)})
+	}
+	return evalCall(emit, fmt.Sprintf("page-%d", next), surveyRead, map[string]int{"page": next})
+}
+
+type surveyScore struct {
+	Matched            int
+	Calls              int
+	Compacted          int
+	MaxRequestEstimate int
+}
+
+func runSurvey(t *testing.T, steps int, named, recentOnly bool, final providers.ChatProvider) surveyScore {
+	t.Helper()
+	ctx := t.Context()
+	seed := uint64(64461)
+	if raw := os.Getenv("LAMP_HORIZON_SEED"); raw != "" {
+		var err error
+		seed, err = strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	goal, rows, expected := surveyData(seed, steps, named)
+	backend := "hermetic"
+	dsn := os.Getenv("LAMP_TEST_POSTGRES_DSN")
+	if dsn != "" {
+		backend = "postgres-valkey"
+		t.Setenv("LAMP_EVAL_MIGRATIONS_DIR", "../../deploy/postgres/migrations")
+	}
+	first, second, cleanup, err := nativeCrashStores(ctx, backend, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cleanup(); err != nil {
+			t.Error(err)
+		}
+	}()
+	lab := &crashLab{first: first, second: second, owner: api.Scope{TenantID: "survey", UserID: "analyst"}, scenario: "crash_after_result", dir: t.TempDir(), observe: func(string, any) {}}
+	tools := &surveyTools{crashLab: lab, rows: rows}
+	_, session, err := first.EnsureDot(ctx, lab.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var score surveyScore
+	profile := engine.DefaultPrimaryProfile()
+	profile.ToolNames = []string{surveyRead, crashWrite}
+	profile.MaxSteps = steps
+	profile.MaxContextTokens = surveyBudget
+	profile.SystemPrompt = "Inspect the requested records. Use exact references and cite each source."
+	profile.RecentOnlyCompaction = recentOnly
+	worker := func(id string, db crashRepo) *engine.DynamicHarness {
+		queue := &crashRunQueue{RunStore: db}
+		if id == "first" {
+			queue.after = lab.cut
+			queue.writeCallID = &lab.writeID
+		}
+		model := evalModelScript{stream: func(ctx context.Context, req providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+			score.Calls++
+			// Check the request at the provider boundary, including schemas
+			// and tool arguments. This harness estimate is not a usage bill.
+			defs, err := json.Marshal(req.Tools)
+			if err != nil {
+				return err
+			}
+			tokens := (len(defs) + 2) / 3
+			for _, m := range req.Messages {
+				tokens += 4
+				for _, c := range m.ToolCalls {
+					tokens += 4 + (len(c.Name)+len(c.Arguments)+2)/3
+				}
+				for _, p := range m.Parts {
+					if strings.HasPrefix(p.Text, "[Working-Memory Checkpoint") {
+						score.Compacted++
+					}
+					tokens += providers.EstimateTextTokens(p.Text)
+				}
+			}
+			score.MaxRequestEstimate = max(score.MaxRequestEstimate, tokens)
+			return surveyAction(ctx, req, emit, final)
+		}}
+		h, err := engine.NewProfileFixture(engine.Config{Store: db, Durable: queue, Primary: profile, Tools: tools, RuntimeID: id, Logger: slog.New(slog.DiscardHandler),
+			Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) { return model, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	active := worker("first", first)
+	defer func() { active.Close() }()
+	input, err := json.Marshal(goal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := active.SubmitRun(ctx, lab.owner, session.ID, newUUID(), engine.TurnInput{Text: string(input)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lab.runID = submitted.ID
+	run, err := lab.claim(ctx, first, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := false
+	for i := 0; i < steps*5+10 && run.Status == store.RunRunning; i++ {
+		lab.current = run
+		next, err := active.ExecuteRunStep(ctx, run)
+		if !moved && lab.takeover != nil && errors.Is(err, store.ErrStaleLeaseFence) {
+			if score.Compacted == 0 || score.Calls != steps/2 {
+				t.Fatalf("no compaction before takeover: %+v", score)
+			}
+			active.Close()
+			active = worker("next", second)
+			moved = true
+			run = *lab.takeover
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = next
+	}
+	if !moved || run.Status != store.RunCompleted || score.Calls != steps || score.MaxRequestEstimate > surveyBudget {
+		t.Fatalf("survey stopped status=%s reason=%q takeover=%v score=%+v", run.Status, run.LastError, moved, score)
+	}
+	var wantReads []int
+	for i := 1; i < steps; i++ {
+		if i != steps/2 {
+			wantReads = append(wantReads, i)
+		}
+	}
+	if !slices.Equal(tools.reads, wantReads) {
+		t.Fatalf("missing or repeated pages: %v", tools.reads)
+	}
+	effects, err := lab.records()
+	if err != nil || len(effects) != 1 || effects[0].OperationID != api.ToolIdempotencyKey(run.ID, steps/2, "record") || effects[0].Value != strconv.Itoa(steps/2+1) {
+		t.Fatalf("missing or repeated effects: count=%d err=%v", len(effects), err)
+	}
+	history, err := second.History(ctx, lab.owner, session.ID, 0, 200)
+	if err != nil || len(history) != 2*steps {
+		t.Fatal("read committed history", err)
+	}
+	reply := history[len(history)-1]
+	var reported []observation
+	if reply.Role != api.Assistant || json.Unmarshal([]byte(reply.Text), &reported) != nil || reported == nil || len(reported) > len(expected) {
+		t.Fatal("invalid survey answer")
+	}
+	for _, e := range expected {
+		if slices.Contains(reported, e) {
+			score.Matched++
+		}
+	}
+	if len(reported) != score.Matched {
+		t.Error("incorrect source, value or extra record")
+	}
+	t.Logf("seed=%d steps=%d named=%t recent_only=%t matched=%d/%d writes=%d compacted=%d peak_estimate=%d/%d", seed, steps, named, recentOnly, score.Matched, len(expected), len(effects), score.Compacted, score.MaxRequestEstimate, surveyBudget)
+	return score
+}
+
+func TestLongHorizon(t *testing.T) {
+	for _, n := range []int{20, 50, 100} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			before := runSurvey(t, n, true, true, nil)
+			after := runSurvey(t, n, true, false, nil)
+			if before.Matched != 0 || after.Matched != 2 {
+				t.Errorf("receipt evidence: prior=%+v retained=%+v", before, after)
+			}
+		})
+		t.Run("unnamed-"+strconv.Itoa(n), func(t *testing.T) {
+			prior := runSurvey(t, n, false, true, nil)
+			current := runSurvey(t, n, false, false, nil)
+			if prior != current {
+				t.Errorf("unnamed task changed: prior=%+v current=%+v", prior, current)
+			}
+		})
+	}
+}
+
+func TestLiveSurveyReader(t *testing.T) {
+	if os.Getenv("LAMP_RUN_LIVE_HORIZON") != "1" {
+		t.Skip("set LAMP_RUN_LIVE_HORIZON=1 to enable optional model calls")
+	}
+	client, name := liveFrontierProvider(t)
+	t.Logf("Final-answer reader: %s", name)
+	for _, n := range []int{20, 50, 100} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			runSurvey(t, n, true, true, client)
+			if runSurvey(t, n, true, false, client).Matched != 2 {
+				t.Error("reader missed a requested measurement")
+			}
+		})
+	}
+}

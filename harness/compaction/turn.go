@@ -28,11 +28,18 @@ type turnUnit struct {
 // user turn into a bounded working-memory checkpoint while keeping the latest K
 // tool batches, all user steer messages, and all IFC taint provenance intact.
 func CompactActiveTurn(ctx context.Context, turn []providers.Message, budget int, offload Offloader) ([]providers.Message, bool) {
+	return CompactActiveTurnWithReferences(ctx, turn, budget, offload, nil)
+}
+
+// CompactActiveTurnWithReferences may retain a small set of receipts selected
+// from the authorized projection. Without a grant check it uses recency alone.
+func CompactActiveTurnWithReferences(ctx context.Context, turn []providers.Message, budget int, offload Offloader, granted func(string) bool) ([]providers.Message, bool) {
 	if len(turn) == 0 || budget <= 0 {
 		return nil, false
 	}
 	head := turn[0]
 	units := splitTurnUnits(turn[1:])
+	refs := ownerReferences(head, granted)
 
 	var batchIndices []int
 	for i, u := range units {
@@ -55,7 +62,7 @@ func CompactActiveTurn(ctx context.Context, turn []providers.Message, budget int
 			continue
 		}
 
-		candidate := buildCompactedTurn(ctx, head, units[:cutoffUnit], units[cutoffUnit:], budget, offload)
+		candidate := buildCompactedTurn(ctx, head, units[:cutoffUnit], units[cutoffUnit:], budget, offload, refs)
 		if EstimateMessages(candidate) <= budget {
 			return candidate, true
 		}
@@ -113,10 +120,11 @@ func collectUnitSources(msgs []providers.Message) []string {
 	return srcs
 }
 
-func buildCompactedTurn(ctx context.Context, head providers.Message, older, recent []turnUnit, budget int, offload Offloader) []providers.Message {
+func buildCompactedTurn(ctx context.Context, head providers.Message, older, recent []turnUnit, budget int, offload Offloader, refs ownerRefs) []providers.Message {
 	out := []providers.Message{head}
 	var preservedSteers []providers.Message
 	var lines []string
+	var retained receiptSet
 	var taintSources []string
 	taintSeen := make(map[string]bool)
 	recordTaint := func(srcs []string) {
@@ -167,14 +175,14 @@ func buildCompactedTurn(ctx context.Context, head providers.Message, older, rece
 					uriNote = " artifact=" + uri
 				}
 			}
-			lines = append(lines, fmt.Sprintf(
-				"- step %d | %s (%s args#%s) | status=%s | %s%s",
-				stepNum, call.Name, call.ID, argsDigest, status, compactExcerpt(rawResult, 140), uriNote,
-			))
+			label := fmt.Sprintf("- step %d | %s (%s args#%s) | status=%s | ", stepNum, call.Name, call.ID, argsDigest, status)
+			retained.record(refs, len(lines), call.Name, label, rawResult, uriNote, status == "OK")
+			lines = append(lines, label+compactExcerpt(rawResult, 140)+uriNote)
 		}
 	}
 
 	if len(lines) > 0 {
+		allLines := lines
 		maxLedgerChars := max(600, min(4800, budget))
 		header := fmt.Sprintf("[Working-Memory Checkpoint — %d earlier tool steps compacted]", stepNum)
 		if len(lines) > 20 {
@@ -186,12 +194,28 @@ func buildCompactedTurn(ctx context.Context, head providers.Message, older, rece
 		if len(ledgerText) > maxLedgerChars {
 			ledgerText = compactExcerpt(ledgerText, maxLedgerChars)
 		}
+		// Reallocate only the original checkpoint's space. This cannot
+		// displace the latest batches, steers, tool schemas or IFC wrapper.
+		original := ledgerText
+		if len(retained) > 0 {
+			ledgerText = retained.render(ledgerText, allLines, stepNum, recent)
+		}
 		primaryTaint := ""
 		trust := api.TrustedSystem
 		if len(taintSources) > 0 {
 			primaryTaint = strings.Join(taintSources, ",")
 			trust = api.UntrustedExternal
-			ledgerText = ifc.Wrap(ctx, primaryTaint, ledgerText)
+			// Nested IFC markers shrink when the outer boundary is applied.
+			// Compare the two actual projections, including this replacement.
+			if original != ledgerText {
+				wrapped := ifc.Wrap(ctx, primaryTaint, original)
+				ledgerText = ifc.Wrap(ctx, primaryTaint, ledgerText)
+				if utf8.RuneCountInString(ledgerText) > utf8.RuneCountInString(wrapped) {
+					ledgerText = wrapped
+				}
+			} else {
+				ledgerText = ifc.Wrap(ctx, primaryTaint, ledgerText)
+			}
 		}
 		out = append(out, providers.Message{
 			Role:            api.User,

@@ -68,6 +68,9 @@ type HarnessProfile struct {
 	SkillNames         []string
 	CodeModeEnabled    bool
 	ComputerAccess     bool
+	// RecentOnlyCompaction allows a host to compare the original active-turn
+	// projection under identical budgets. It is not a request override.
+	RecentOnlyCompaction bool
 }
 
 // WindowPolicy describes this session's resolved context budget. Compaction

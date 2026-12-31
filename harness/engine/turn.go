@@ -621,7 +621,11 @@ func projectWithCompaction(ctx context.Context, messages []providers.Message, p 
 	if n > 0 {
 		last := compaction.EstimateMessages(turns[n-1])
 		if last > remaining {
-			compacted, ok := compaction.CompactActiveTurn(ctx, turns[n-1], remaining, offload)
+			var retain func(string) bool
+			if !p.RecentOnlyCompaction {
+				retain = p.grants
+			}
+			compacted, ok := compaction.CompactActiveTurnWithReferences(ctx, turns[n-1], remaining, offload, retain)
 			if !ok {
 				return nil, ErrContextLimit
 			}
