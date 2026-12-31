@@ -35,7 +35,9 @@ const missionSQL = `WITH allowed AS MATERIALIZED (
  AND active.handoff_agent_ids ?| channels.refs AND coalesce(pin.handoff_agent_ids,active.handoff_agent_ids) ?| channels.refs
 ), picked AS MATERIALIZED (
  SELECT r.id,r.session_id,r.user_id,r.status,r.checkpoint_step,(CASE WHEN lamp_mission_bucket(r.status)=2 THEN r.updated_at ELSE r.created_at END) AS ordered_at,r.updated_at,r.observed_tokens,
-  r.run_overrides,s.delegation_ceiling,s.title,s.agent_id,s.evolution_version,s.specialist_version,s.topology,s.lineage_revision,s.tail_start_seq_no,coalesce(s.active_head_seq_no,s.last_seq_no) AS head,
+  r.run_overrides,s.delegation_ceiling,s.title,s.agent_id,
+  CASE WHEN r.canary_baseline_epoch IS NOT NULL THEN r.agent_version ELSE s.evolution_version END AS evolution_version,
+  s.specialist_version,s.topology,s.lineage_revision,s.tail_start_seq_no,coalesce(s.active_head_seq_no,s.last_seq_no) AS head,
   r.input#>>'{edge_workspace,target_edge_device_id}' AS device,r.input#>>'{edge_workspace,target_mount_id}' AS mount,
   CASE WHEN r.status IN ('WAITING_APPROVAL','WAITING_USER_INPUT') AND nullif(r.checkpoint->'interaction_decision','null') IS NULL
    THEN r.checkpoint->'interaction' END AS interaction,lamp_mission_bucket(r.status) AS bucket

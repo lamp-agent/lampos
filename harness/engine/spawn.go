@@ -255,7 +255,11 @@ func (h *DynamicHarness) delegationToolTarget(ctx context.Context, child *harnes
 		if (tool == "spawn_subagent" && parent.implicitSpawn) || (tool == "spawn_swarm" && parent.implicitSwarm) || api.IsSystemAgentID(parent.AgentID) {
 			return HarnessProfile{}, registry.ErrUnauthorizedForAgent
 		}
-		p, err := h.executionSpec(ctx, *child, RunOverrides{}, creating)
+		target := executingSession
+		if creating {
+			target = proposedSession
+		}
+		p, err := h.executionSpec(ctx, *child, RunOverrides{}, target)
 		child.AgentID, child.AgentVersion = p.AgentID, p.AgentVersion
 		return p, err
 	}

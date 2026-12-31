@@ -27,6 +27,8 @@ func TestSchemaCompatibilityWindow(t *testing.T) {
 		{41, 42, 42, true, false},
 		{42, 42, 42, true, true},
 		{42, 43, 42, true, true},
+		{41, 43, 41, true, false},
+		{41, 43, 42, true, false},
 		{42, 43, 43, true, false},
 		{42, 42, 41, false, false},
 		{41, 42, 41, false, false},
@@ -84,13 +86,10 @@ func TestPostgresSchemaCompatibility(t *testing.T) {
 		WHERE e.extname='vector' AND n.nspname='public')`).Scan(&vector); err != nil || !vector {
 		t.Fatalf("test PostgreSQL requires vector in public: %v", err)
 	}
-	check := func(previous, current error) {
+	check := func(binary int, want error) {
 		t.Helper()
-		if err := CheckSchemaVersion(ctx, db, "postgres", 41); !errors.Is(err, previous) {
-			t.Errorf("v41 startup: got %v, want %v", err, previous)
-		}
-		if err := CheckSchema(ctx, db, "postgres"); !errors.Is(err, current) {
-			t.Errorf("current startup: got %v, want %v", err, current)
+		if err := CheckSchemaVersion(ctx, db, "postgres", binary); !errors.Is(err, want) {
+			t.Errorf("v%d startup: got %v, want %v", binary, err, want)
 		}
 	}
 	files, err := filepath.Glob(filepath.Join("..", "..", "deploy", "postgres", "migrations", "*.up.sql"))
@@ -105,21 +104,40 @@ func TestPostgresSchemaCompatibility(t *testing.T) {
 		if err := pgpool.ApplyMigration(ctx, db, body); err != nil {
 			t.Fatalf("applying %s: %v", filepath.Base(file), err)
 		}
-		if i+1 == 41 {
-			check(nil, ErrSchemaMismatch)
+		version := i + 1
+		if version < 41 {
+			continue
+		}
+		check(version, nil)
+		if version >= 42 {
+			var floor int
+			if err := db.QueryRowContext(ctx, "SELECT min_binary_version FROM lamp_schema_version WHERE id=1").Scan(&floor); err != nil || floor != version-1 {
+				t.Fatalf("schema %d: floor %d, want %d: %v", version, floor, version-1, err)
+			}
+			check(version-1, nil)
+		}
+		if version >= 43 {
+			check(version-2, ErrSchemaMismatch)
+		}
+		if version < PostgreSQLVersion {
+			check(version+1, ErrSchemaMismatch)
 		}
 	}
-	check(nil, nil)
-	run("UPDATE lamp_schema_version SET min_binary_version=42")
-	check(ErrSchemaMismatch, nil)
-	run("UPDATE lamp_schema_version SET version=43")
-	check(ErrSchemaMismatch, nil)
+	run("UPDATE lamp_schema_version SET min_binary_version=version")
+	check(PostgreSQLVersion-1, ErrSchemaMismatch)
+	check(PostgreSQLVersion, nil)
+	run("UPDATE lamp_schema_version SET version=version+1")
+	check(PostgreSQLVersion, nil)
 	run("ALTER TABLE lamp_schema_version ALTER COLUMN min_binary_version DROP NOT NULL")
-	run("UPDATE lamp_schema_version SET version=42, min_binary_version=NULL")
-	check(ErrSchemaMismatch, nil)
-	run("UPDATE lamp_schema_version SET min_binary_version=41")
+	run("UPDATE lamp_schema_version SET version=version-1, min_binary_version=NULL")
+	check(PostgreSQLVersion-1, ErrSchemaMismatch)
+	check(PostgreSQLVersion, nil)
+	// Verify each binary really checks its own catalog requirements.
+	run("UPDATE lamp_schema_version SET version=42, min_binary_version=41")
 	run("ALTER TABLE session_write_fences DROP COLUMN fence_epoch")
-	check(nil, ErrSchemaMismatch)
+	check(41, nil)
+	check(42, ErrSchemaMismatch)
 	run("ALTER TABLE agent_eval_jobs DROP COLUMN lease_epoch")
-	check(ErrSchemaMismatch, ErrSchemaMismatch)
+	check(41, ErrSchemaMismatch)
+	check(42, ErrSchemaMismatch)
 }

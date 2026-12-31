@@ -39,7 +39,7 @@ func enrollBriefingReview(ctx context.Context, tx *sql.Tx, sid, rid string) erro
 		    AND (c.id IS NULL OR v.version=c.suite_version)
 		  ORDER BY v.version DESC LIMIT 1
 		) suite ON suite.canary_eligible
-		WHERE s.id=$1 AND lamp_business_session_authorized(s.id)
+		WHERE s.id=$1 AND c.enrollment_closed_at IS NULL AND lamp_business_session_authorized(s.id)
 		  AND EXISTS(SELECT FROM jsonb_array_elements(suite.cases) item WHERE item->>'event_payload'<>'')
 		  AND CASE WHEN c.id IS NULL THEN coalesce(pin.version,a.latest_version)=a.latest_version
 		           ELSE c.business_app_id=s.app_id AND c.baseline_version=a.latest_version

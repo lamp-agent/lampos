@@ -55,6 +55,7 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 	if err != nil {
 		return Verdict{}, err
 	}
+	var insufficient bool
 	if outcomes := t.Outcomes; outcomes != nil {
 		gate, err := businessGate(*outcomes)
 		if err != nil {
@@ -64,11 +65,11 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 		gates = append([]rateGate{gate}, gates...)
 		// A tie between two arms that never completed a task autonomously
 		// cannot establish that the candidate is suitable for release.
-		t.Pending = t.Pending || outcomes.Baseline.Pending > 0 || outcomes.Candidate.Pending > 0 ||
-			outcomes.Candidate.Succeeded == 0
+		insufficient = outcomes.Candidate.Succeeded == 0
+		t.Pending = t.Pending || outcomes.Baseline.Pending > 0 || outcomes.Candidate.Pending > 0
 	}
 	if b == nil {
-		return decideRates(policy, gates, t.Pending)
+		return t.decideRates(policy, gates, insufficient)
 	}
 	if !b.RequiresPublish && !b.RequiresSuppress {
 		return Verdict{}, api.ErrInvalid
@@ -92,7 +93,7 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 	// Zero observed errors can still have a wide confidence interval.
 	// At a strict zero margin a tie cannot establish an improvement, so
 	// retain the clean-sample minimum for that special case.
-	pending := t.Pending || b.Baseline.Pending > 0 || b.Candidate.Pending > 0 ||
+	t.Pending = t.Pending || b.Baseline.Pending > 0 || b.Candidate.Pending > 0 ||
 		base.unreviewedContent || candidate.unreviewedContent
 	compareClean := b.RequiresPublish && policy.StatisticalGate && policy.MaxFrictionRateDelta > 0
 	if compareClean || base.content.events > 0 || candidate.content.events > 0 {
@@ -102,7 +103,7 @@ func (t Conversations) Decide(policy wire.Policy, b *wire.BriefingTrial, require
 		if err != nil {
 			return Verdict{}, err
 		}
-		pending = pending || candidate.content.runs < int64(p.MinCanaryRuns)
+		insufficient = insufficient || candidate.content.runs < int64(p.MinCanaryRuns)
 	}
-	return decideRates(policy, gates, pending)
+	return t.decideRates(policy, gates, insufficient)
 }

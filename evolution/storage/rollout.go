@@ -368,7 +368,7 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 		}
 		return true, tx.Commit()
 	}
-	_, expired, err := trialDeadline(ctx, tx, c)
+	_, _, expired, err := trialDeadline(ctx, tx, c)
 	if err != nil {
 		return false, err
 	}
@@ -400,7 +400,11 @@ func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
 	state := verdict.Status
 	if state == wire.CanaryActive {
 		// Rotate the bounded watch window fairly when there are many active Agents.
-		_, err = tx.ExecContext(ctx, "UPDATE evolution_campaigns SET updated_at=clock_timestamp() WHERE id=$1", c.ID)
+		// The definition lock excludes concurrent admissions. Keep the original
+		// cutoff even when late evidence takes a rate back below its threshold.
+		_, err = tx.ExecContext(ctx, `UPDATE evolution_campaigns SET updated_at=clock_timestamp(),
+			enrollment_closed_at=CASE WHEN $2 AND enrollment_closed_at IS NULL THEN clock_timestamp() ELSE enrollment_closed_at END
+			WHERE id=$1`, c.ID, verdict.CloseEnrollment)
 		if err != nil {
 			return false, err
 		}

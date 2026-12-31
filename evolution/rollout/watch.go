@@ -21,6 +21,7 @@ type Conversations struct {
 
 type Verdict struct {
 	Status             string
+	CloseEnrollment    bool
 	Regression         api.FeedbackReason
 	ContentRegression  bool
 	BusinessRegression string
@@ -90,7 +91,10 @@ func (t Conversations) gates(required bool) ([]rateGate, error) {
 	), nil
 }
 
-func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, error) {
+// Decide only from measured populations. Pending runs, reviews and projections
+// cannot improve a rate. When they are the only blocker on a state-checked
+// business trial, freeze admissions and keep evaluating the whole cohort.
+func (t Conversations) decideRates(policy wire.Policy, gates []rateGate, insufficient bool) (Verdict, error) {
 	p, err := policy.Normalized()
 	if err != nil {
 		return Verdict{}, err
@@ -98,7 +102,7 @@ func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, e
 	if !p.Enabled {
 		return Verdict{Status: wire.RolledBack}, nil
 	}
-	ready := !pending
+	ready := !insufficient
 	for _, gate := range gates {
 		state := gate.decision(p)
 		if state == wire.RolledBack {
@@ -107,6 +111,9 @@ func decideRates(policy wire.Policy, gates []rateGate, pending bool) (Verdict, e
 		if gate.required && state != wire.Promoted {
 			ready = false
 		}
+	}
+	if ready && t.Pending {
+		return Verdict{Status: wire.CanaryActive, CloseEnrollment: t.Outcomes != nil}, nil
 	}
 	if ready {
 		return Verdict{Status: wire.Promoted}, nil

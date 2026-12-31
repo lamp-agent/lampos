@@ -112,8 +112,9 @@ func (p *Postgres) Ingress(ctx context.Context, m contracts.ExternalMessage) (co
 		return contracts.IngressReceipt{}, api.ErrConflict
 	}
 	var version int
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(pin.version,a.latest_version) FROM user_agent_bindings b JOIN agent_definitions a ON a.id=b.agent_id
-		JOIN dots d ON d.user_id=b.user_id JOIN sessions s ON s.dot_id=d.id AND s.agent_id=a.id AND s.id=$3`+sessionPinJoin+`		JOIN users u ON u.id=b.user_id LEFT JOIN users creator ON creator.id=a.owner_user_id
+	err = tx.QueryRowContext(ctx, `SELECT a.latest_version FROM user_agent_bindings b JOIN agent_definitions a ON a.id=b.agent_id
+		JOIN dots d ON d.user_id=b.user_id JOIN sessions s ON s.dot_id=d.id AND s.agent_id=a.id AND s.id=$3
+		JOIN users u ON u.id=b.user_id LEFT JOIN users creator ON creator.id=a.owner_user_id
 		WHERE b.agent_id=$1 AND d.id=$2 AND b.enabled AND a.status='ACTIVE'
 		AND ((a.visibility='SYSTEM' AND a.owner_user_id IS NULL) OR a.owner_user_id=u.id OR (a.visibility='PUBLIC' AND creator.tenant_id=u.tenant_id)
 			OR lamp_business_agent_authorized(s.app_id,a.id,a.owner_user_id))
@@ -127,24 +128,28 @@ func (p *Postgres) Ingress(ctx context.Context, m contracts.ExternalMessage) (co
 	hash := m.Digest()
 	var got []byte
 	rec := contracts.IngressReceipt{SessionID: s.ID}
-	err = tx.QueryRowContext(ctx, `SELECT q.request_hash,e.id,e.seq_no,COALESCE(q.run_id::text,''),q.delivery_mode
-		FROM external_message_receipts q JOIN session_events e USING(session_id,external_message_id)
-		WHERE q.session_id=$1 AND q.external_message_id=$2`, s.ID, m.ExternalMessageID).Scan(&got, &rec.EventID, &rec.Seq, &rec.RunID, &rec.DeliveryMode)
-	if err == nil {
+	// A watcher can close enrollment without updating the definition itself.
+	// Resolve the admission pin in a fresh snapshot after acquiring both locks.
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(pin.version,$3),q.request_hash,COALESCE(e.id::text,''),
+		COALESCE(e.seq_no,0),COALESCE(q.run_id::text,''),COALESCE(q.delivery_mode,'')
+		FROM sessions s`+admissionPinJoin+`
+		LEFT JOIN external_message_receipts q ON q.session_id=s.id AND q.external_message_id=$2
+		LEFT JOIN session_events e ON e.session_id=q.session_id AND e.external_message_id=q.external_message_id
+		WHERE s.id=$1`, s.ID, m.ExternalMessageID, version).Scan(&version, &got, &rec.EventID, &rec.Seq, &rec.RunID, &rec.DeliveryMode)
+	if err != nil {
+		return contracts.IngressReceipt{}, pgError(err)
+	}
+	if got != nil {
 		if !bytes.Equal(got, hash[:]) {
 			return contracts.IngressReceipt{}, api.ErrConflict
 		}
 		rec.Duplicate = true
 		return rec, pgError(tx.Commit())
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return contracts.IngressReceipt{}, pgError(err)
-	}
 	if m.ExpectedVersion != 0 && m.ExpectedVersion != version || m.EffectiveVersion != 0 && m.EffectiveVersion != version {
 		return contracts.IngressReceipt{}, api.ErrConflict
 	}
-	// pgSession locked only the room. A publication could have committed
-	// before the binding and Agent locks fixed the admission version.
+	// The foreground run can still be a candidate while new turns use the baseline.
 	s.AgentVersion = version
 	parentHop := -1
 	if m.Participant.ActorType == "AGENT" && m.Participant.ReplyToExternalMessageID != "" {

@@ -99,18 +99,16 @@ func readConversations(ctx context.Context, tx *sql.Tx, c wire.Campaign, busines
 	return result, rows.Err()
 }
 
-func trialDeadline(ctx context.Context, tx *sql.Tx, c wire.Campaign) (*time.Time, bool, error) {
-	if c.Policy.MaxCanaryDays == 0 {
-		return nil, false, nil
-	}
-	var end time.Time
+func trialDeadline(ctx context.Context, tx *sql.Tx, c wire.Campaign) (*time.Time, *time.Time, bool, error) {
+	var closed, end *time.Time
 	var expired bool
-	// Use database time for both endpoints. A day here always means 24 hours.
-	err := tx.QueryRowContext(ctx, `SELECT deadline,clock_timestamp()>=deadline FROM
-		(SELECT canary_started_at+$2::int*interval '24 hours' AS deadline
+	// Never reset an existing deadline on closure. Trials without a configured
+	// deadline get 24 hours to settle after enrollment closes.
+	err := tx.QueryRowContext(ctx, `SELECT enrollment_closed_at,deadline,coalesce(clock_timestamp()>=deadline,false) FROM
+		(SELECT enrollment_closed_at,lamp_trial_deadline(canary_started_at,enrollment_closed_at,$2) AS deadline
 		 FROM evolution_campaigns WHERE id=$1 AND status='CANARY_ACTIVE') bounds`,
-		c.ID, c.Policy.MaxCanaryDays).Scan(&end, &expired)
-	return &end, expired, err
+		c.ID, c.Policy.MaxCanaryDays).Scan(&closed, &end, &expired)
+	return closed, end, expired, err
 }
 
 // Derive one name-based UUID per arm. The campaign and internal owner UUID
@@ -152,7 +150,7 @@ const trialSession = `
 func trialProgress(ctx context.Context, tx *sql.Tx, o api.Scope, user string, c wire.Campaign) (*wire.CanaryTrial, error) {
 	var t wire.CanaryTrial
 	var err error
-	t.Deadline, _, err = trialDeadline(ctx, tx, c)
+	t.EnrollmentClosedAt, t.Deadline, _, err = trialDeadline(ctx, tx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +187,7 @@ func trialProgress(ctx context.Context, tx *sql.Tx, o api.Scope, user string, c 
 // locks. Never transplant conversation history, re-pin a primary or run a
 // model on behalf of the owner. The two tasks use normal runtime authorization.
 func startTrial(ctx context.Context, tx *sql.Tx, o api.Scope, user string, c wire.Campaign) (*wire.CanaryTrial, error) {
-	_, expired, err := trialDeadline(ctx, tx, c)
+	_, _, expired, err := trialDeadline(ctx, tx, c)
 	if err != nil {
 		return nil, err
 	}

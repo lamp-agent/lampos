@@ -58,7 +58,11 @@ func pgError(err error) error {
 const pgOwnedDot = "SELECT d.id FROM dots d JOIN users u ON u.id=d.user_id WHERE u.tenant_id=$1 AND u.subject=$2 AND NOT u.erasing"
 
 // Resolve the stable behavior pin only while that revision remains eligible.
-const sessionPinJoin = ` LEFT JOIN agent_versions pin ON pin.agent_id=s.agent_id AND pin.version=s.evolution_version
+const effectiveSessionPin = `CASE WHEN s.app_id IS NULL THEN s.evolution_version
+ ELSE lamp_business_pin(s.id,s.agent_id,s.app_id,s.evolution_version,false) END`
+const sessionPinJoin = ` LEFT JOIN agent_versions pin ON pin.agent_id=s.agent_id AND pin.version=` + effectiveSessionPin + sessionPinEligible
+const admissionPinJoin = ` LEFT JOIN agent_versions pin ON pin.agent_id=s.agent_id AND pin.version=lamp_business_pin(s.id,s.agent_id,s.app_id,s.evolution_version,true)` + sessionPinEligible
+const sessionPinEligible = `
  AND NOT pin.rolled_back AND pin.lifecycle_state IN ('ACTIVE','CANARY','ARCHIVED')
  AND CASE WHEN s.app_id IS NOT NULL THEN lamp_business_session_authorized(s.id)
  ELSE EXISTS(SELECT 1 FROM agent_definitions definition JOIN users creator ON creator.id=definition.owner_user_id

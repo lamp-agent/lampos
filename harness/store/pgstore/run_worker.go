@@ -129,6 +129,7 @@ func (p *Postgres) ClaimRun(ctx context.Context, worker string, ttl time.Duratio
 	}
 	recovery := contracts.AdvanceClaim(&r, limit)
 	_, err = tx.ExecContext(ctx, `UPDATE agent_runs SET status=$2,lease_epoch=$3,crash_takeover_count=$4,wake_at=NULL,
+		canary_baseline_epoch=CASE WHEN canary_baseline_epoch IS NOT NULL AND $2='RUNNING' THEN $3 ELSE canary_baseline_epoch END,
 		checkpoint=CASE WHEN $2='QUARANTINED_POISON_PILL' THEN `+pgClearReplay+` ELSE checkpoint END,
 		lease_owner=CASE WHEN $2='RUNNING' THEN $5 END,
 		lease_expires_at=CASE WHEN $2='RUNNING' THEN clock_timestamp()+$6::bigint*interval '1 microsecond' END,

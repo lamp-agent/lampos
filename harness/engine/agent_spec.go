@@ -25,15 +25,24 @@ func (cfg *Config) ResolveExecutionSpec(ctx context.Context, session harness.Ses
 // ResolveNewExecutionSpec calculates the grant for a proposed child before
 // admission. The admission transaction checks its assignment under lock.
 func (cfg *Config) ResolveNewExecutionSpec(ctx context.Context, session harness.Session, overrides RunOverrides) (HarnessProfile, error) {
-	return (&DynamicHarness{cfg: *cfg}).executionSpec(ctx, session, overrides, true)
+	return (&DynamicHarness{cfg: *cfg}).executionSpec(ctx, session, overrides, proposedSession)
 }
 
 // ResolveExecutionSpec resolves the authorized session revision and the active grant.
 func (h *DynamicHarness) ResolveExecutionSpec(ctx context.Context, s harness.Session, o RunOverrides) (HarnessProfile, error) {
-	return h.executionSpec(ctx, s, o, false)
+	return h.executionSpec(ctx, s, o, executingSession)
 }
 
-func (h *DynamicHarness) executionSpec(ctx context.Context, s harness.Session, o RunOverrides, newSession bool) (HarnessProfile, error) {
+type specTarget uint8
+
+const (
+	executingSession specTarget = iota
+	proposedSession
+	queuedBusinessTurn
+)
+
+func (h *DynamicHarness) executionSpec(ctx context.Context, s harness.Session, o RunOverrides, target specTarget) (HarnessProfile, error) {
+	newSession := target == proposedSession
 	if len(o.DisabledMiddleware) != 0 && h.middleware != nil {
 		if err := h.middleware.Validate(o.DisabledMiddleware); err != nil {
 			return HarnessProfile{}, err
@@ -96,6 +105,10 @@ func (h *DynamicHarness) executionSpec(ctx context.Context, s harness.Session, o
 		spec, err = rooms.RouteBusinessRoom(ctx, s.Owner, s.AgentReference(), s.ID)
 	} else if newSession {
 		spec, err = registry.RouteNewSession(ctx, h.cfg.Agents, s.Owner, s.AgentReference(), s.ID)
+	} else if turns, ok := h.cfg.Agents.(interface {
+		RouteBusinessTurn(context.Context, api.Scope, string, string) (registry.Snapshot, error)
+	}); ok && target == queuedBusinessTurn {
+		spec, err = turns.RouteBusinessTurn(ctx, s.Owner, id, s.ID)
 	} else {
 		spec, err = registry.ResolveSession(ctx, h.cfg.Agents, s.Owner, id, s.ID, 0)
 	}

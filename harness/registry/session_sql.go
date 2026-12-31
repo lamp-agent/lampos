@@ -21,6 +21,12 @@ func (p *Postgres) RouteBusinessRoom(ctx context.Context, o api.Scope, agent, si
 	return p.session(ctx, o, agent, sid, 0, true, true)
 }
 
+// RouteBusinessTurn resolves a new admission in an existing external room.
+// ResolveSession continues to serve its current foreground run.
+func (p *Postgres) RouteBusinessTurn(ctx context.Context, o api.Scope, agent, sid string) (Snapshot, error) {
+	return p.session(ctx, o, agent, sid, 0, false, true)
+}
+
 func (p *Postgres) session(ctx context.Context, o api.Scope, agent, sid string, expected int, creating, externalRoom bool) (Snapshot, error) {
 	if err := authorize(ctx, o); err != nil {
 		return Snapshot{}, err
@@ -41,7 +47,9 @@ func (p *Postgres) session(ctx context.Context, o api.Scope, agent, sid string, 
 	// user row. The pin and current authorization come from one MVCC read.
 	join := ` JOIN dots dot ON dot.user_id=b.user_id
       JOIN sessions s ON s.dot_id=dot.id AND s.agent_id=d.id AND s.id=$4::uuid
-      LEFT JOIN agent_versions pin ON pin.agent_id=d.id AND pin.version=s.evolution_version AND NOT pin.rolled_back
+      LEFT JOIN agent_versions pin ON pin.agent_id=d.id AND NOT pin.rolled_back
+          AND pin.version=CASE WHEN s.app_id IS NULL THEN s.evolution_version
+            ELSE lamp_business_pin(s.id,s.agent_id,s.app_id,s.evolution_version,$5) END
           AND CASE WHEN s.app_id IS NULL THEN u.tenant_id=$1 ELSE lamp_business_session_authorized(s.id) END
           AND pin.lifecycle_state IN ('ACTIVE','ARCHIVED','CANARY') `
 	args := []any{registryTenant(o), o.UserID, agent, sid}
@@ -51,7 +59,8 @@ func (p *Postgres) session(ctx context.Context, o api.Scope, agent, sid string, 
           AND CASE WHEN $5::text<>'' THEN
             lamp_business_canary_authorized($5,d.id,d.owner_user_id)
             AND EXISTS (SELECT FROM evolution_campaigns c WHERE c.agent_id=d.id AND c.status='CANARY_ACTIVE'
-                AND c.business_app_id=$5 AND c.winner=pin.version AND c.suite_version IS NOT NULL)
+                AND c.business_app_id=$5 AND c.winner=pin.version AND c.suite_version IS NOT NULL
+                AND c.enrollment_closed_at IS NULL)
           ELSE u.tenant_id=$1 AND NOT EXISTS (SELECT FROM evolution_campaigns c
                WHERE c.agent_id=d.id AND c.status='CANARY_ACTIVE' AND c.business_app_id IS NOT NULL)
           END `
@@ -64,6 +73,8 @@ func (p *Postgres) session(ctx context.Context, o api.Scope, agent, sid string, 
 			}
 		}
 		args = append(args, app)
+	} else {
+		args = append(args, externalRoom)
 	}
 	var s Snapshot
 	var active, binding, pinned []byte

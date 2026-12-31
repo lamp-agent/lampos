@@ -190,9 +190,6 @@ func TestBusinessCanaryOutcomeInterruptedAfterDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.checkCandidate(t, wire.BusinessOutcomeCohort{Succeeded: 1, Pending: 1})
-	if n, err := f.storage.Watch(ctx); n != 0 || err != nil {
-		t.Fatal("promoted with a claimed cancellation still unresolved", n, err)
-	}
 	// The tool result may already be committed even after the intent was
 	// cleared and a later inference failed.
 	failed := f.admitCandidate(t, "late_failure", true)
@@ -209,6 +206,9 @@ func TestBusinessCanaryOutcomeInterruptedAfterDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.checkCandidate(t, wire.BusinessOutcomeCohort{Succeeded: 1, Pending: 3})
+	if n, err := f.storage.Watch(ctx); n != 0 || err != nil {
+		t.Fatal("promoted with a claimed cancellation still unresolved", n, err)
+	}
 	for _, turn := range []store.Run{canceled, failed, inFlight} {
 		if err := repo.RecordBusinessOutcome(ctx, f.owner, turn.ID, api.BusinessOutcome{Outcome: "succeeded"}); !errors.Is(err, api.ErrConflict) {
 			t.Fatal("accepted success for an interrupted execution", err)

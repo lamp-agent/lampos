@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-const PostgreSQLVersion = 42
+const PostgreSQLVersion = 43
 
 var ErrSchemaUnavailable = errors.New("database schema watermark unavailable")
 var ErrSchemaMismatch = errors.New("database schema differs from the binary")
@@ -87,6 +87,10 @@ func CheckSchemaVersion(ctx context.Context, db schemaQuerier, driver string, bi
         ('memory_evidence_anchors','quote_excerpt'), ('memory_evidence_anchors','content_sha256'),
         ('memory_evidence_anchors','forgotten_at'), ('memory_evidence_anchors','created_at')
     ) v42 WHERE $1 >= 42
+    UNION ALL
+    SELECT * FROM (VALUES
+        ('evolution_campaigns','enrollment_closed_at'), ('agent_runs','canary_baseline_epoch')
+    ) v43 WHERE $1 >= 43
 ), guards(rel, trigger_name) AS (VALUES
     ('memories','forget_memory_evidence'), ('owner_mcp_servers','guard_mcp_generation'),
     ('tenant_apps','fence_developer_app'),
@@ -96,6 +100,12 @@ func CheckSchemaVersion(ctx context.Context, db schemaQuerier, driver string, bi
     ('agent_runs','enroll_canary_run'), ('agent_runs','enroll_business_run'),
     ('agent_runs','observe_business_turn'), ('run_stream_events','observe_business_feedback'),
     ('agent_eval_jobs','erasure_agent_eval_job')
+    UNION ALL
+    SELECT * FROM (VALUES
+        ('sessions','pin_session_drain'), ('agent_runs','route_draining_turn'),
+        ('evolution_canary_enrollments','guard_closed_enrollment'),
+        ('evolution_briefing_reviews','guard_closed_briefing'), ('evolution_campaigns','guard_drain_deadline')
+    ) v43 WHERE $1 >= 43
 ), required_indexes(rel, index_name, require_unique) AS (VALUES
     ('tenant_apps','tenant_apps_developer_canary',true), ('agent_eval_jobs','agent_eval_jobs_active_owner',true),
     ('trigger_event_buffer','trigger_buffer_run',false),
@@ -108,6 +118,8 @@ func CheckSchemaVersion(ctx context.Context, db schemaQuerier, driver string, bi
         ('proactive_inbox_items','proactive_inbox_items_status',false),
         ('memory_evidence_anchors','memory_evidence_anchors_memory',false)
     ) v42 WHERE $1 >= 42
+    UNION ALL
+    SELECT 'evolution_campaigns','evolution_closed_winner',true WHERE $1 >= 43
 ), required_fks(rel, col, parent_rel, on_delete, deferred) AS (VALUES
     ('evolution_briefing_reviews','run_id','agent_runs','c',false),
     ('evolution_briefing_reviews','campaign_id','evolution_campaigns','c',false),
@@ -165,6 +177,12 @@ SELECT m.version, COALESCE((pg_catalog.to_jsonb(m)->>'min_binary_version')::inte
   AND pg_catalog.to_regprocedure(format('%I.lamp_canary_suite_eligible(uuid,text,integer)',current_schema())) IS NOT NULL
   AND pg_catalog.to_regprocedure(format('%I.lamp_suite_inputs_distinct(jsonb)',current_schema())) IS NOT NULL
   AND pg_catalog.to_regprocedure(format('%I.lamp_business_session_authorized(uuid)',current_schema())) IS NOT NULL
+  AND ($1<43 OR (
+      pg_catalog.to_regprocedure(format('%I.lamp_business_pin(uuid,text,text,integer,boolean)',current_schema())) IS NOT NULL
+      AND pg_catalog.to_regprocedure(format('%I.lamp_trial_deadline(timestamptz,timestamptz,integer)',current_schema())) IS NOT NULL
+      AND EXISTS (SELECT FROM local_tables c JOIN pg_catalog.pg_constraint k ON k.conrelid=c.oid
+          WHERE c.relname='agent_runs' AND k.conname='canary_baseline_claim' AND k.contype='c')
+  ))
 FROM lamp_schema_version m WHERE m.id=1`
 	var observed, minimum int
 	var complete bool
@@ -178,5 +196,7 @@ FROM lamp_schema_version m WHERE m.id=1`
 }
 
 func schemaCompatible(binaryVersion, observed, minimum int, complete bool) bool {
-	return minimum <= binaryVersion && binaryVersion <= observed && complete
+	// A raised floor can narrow the rolling window. A stale floor must
+	// never admit a binary more than one schema generation behind.
+	return minimum <= binaryVersion && binaryVersion <= observed && binaryVersion >= observed-1 && complete
 }

@@ -259,6 +259,7 @@ type Candidate struct {
 // or evidence from other users.
 type CanaryTrial struct {
 	BusinessTraffic    bool                       `json:"business_traffic,omitempty"`
+	EnrollmentClosedAt *time.Time                 `json:"enrollment_closed_at,omitempty"`
 	Feedback           *ConversationFeedbackTrial `json:"feedback,omitempty"`
 	Outcomes           *BusinessOutcomeTrial      `json:"outcomes,omitempty"`
 	Briefings          *BriefingTrial             `json:"briefings,omitempty"`

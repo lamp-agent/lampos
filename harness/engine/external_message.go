@@ -99,7 +99,11 @@ func (h *DynamicHarness) SubmitExternalMessage(ctx context.Context, q store.Exte
 		if session.Owner != q.Owner || session.AppID != q.AppID || session.AgentID != q.AgentID || session.ExternalSessionKey == "" || session.ParentSessionID != "" {
 			return api.ErrForbidden
 		}
-		p, err := h.executionSpec(owned, session, in.Overrides, newRoom)
+		target := queuedBusinessTurn
+		if newRoom {
+			target = proposedSession
+		}
+		p, err := h.executionSpec(owned, session, in.Overrides, target)
 		if err != nil {
 			return err
 		}

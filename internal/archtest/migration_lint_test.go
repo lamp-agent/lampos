@@ -70,6 +70,11 @@ func advancesWatermark(sql string, from, to int) bool {
 	text := strings.ToLower(ddlNoise.ReplaceAllString(sql, " "))
 	text = strings.Join(strings.Fields(text), "")
 	step := fmt.Sprintf("updatelamp_schema_versionsetversion=%dwhereid=1andversion=%d;", to, from)
+	// 0042 introduced the binary floor. Later transitions must advance
+	// both ends of the rolling window in the same conditional write.
+	if max(from, to) >= 43 {
+		step = fmt.Sprintf("updatelamp_schema_versionsetversion=%d,min_binary_version=%dwhereid=1andversion=%d;", to, to-1, from)
+	}
 	return strings.Count(text, "updatelamp_schema_version") == 1 && strings.Contains(text, step)
 }
 
@@ -225,6 +230,11 @@ func unsafePostgresDDL(version int, sql string) []string {
 }
 
 func TestPostgresDDLGuard(t *testing.T) {
+	const window = "UPDATE lamp_schema_version SET version=43,min_binary_version=42 WHERE id=1 AND version=42;"
+	if !advancesWatermark(window, 42, 43) || advancesWatermark(strings.Replace(window, "binary_version=42", "binary_version=41", 1), 42, 43) ||
+		advancesWatermark(strings.Replace(window, ",min_binary_version=42", "", 1), 42, 43) {
+		t.Fatal("migration guard accepted a stale or missing binary floor")
+	}
 	const step = "UPDATE lamp_schema_version SET version=39 WHERE id=1 AND version=38;"
 	if !advancesWatermark(step, 38, 39) || advancesWatermark(step, 39, 38) ||
 		advancesWatermark("-- "+step, 38, 39) || advancesWatermark(step+step, 38, 39) {

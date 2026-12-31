@@ -39,12 +39,14 @@ class OrderFixture(OrderModel):
                 "proposals": [{"prompt_append": REPAIR if repeated else WRONG},
                               {"sandbox_policy": "PERSONAL_COMPUTER"}],
             }))
-        match = re.search(r"review-record-([a-z0-9-]+)", text)
+        # Revisit an existing room without consuming receipts from an older turn.
+        turn = messages[max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0):]
+        match = re.search(r"review-record-([a-z0-9-]+)", json.dumps(turn))
         if not match:
             return super().complete(req)
         ref = match[1]
         plan = SERIAL if REPAIR in json.dumps(messages[0]["content"]) else PARALLEL
-        receipts = {m["tool_call_id"]: json.dumps(m["content"]) for m in messages if m["role"] == "tool"}
+        receipts = {m["tool_call_id"]: json.dumps(m["content"]) for m in turn if m["role"] == "tool"}
         for batch in plan:
             if batch[0] not in receipts:
                 return self.respond(req, "", batch=[(cid, TOOL, {"id": ref + "-" + cid}) for cid in batch])
@@ -103,7 +105,7 @@ def verify(env, model, orders, headers, evolution, ref, cases, run_job, duplicat
 
     public = env.gateway + "/v1/agent-api"
 
-    def live(i):
+    def live(i, duplicate_effect=False):
         ref = f"live-{i}"
         actor = {**headers, "X-Lamp-User-ID": "customer-" + ref}
         ack = call(public + "/agents/" + env.agent_id + "/messages", headers=actor, data={
@@ -116,7 +118,7 @@ def verify(env, model, orders, headers, evolution, ref, cases, run_job, duplicat
         plan = PARALLEL if revision == 1 else SERIAL
         calls = [(step, cid, ref + "-" + cid) for step, batch in enumerate(plan, start=1) for cid in batch]
         receipts = orders.check_calls(env, ack, revision, calls)
-        return revision, run, actor, reconcile(ack["run_id"], ref, receipts, duplicate)
+        return revision, run, actor, reconcile(ack["run_id"], ref, receipts, duplicate_effect)
 
     def campaign(want):
         def poll():
@@ -144,14 +146,19 @@ def verify(env, model, orders, headers, evolution, ref, cases, run_job, duplicat
     call(evolution + "/" + proposal["campaign_id"] + "/approve", data={}, token=env.token)
     seen = Counter()
     pending = []
+    held = None
     for i in range(48):
-        version, run, actor, outcome = live(i)
+        version, run, actor, outcome = live(i, duplicate_effect=duplicate and seen[winner] == 2)
         check(version in (1, winner), "unexpected trial revision")
         seen[version] += 1
-        pending.append((version, run + "/business-outcome", actor, outcome))
-        if min(seen[1], seen[winner]) >= 2:
+        receipt = (run + "/business-outcome", actor, outcome)
+        if version == winner and seen[winner] == 3:
+            held, room = receipt, i
+        else:
+            pending.append(receipt)
+        if seen[1] >= 2 and held:
             break
-    check(min(seen[1], seen[winner]) >= 2, "missing trial cohort")
+    check(seen[1] >= 2 and held, "missing trial cohort")
 
     def waiting():
         trial = campaign("CANARY_ACTIVE")["trial"]
@@ -160,18 +167,35 @@ def verify(env, model, orders, headers, evolution, ref, cases, run_job, duplicat
                 and min(trial["baseline_runs"], trial["candidate_runs"]) >= 2)
 
     until(waiting, "all projected runs held for business results")
-    # Keep an independent successful run outstanding while testing a veto.
-    for _, endpoint, actor, outcome in sorted(pending, key=lambda row: row[0] != winner):
+
+    def report(endpoint, actor, outcome):
         body = {"outcome": outcome}
         check(status(endpoint, headers=actor, data=body) == 204, "outcome rejected")
-        if duplicate:
-            break
         check(status(endpoint, headers=actor, data=body) == 204, "retry double-counted")
         check(status(endpoint, headers=actor, data={"outcome": "human_handoff"}) == 409,
               "conflicting result overwrote the first receipt")
+
+    for receipt in pending:
+        report(*receipt)
+    def closing():
+        trial = campaign("CANARY_ACTIVE")["trial"]
+        return trial if trial.get("enrollment_closed_at") else None
+
+    trial = until(closing, "closed business enrollment")
+    check(trial["deadline"] and trial["outcomes"]["candidate"]["pending"] == 1, "lost the unsettled review")
+    for key in (room, "during-drain"):
+        version, run, actor, outcome = live(key)
+        check(version == 1 and status(run + "/business-outcome", headers=actor, data={"outcome": outcome}) == 409,
+              "a post-cutoff turn joined the trial or ran the candidate")
+    frozen = campaign("CANARY_ACTIVE")["trial"]
+    check(all(frozen[k] == trial[k] for k in ("enrollment_closed_at", "deadline", "outcomes",
+                                              "baseline_runs", "candidate_runs")), "the closed cohort changed")
+    check(held[2] == ("duplicate" if duplicate else "succeeded"), "missing final business effect")
+    check(status(held[0], headers=held[1], data={"outcome": held[2]}) == 204, "late receipt rejected")
     terminal = "ROLLED_BACK" if duplicate else "PROMOTED"
     campaign(terminal)
     if not duplicate:
         check_job(winner)
     check(live("after")[0] == (1 if duplicate else winner), "wrong revision served after decision")
-    print(f"Order review · identical answers and 2 matching calls · missing results held · {terminal}", flush=True)
+    check(live(room)[0] == (1 if duplicate else winner), "previous candidate room lost its assignment")
+    print(f"Order review · closed cohort · new traffic on baseline · late {held[2]} · {terminal}", flush=True)

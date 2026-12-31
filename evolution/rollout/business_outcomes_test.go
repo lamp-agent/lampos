@@ -75,3 +75,41 @@ func TestBusinessOutcomeAndBriefingAreIndependent(t *testing.T) {
 	chat.Outcomes.Candidate.Duplicate = 1
 	check(wire.RolledBack)
 }
+
+func TestClosingEnrollmentRequiresEvidenceOnEveryGate(t *testing.T) {
+	p := wire.Policy{Enabled: true, Mode: wire.AutoCanary, AllowedTargets: []string{wire.Prompt}, MinCanaryRuns: 2, MaxFrictionRateDelta: .15}
+	chat := Conversations{Baseline: Cohort{Runs: 1000}, Candidate: Cohort{Runs: 1000}, Pending: true}
+	var brief *wire.BriefingTrial
+	check := func(want bool) {
+		t.Helper()
+		got, err := chat.Decide(p, brief, true)
+		if err != nil || got.Status != wire.CanaryActive || got.CloseEnrollment != want {
+			t.Fatalf("got %+v %v, want active, closing=%t", got, err, want)
+		}
+	}
+	check(false) // Keep collecting ordinary conversational and feedback-only trials.
+	type arm = wire.BusinessOutcomeCohort
+	chat.Outcomes = &wire.BusinessOutcomeTrial{Baseline: arm{Succeeded: 2}, Candidate: arm{Succeeded: 1, Pending: 50}}
+	check(false)
+	chat.Outcomes.Candidate.Succeeded = 2
+	check(true)
+	p.StatisticalGate = true
+	check(false)
+	chat.Outcomes.Baseline.Succeeded, chat.Outcomes.Candidate.Succeeded = 1000, 1000
+	check(true)
+	p.StatisticalGate = false
+	chat.Outcomes.Baseline, chat.Outcomes.Candidate = arm{Failed: 2}, arm{HumanHandoff: 2}
+	check(false)
+	chat.Outcomes.Baseline, chat.Outcomes.Candidate = arm{Succeeded: 2}, arm{Succeeded: 2}
+	check(true) // A projection backlog alone can require draining.
+	chat.Pending = false
+	brief = &wire.BriefingTrial{RequiresSuppress: true, Baseline: wire.BriefingCohort{TrueNegatives: 2},
+		Candidate: wire.BriefingCohort{TrueNegatives: 1, Pending: 2}}
+	check(false)
+	brief.Candidate.TrueNegatives = 2
+	check(true)
+	chat.Outcomes.Candidate.Unintended = 1
+	if got, err := chat.Decide(p, brief, true); err != nil || got.Status != wire.RolledBack || got.CloseEnrollment {
+		t.Fatal("late unsafe outcome did not veto a mixed trial", got, err)
+	}
+}
