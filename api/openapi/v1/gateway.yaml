@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "LampOS Gateway"
-  version: "0.33.0"
+  version: "0.34.0"
   description: "The public gateway derives tenant and user from the bearer credential. Computer endpoints require configured Hands and operate on that user's personal desktop. Call and desktop WebSockets use separate scoped tickets. Contract operations are reserved."
 security: [{"bearer":[]}]
 paths:

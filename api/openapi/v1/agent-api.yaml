@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: LampOS Interactive Agent API
-  version: 0.36.0
+  version: 0.37.0
   description: >
     Owner-scoped conversations, external business IM ingress, durable controls and a resumable Agent event journal.
     App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an operator application key.

@@ -100,7 +100,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: node --experimental-strip-types --test tests/connectors-callback.cjs tests/lumi-im.cjs tests/*.mjs
+      - run: node --experimental-strip-types --test tests/connectors-callback.cjs tests/lumi-im.cjs tests/livekit-feedback.cjs tests/*.mjs
       - run: npm run build
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -126,6 +126,10 @@ jobs:
           for suite in lumi lumi-im interactive timeline timeline-live canvas prewarm memory-live automations-live inbox-entry inbox-activity calendar-prep pwa plugins evolution creator eval; do
             node "tests/$suite-browser.cjs"
           done
+          export LAMP_UI_CHROMIUM="$(command -v google-chrome)"
+          test -x "$LAMP_UI_CHROMIUM"
+          node tests/owner-download.cjs
+          node tests/call-browser.cjs
       - name: Book a private preparation block through Chrome with disposable services
         working-directory: .
         env:
@@ -395,5 +399,11 @@ jobs:
           go test -race -count=1 -run '^TestSplitCloudTimeline' ./gateway
           go test -race -count=1 -run '^(TestSplitCanvasConcurrentHumanSaveAndLineage|TestSplitBusinessArtifactRoomParticipant)$' ./gateway
           go test -race -count=1 -run '^TestGeneratedArtifactRealSQLAndMinIO$/^postgres$' ./harness/tools/media
+          log="$RUNNER_TEMP/call-and-file-delivery.log"
+          go test -race -p 1 -count=1 -v -timeout=10m ./gateway ./harness/store/pgstore \
+            -run '^Test(CallHandoffSplitGateway|AgentResourcePostgresMinIO|PostgresDownloadMediaReceipt|PostgresMinIOCallMedia)$' | tee "$log"
+          for test in CallHandoffSplitGateway/postgres AgentResourcePostgresMinIO PostgresDownloadMediaReceipt PostgresMinIOCallMedia; do
+            grep -qE "^[[:space:]]*--- PASS: Test$test " "$log"
+          done
           "$RUNNER_TEMP/lamp-call-tests/bin/python" deploy/tests/phase5_call.py
           python3 deploy/tests/phase17_canvas_media.py

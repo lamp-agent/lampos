@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lampos-sdk"
-version = "1.4.0"
+version = "1.5.0"
 description = "Official zero-dependency Python SDK for LampOS — Enterprise Self-Evolving Personal Agent OS"
 readme = "README.md"
 license = { text = "Apache-2.0" }
