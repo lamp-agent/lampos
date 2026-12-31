@@ -154,6 +154,7 @@ CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 强制�
 
 | 评测维度 | 实测结果 | 测试环境 |
 |---|---|---|
+| [模型路由评审](docs/ROUTE_REVIEW.zh-CN.md) | 对照任务通过率、每个完成任务的费用和 p95 延迟。示例中总通过次数从 7 增至 8，但有一次原先通过的任务退化，候选被拦下。 | 本地合成报告，不切换线上流量 |
 | [长程任务](docs/LONG_HORIZON.md) | 20、50、100 步的任务在中途交接后，脚本读到的指定记录从 0/2 提至 2/2。每次任务只写入一次进度。 | 固定种子，三种提问方式，上下文估算上限 2,048 token |
 | [单 Agent 与多 Agent](docs/SWARM_COMPARISON.md) | 两组都完成 36/36 次发货决策。单 Agent 用了 81 个模型步骤，协作组用了 324 个。 | 同一决策脚本、预算和订单记录 |
 | **六项可选的真实模型场景** | 检查任务计划、委派、审批、记忆、信息流和会话分支。可用 `go test -run "^TestScenario" ./internal/evalhost` 在本地核对回执。 | [场景说明](docs/BENCHMARKS.md) |

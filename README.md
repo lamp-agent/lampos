@@ -154,6 +154,7 @@ Every entry in the [full benchmark scorecard](docs/BENCHMARKS.md) includes exact
 
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
+| [Model route review](docs/ROUTE_REVIEW.md) | One lost pass blocks the proposed switch even when total passes rise from seven to eight. Compare costs and p95 alongside task outcomes. | Synthetic local reports, no traffic changes |
 | [Long tasks](docs/LONG_HORIZON.md) | At 20, 50 and 100 steps, a scripted reader recovered 2/2 requested records after worker takeover, up from 0/2 with recency alone. Each run wrote progress once. | 2,048-token context estimate, fixed seed, three question types |
 | [One Agent or a swarm?](docs/SWARM_COMPARISON.md) | Both completed 36/36 dispatch trials. One Agent used 81 model steps, the swarm used 324. | Same scripted decisions, budgets and order records |
 | **Six optional live-model scenarios** | Inspect plan completion, delegation, approvals, memory, information flow, and forks. For local receipt checks, run `go test -run "^TestScenario" ./internal/evalhost`. | [Scenario guide](docs/BENCHMARKS.md) |
