@@ -105,6 +105,41 @@ The local survey and [dispatch comparison](SWARM_COMPARISON.md) each allow one c
 
 Read `reader_usage` from the committed assistant response. Input includes cached tokens. An absent receipt means unknown cost. These values describe the last model request only. The scripted actions have no billed inference.
 
+### Can a small model pick the right sources?
+
+We ran two sets of nine paired trials with [Qwen2.5-1.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/tree/91cad51170dc346986eccefdc2dd33a9da36ead9). Each pair used the same weights, question, measurements, input budget and 48-token output limit. The local model made one decision at the end of each run. The traversal, progress write and worker takeover followed the script above.
+
+[The selection task](../internal/evalhost/horizon_brief_test.go) gives the model a row letter and the requested field of every complete visible measurement, ordered by source ID. This includes near matches. The model sees the search terms from the opening question. It chooses letters. The adapter copies the corresponding original records without consulting the answer key. Unknown and duplicate letters, malformed output and tool attempts fail. An exact answer needs both original records and no extras.
+
+| Data seed | Context | Exact answers | Correct records | Wrong records | Invalid responses | Reader tokens in / out |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 64461 | Recent only | 0/9 | 0/18 | 11 | 1 | 926 / 48 |
+| 64461 | Retained | 2/9 | 6/18 | 6 | 3 | 1,059 / 62 |
+| 89371 | Recent only | 0/9 | 0/18 | 14 | 0 | 919 / 52 |
+| 89371 | Retained | 3/9 | 10/18 | 4 | 2 | 1,049 / 62 |
+
+The model recovered 16 of 36 requested records with retention. Only 5 of 18 answers were complete. Five retained answers had an invalid selection, all on page-number questions. The final readers consumed 2,232 tokens with retention and 1,945 with recency alone. Each of the 36 runs committed one progress write. See [every trial](../benchmarks/long-horizon/qwen2.5-1.5b-q4_k_m.csv), including the failures. The peak estimate covers the full projected request before selection. The last three columns come from the model server. This small experiment measures source selection after scripted work. It cannot establish autonomous task success or a general advantage across models.
+
+Two separate exploratory readings of the 20-step site question (seed 64461) illustrate the difficulty of copying the measurements. With the full projected request, both replies were invalid. With `TestLocalSurveyBrief`, a reader gets all visible measurements and must copy entire records. Recent context yielded zero correct and two wrong records. Retention yielded one correct and four wrong records. Neither answer passed. These readings used different output limits and are excluded from the selection table.
+
+To repeat the selection experiment, start [llama.cpp b7027](https://github.com/ggml-org/llama.cpp/releases/tag/b7027) on the local CPU. We used the Linux x64 build and GGUF SHA-256 `6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`. Token choices may vary across builds.
+
+```sh
+llama-server --offline --no-webui -m "$MODEL" --alias survey-local \
+  --no-context-shift -ngl 0 -np 1 -c 1024 -b 64 -ub 64 --no-warmup \
+  --jinja -t 2 -tb 3 --top-k 1 --temp 0 --seed 64461 --host 127.0.0.1 --port 35391
+```
+
+Run each seed from the checkout in another shell, restarting the server between seeds. The Go test exits nonzero whenever a retained answer fails. Keep the entire output for both arms.
+
+```sh
+export LAMP_RUN_LOCAL_HORIZON=1 LAMP_LOCAL_HORIZON_MODEL=survey-local
+export LAMP_LOCAL_HORIZON_URL=http://127.0.0.1:35391/v1
+LAMP_HORIZON_SEED=64461 go test -timeout 20m -count=1 -v -run '^TestLocalSurveySelection$' ./internal/evalhost
+# Restart the same server, then change only the data seed.
+LAMP_HORIZON_SEED=89371 go test -timeout 20m -count=1 -v -run '^TestLocalSurveySelection$' ./internal/evalhost
+```
+
 ## Optional live reader
 
 `TestLiveSurveyReader` uses the same scripted actions and recovery, then asks an OpenAI-compatible model to read the final projected request. Configure the [model endpoint](BENCHMARKS.md#run-with-your-own-model) and explicitly enable both switches. This schedules six final-answer requests before provider retries. A metered endpoint can incur charges.

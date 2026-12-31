@@ -148,7 +148,7 @@ func (s *surveyTools) Invoke(ctx context.Context, owner api.Scope, c providers.T
 
 // Extract only complete measurements appearing in the projected tool results
 // or the compacted ledger. No access to the catalog, seed or original history.
-func visibleSurveyRecords(req providers.ChatRequest, goal surveyGoal) []observation {
+func projectedMeasurements(req providers.ChatRequest) []observation {
 	records := []observation{}
 	for _, m := range req.Messages {
 		if m.Role != api.Tool && !(m.Role == api.User && m.ContinuesTurn) {
@@ -163,15 +163,20 @@ func visibleSurveyRecords(req providers.ChatRequest, goal surveyGoal) []observat
 				var row observation
 				err := json.NewDecoder(strings.NewReader(text[at:])).Decode(&row)
 				text = text[at+1:]
-				wanted := slices.Contains(goal.References, row.Reference) || slices.Contains(goal.Pages, row.Page) ||
-					row.Site != "" && strings.Contains(goal.Task, "“"+row.Site+"”")
-				if err == nil && row.Source != "" && row.Reading != "" && wanted && !slices.Contains(records, row) {
+				if err == nil && row.Source != "" && row.Reading != "" && row.Page > 0 && row.Reference != "" && !slices.Contains(records, row) {
 					records = append(records, row)
 				}
 			}
 		}
 	}
 	return records
+}
+
+func visibleSurveyRecords(req providers.ChatRequest, goal surveyGoal) []observation {
+	return slices.DeleteFunc(projectedMeasurements(req), func(row observation) bool {
+		return !slices.Contains(goal.References, row.Reference) && !slices.Contains(goal.Pages, row.Page) &&
+			(row.Site == "" || !strings.Contains(goal.Task, "“"+row.Site+"”"))
+	})
 }
 
 func surveyAction(ctx context.Context, req providers.ChatRequest, emit func(providers.ChatDelta) error, final providers.ChatProvider) error {
