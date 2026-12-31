@@ -142,6 +142,7 @@ async function main() {
     }catch(e){if(/closed|already handled/.test(e.message))return;errors.push(e.message);await route.abort().catch(()=>{});}
   });
   try {
+    await page.clock.install();
     await page.goto(origin.href);await page.getByLabel("Workspace handle").fill("mission");await button("Enter workspace").click();
     await txt("First decision").waitFor(); await button("Mission Control").click();await txt("2/3 steps").waitFor();
     await require("./trace-tree.cjs")(page);
@@ -209,14 +210,25 @@ async function main() {
     await rewind.getByLabel("I understand the local disk state is unknown.").check();await button("Abandon restore").click();
     await txt("Operation abandoned. The local disk state is unknown.").waitFor();assert.equal(recoveryAcknowledgements,1);await rewind.getByRole("button",{name:"Close"}).click();
     const composer=page.getByLabel("Message",{exact:true});
+    // Switch just before the 350 ms debounce, even on a busy browser host.
+    // Playwright's own time to locate and click a branch is not typing time.
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(new Date(now + 5000));
     await composer.fill("Abandoned on source");
+    await page.clock.fastForward(349);
     await page.getByRole("button",{name:/Research branch/}).click();
     await page.getByRole("heading",{name:"Research branch"}).waitFor();
     assert.equal(await composer.inputValue(),"");
+    await page.clock.fastForward(1);
+    assert.deepEqual(hints, []);
     const hint=page.waitForResponse(r=>r.url().endsWith("/sessions/secondary-branch/prewarm"));
     await composer.fill("Draft on research branch");
+    await page.clock.fastForward(349);
+    assert.deepEqual(hints, []);
+    await page.clock.fastForward(1);
     await hint;
     assert.deepEqual(hints,[["secondary-branch","Draft on research branch"]]);
+    await page.clock.resume();
     await page.getByLabel("Switch branch").selectOption(secondary.id);
     await page.getByRole("heading",{name:"Research Companion"}).waitFor();
     await button("Alternate").click();await page.getByRole("heading",{name:"Alternate"}).waitFor();
