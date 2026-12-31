@@ -830,6 +830,10 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 	}
 	var route providers.RoutingDecision
 	if p.routingEnabled {
+		ctx, err = routeContext(ctx, s.session)
+		if err != nil {
+			return err
+		}
 		// Classify the deterministic budget projection before optional memory
 		// retrieval or model middleware. A route checkpoint adds no inference.
 		basis := providers.ChatRequest{Tools: defs}

@@ -1,5 +1,24 @@
 # LampOS Incident Response & Degradation Runbook
 
+## Check a change in model tier
+
+When smart routing is enabled, a fresh automatic turn can move to a healthy standard or economy route. Look for `telemetry_failover` in the route decision. Each Runtime keeps up to 32 observations per tenant and logical model role for one minute, with room for 1,024 such pairs. Four observations are required, and at least half must be bad. The history is local to the process and disappears on restart.
+
+By default, only transient upstream failures count against a route. To include slow responses, choose a first-token threshold from your deployment's latency budget.
+
+```yaml
+providers:
+  smart_routing:
+    enabled: true
+    slow_first_token: 6s
+```
+
+The timer starts at the provider call. A role announcement or usage frame does not count as the first generated token. Caller cancellation, downstream write failures, admission rejections and drill traffic are excluded. One logical stream contributes at most one sample even if its provider tries more than one endpoint.
+
+An in-flight request stays on its current route. A checkpointed route still follows authorization, emergency limits and the existing one-step escalation rule. Escalation after repeated tool failures skips a degraded destination. A forced tier and a budget restriction take precedence over the health window on new turns. If all permitted alternatives are unavailable, the configured route retains its normal admission and circuit checks.
+
+Use `go test -race -run '^TestSmartRouterLearnsFromAuthenticatedTurns$' ./gateway` to reproduce the switch across seven authenticated requests. Route health measures provider availability. Compare verified task outcomes and usage separately before changing the model behind a tier.
+
 ## Select a response
 
 Read the affected replica's `lamp_resilience_defcon_level`, the operator API snapshot and the latest `resilience_defcon` security audit event. The effective level applies to subsequent admissions. Record the time, service, revision, incident owner and observed symptom in the incident log.

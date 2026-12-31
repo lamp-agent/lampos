@@ -254,6 +254,10 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 		modelCtx = modelContext(modelCtx, state, p, window)
 		chatReq := providers.ChatRequest{Model: p.Model, Messages: input, Tools: defs}
 		if p.routingEnabled {
+			modelCtx, err = routeContext(modelCtx, s)
+			if err != nil {
+				return err
+			}
 			route, err = h.selectModelRoute(modelCtx, p, chatReq, route, streak)
 			if err != nil {
 				return err

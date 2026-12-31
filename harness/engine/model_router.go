@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 
+	"github.com/lamp-agent/lampos/api/traffic"
+	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/pkg/boundary"
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
@@ -16,6 +18,14 @@ func (p *HarnessProfile) configureRouting(router *providers.Router, tier provide
 	p.modelTier = tier
 }
 
+func routeContext(ctx context.Context, s harness.Session) (context.Context, error) {
+	c, err := toolCompartment(ctx, s)
+	if err != nil {
+		return ctx, err
+	}
+	return traffic.WithContext(ctx, c)
+}
+
 func (h *DynamicHarness) selectModelRoute(ctx context.Context, p HarnessProfile, req providers.ChatRequest, pinned providers.RoutingDecision, failures boundary.ToolFailureStreak) (providers.RoutingDecision, error) {
 	q := providers.RoutingInput{
 		Override: p.modelTier, Pinned: pinned, Defcon: int(defcon.Current()),
@@ -27,7 +37,7 @@ func (h *DynamicHarness) selectModelRoute(ctx context.Context, p HarnessProfile,
 	if err := ctx.Err(); err != nil {
 		return providers.RoutingDecision{}, err
 	}
-	return h.cfg.ModelRouter.Select(req, q)
+	return h.cfg.ModelRouter.SelectContext(ctx, req, q)
 }
 
 func routeBudgetPressure(ctx context.Context) bool {
@@ -56,7 +66,7 @@ func (h *DynamicHarness) routedModel(ctx context.Context, decision providers.Rou
 	if telemetry.Enabled() {
 		telemetry.SetModelRoute(trace.SpanFromContext(ctx), string(decision.Tier), decision.Reason)
 	}
-	ctx = providers.WithSelectedRoute(ctx, decision)
+	ctx = h.cfg.ModelRouter.Monitor(ctx, decision)
 	model, err := h.cfg.Chat(ctx, decision.Tier.Role())
 	if err == nil && model == nil {
 		err = providers.ErrUnavailable

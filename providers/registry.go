@@ -84,6 +84,9 @@ type Registry struct {
 
 // Routes are copied at startup and immutable. Fallbacks are explicit and ordered.
 func NewRegistry(c Config) (*Registry, error) {
+	if c.SmartRouting.SlowFirstToken < 0 {
+		return nil, errors.New("smart_routing.slow_first_token must not be negative")
+	}
 	out := &Registry{routes: make(map[Role][]Target), health: make(map[string]*circuit), shadowHealth: make(map[string]*circuit)}
 	for name, e := range c.Endpoints {
 		if strings.TrimSpace(name) == "" {

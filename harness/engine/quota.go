@@ -328,7 +328,7 @@ func (m *runMeter) finish(ctx context.Context, t quota.Reservation, usage provid
 func (c meteredChat) Stream(ctx context.Context, req providers.ChatRequest, emit func(providers.ChatDelta) error) error {
 	m := meter(ctx)
 	if m == nil {
-		return c.ChatProvider.Stream(ctx, req, emit)
+		return providers.StreamSelected(ctx, c.ChatProvider, req, emit)
 	}
 	t, err := m.model(ctx, c.ChatProvider, &req)
 	if err != nil {
@@ -336,7 +336,7 @@ func (c meteredChat) Stream(ctx context.Context, req providers.ChatRequest, emit
 	}
 	var usage providers.Usage
 	var finish string
-	err = c.ChatProvider.Stream(ctx, req, func(d providers.ChatDelta) error {
+	err = providers.StreamSelected(ctx, c.ChatProvider, req, func(d providers.ChatDelta) error {
 		if d.FinishReason != "" {
 			finish = d.FinishReason
 		}

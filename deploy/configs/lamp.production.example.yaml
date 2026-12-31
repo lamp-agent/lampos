@@ -224,6 +224,8 @@ profiles:
     code_mode_enabled: true
 providers:
   degraded_model_role: dot.economy
+  # Optional slow_first_token (e.g. 6s) counts slow responses alongside
+  # transient upstream failures. Omit to use failures only.
   smart_routing: {enabled: false}
   endpoints:
     # Native alternatives. Replace example model IDs with models enabled for your account.

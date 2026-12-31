@@ -16,6 +16,79 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 )
 
+// Exercise the provider boundary as well as route selection. A deliberately
+// tiny latency ceiling makes the four real HTTP handshakes count as slow
+// without relying on sleeps or changing any provider timeout.
+func TestSmartRouterLearnsFromAuthenticatedTurns(t *testing.T) {
+	var frontier, standard atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Model string }
+		if json.NewDecoder(r.Body).Decode(&q) != nil {
+			t.Error("invalid request")
+			w.WriteHeader(400)
+			return
+		}
+		switch q.Model {
+		case "frontier":
+			frontier.Add(1)
+		case "standard":
+			standard.Add(1)
+		default:
+			t.Errorf("unexpected model %q", q.Model)
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"served-`+q.Model+`"}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}}
+
+`)
+	}))
+	t.Cleanup(upstream.Close)
+	t.Setenv("LAMP_CALL_SIGNING_KEY", newUUID())
+	t.Setenv("LAMP_SMART_A", "token-owner-a")
+	t.Setenv("LAMP_SMART_B", "token-owner-b")
+	routes := map[providers.Role][]string{providers.Frontier: {"frontier"}, providers.DotChat: {"standard"}}
+	for _, role := range []providers.Role{providers.Economy, providers.Worker, providers.Compactor, providers.DotRealtime, providers.Judge} {
+		routes[role] = []string{"local"}
+	}
+	ep := map[string]providers.Endpoint{"local": {Protocol: "loopback", Model: "echo", Timeout: time.Second, MaxConcurrency: 2}}
+	for _, name := range []string{"frontier", "standard"} {
+		ep[name] = providers.Endpoint{Protocol: "openai-responses", BaseURL: upstream.URL, Model: name, Timeout: 5 * time.Second, MaxConcurrency: 1}
+	}
+	s, err := newService(t.Context(), Config{
+		Storage: StorageConfig{Driver: "memory"}, MediaDir: t.TempDir(), CacheTTL: time.Minute,
+		Principals: []Principal{{TenantID: "team-a", UserID: "alex", TokenEnv: "LAMP_SMART_A"}, {TenantID: "team-b", UserID: "alex", TokenEnv: "LAMP_SMART_B"}},
+		Providers:  providers.Config{SmartRouting: providers.RouterConfig{Enabled: true, SlowFirstToken: time.Nanosecond}, Routes: routes, Endpoints: ep},
+	}, Roles{Gateway: true, Harness: true, Realtime: true}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.close)
+	h := s.handler(func() bool { return true })
+	for _, token := range []string{"token-owner-a", "token-owner-b"} {
+		requestAPI(t, h, http.MethodPost, "/v1/me/bootstrap", token, "", "", http.StatusOK)
+	}
+	ask := func(token, want, override string) {
+		t.Helper()
+		q := `{"text":"Design and debug the concurrency architecture"` + override + "}"
+		resp := requestAPI(t, h, http.MethodPost, "/v1/me/dot/messages", token, q, "text/event-stream", http.StatusOK)
+		if !strings.Contains(resp.Body.String(), "served-"+want) || !strings.Contains(resp.Body.String(), "turn.completed") {
+			t.Fatalf("want %s, frontend=%d standard=%d", want, frontier.Load(), standard.Load())
+		}
+	}
+	for range 4 {
+		ask("token-owner-a", "frontier", "")
+	}
+	ask("token-owner-a", "standard", "")
+	ask("token-owner-b", "frontier", "")
+	ask("token-owner-a", "frontier", `,"overrides":{"model_tier":"frontier"}`)
+	if frontier.Load() != 6 || standard.Load() != 1 {
+		t.Fatal("unexpected retry", frontier.Load(), standard.Load())
+	}
+}
+
 func TestSmartRouterServesNativeResponsesThroughAuthenticatedTurn(t *testing.T) {
 	var calls atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

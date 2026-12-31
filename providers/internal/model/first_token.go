@@ -25,7 +25,7 @@ func (e Endpoint) FirstTokenStream(ctx context.Context, emit func(ChatDelta) err
 	waiting := true
 	var output streamOutput
 	err := stream(child, func(d ChatDelta) error {
-		if waiting && (d.tokenBytes() > 0 || len(d.ToolCalls) > 0 || len(d.ReadyTools) > 0) {
+		if waiting && d.HasToken() {
 			if !timer.Stop() {
 				// The callback may have started but not yet published cancellation.
 				cancel(ErrFirstTokenTimeout)
@@ -97,6 +97,11 @@ func (s *streamOutput) inspect(d ChatDelta) error {
 		}
 	}
 	return nil
+}
+
+// HasToken excludes heartbeats, role announcements and usage-only frames.
+func (d ChatDelta) HasToken() bool {
+	return d.tokenBytes() > 0 || len(d.ToolCalls) > 0 || len(d.ReadyTools) > 0
 }
 
 func (d ChatDelta) tokenBytes() int {

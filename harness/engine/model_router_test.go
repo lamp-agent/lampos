@@ -17,6 +17,55 @@ import (
 	"github.com/lamp-agent/lampos/providers"
 )
 
+func TestObservedRouteAfterProviderFailures(t *testing.T) {
+	for _, durable := range []bool{false, true} {
+		name := "direct"
+		if durable {
+			name = "durable"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.NewMemory()
+			h, _, session := durableReplicas(t, db, &controlledRuns{RunStore: db}, &fixtures{}, providers.Loopback{})
+			h.cfg.ModelRouter = providers.NewRouter(providers.RouterConfig{Enabled: true}, nil)
+			var calls []providers.Role
+			h.cfg.Chat = func(_ context.Context, role providers.Role) (providers.ChatProvider, error) {
+				return scriptModel{next: func(_ context.Context, _ providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+					calls = append(calls, role)
+					if role == providers.Frontier {
+						return fault.New(fault.TransientUpstream, api.ErrUnavailable)
+					}
+					return finish(emit)
+				}}, nil
+			}
+			for i, key := range []string{"one", "two", "three", "four", "five"} {
+				input := TurnInput{Text: "Design a distributed concurrency architecture and debug deadlocks"}
+				if !durable {
+					err := h.RunTurn(ctx, session.Owner, session.ID, input, nil)
+					if (err != nil) != (i < 4) {
+						t.Fatalf("direct call %d roles %v err %v", i, calls, err)
+					}
+				} else {
+					if _, err := h.SubmitRun(ctx, session.Owner, session.ID, key, input); err != nil {
+						t.Fatal(err)
+					}
+					run, err := untilCodeStops(t, h, claimStepTest(t, db, "runtime"))
+					want := store.RunFailed
+					if i == 4 {
+						want = store.RunCompleted
+					}
+					if err != nil || run.Status != want {
+						t.Fatalf("turn %d status %s roles %v err %v", i, run.Status, calls, err)
+					}
+				}
+			}
+			if !slices.Equal(calls, []providers.Role{providers.Frontier, providers.Frontier, providers.Frontier, providers.Frontier, providers.DotChat}) {
+				t.Fatal(calls)
+			}
+		})
+	}
+}
+
 func TestDurableModelRouteCheckpointAndDefcon(t *testing.T) {
 	ctx := t.Context()
 	controller, err := defcon.New(defcon.Config{}, nil)
