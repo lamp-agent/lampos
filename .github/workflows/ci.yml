@@ -243,6 +243,18 @@ jobs:
           for test in CalendarPrepSignedAdmission CalendarPrepThroughAgentAPI InboxMetricsAuthorizationAndWindow ConnectorGitHubSignedIssues ConnectorGitHubWorkflowFailures ConnectorGitHubPullRequests ConnectorGitHubPullRequestCompatibility; do
             grep -q "^--- PASS: Test$test " "$log"
           done
+      - name: Verify cross-session recall, owner edits and final answer references
+        env:
+          LAMP_TEST_POSTGRES_DSN: postgres://lamp_ci:ci-only-app@127.0.0.1:5432/lamp_test?sslmode=disable
+          LAMP_TEST_VALKEY_ADDR: 127.0.0.1:6379
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/memory-acceptance.log"
+          go test -race -p 1 -count=1 -timeout=15m -v ./gateway \
+            -run '^Test(MemoryQualityAcrossSessions|MemoryCitationAcrossMonths|MemoryCorrection|MemoryCorrectionOwnerOnly|MemoryStudioForgetClosesEvidence|MemoryUsesSignedHTTP)$' | tee "$log"
+          for test in MemoryQualityAcrossSessions MemoryCitationAcrossMonths MemoryCorrection/postgres MemoryCorrectionOwnerOnly MemoryStudioForgetClosesEvidence MemoryUsesSignedHTTP; do
+            grep -qE "^[[:space:]]*--- PASS: Test$test " "$log"
+          done
       - name: Check creator workflows, personal tools and replicated dispatch with real storage
         timeout-minutes: 8
         env:

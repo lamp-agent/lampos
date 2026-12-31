@@ -13,18 +13,18 @@ The closure includes the entry point itself and the union of dependencies across
 | `lamp-app` | 6 | 31 |
 | `lamp-computerd` | 6 | 41 |
 | `lamp-edge` | 8 | 23 |
-| `lamp-eval` | 21 | 126 |
-| `lamp-evolved` | 5 | 120 |
-| `lamp-gateway` | 1 | 109 |
+| `lamp-eval` | 21 | 127 |
+| `lamp-evolved` | 5 | 121 |
+| `lamp-gateway` | 1 | 110 |
 | `lamp-guest-relay` | 3 | 16 |
 | `lamp-guestd` | 3 | 24 |
 | `lamp-mcp-worker` | 3 | 12 |
-| `lamp-realtime` | 1 | 109 |
-| `lamp-runtime` | 1 | 109 |
+| `lamp-realtime` | 1 | 110 |
+| `lamp-runtime` | 1 | 110 |
 | `lamp-scheduler` | 1 | 35 |
-| `lampd` | 4 | 130 |
+| `lampd` | 4 | 131 |
 
-The 13 deployment commands collectively reach 160 production package directories.
+The 13 deployment commands collectively reach 161 production package directories.
 
 ## Standalone tools and test support
 
@@ -43,7 +43,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 
 ## Direct production edges
 
-166 production packages and 900 distinct internal edges. A dash denotes an empty dependency set.
+167 production packages and 902 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -153,7 +153,8 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `harness/codemode` | yes | — |
 | `harness/compaction` | yes | `api`, `harness/security/ifc`, `providers` |
 | `harness/durable` | yes | `api`, `api/traffic`, `harness/store`, `pkg/fault`, `pkg/resilience/defcon`, `pkg/telemetry` |
-| `harness/engine` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/evaltrace`, `api/hands`, `api/ownerkeys`, `api/pulse`, `api/redaction`, `api/rewind`, `api/skillbundle`, `api/traffic`, `harness`, `harness/artifacts`, `harness/builtins`, `harness/codemode`, `harness/compaction`, `harness/durable`, `harness/memory`, `harness/middleware`, `harness/plan`, `harness/quota`, `harness/registry`, `harness/security/ifc`, `harness/skills`, `harness/speculative`, `harness/store`, `harness/swarm`, `harness/tools`, `harness/tools/media`, `pkg/boundary`, `pkg/fault`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/resilience`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/telemetry`, `providers` |
+| `harness/engine` | yes | `api`, `api/browserflow`, `api/canvas`, `api/edge`, `api/evaltrace`, `api/hands`, `api/ownerkeys`, `api/pulse`, `api/redaction`, `api/rewind`, `api/skillbundle`, `api/traffic`, `harness`, `harness/artifacts`, `harness/builtins`, `harness/codemode`, `harness/compaction`, `harness/durable`, `harness/engine/internal/specialist`, `harness/memory`, `harness/middleware`, `harness/plan`, `harness/quota`, `harness/registry`, `harness/security/ifc`, `harness/skills`, `harness/speculative`, `harness/store`, `harness/swarm`, `harness/tools`, `harness/tools/media`, `pkg/boundary`, `pkg/fault`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/resilience`, `pkg/resilience/chaos`, `pkg/resilience/defcon`, `pkg/telemetry`, `providers` |
+| `harness/engine/internal/specialist` | yes | `api` |
 | `harness/mcp` | yes | `api`, `harness/tools`, `pkg/telemetry`, `providers` |
 | `harness/memory` | yes | `api`, `harness`, `pkg/resilience/defcon`, `pkg/telemetry`, `providers` |
 | `harness/middleware` | yes | `api`, `api/traffic`, `pkg/plugin`, `providers` |
