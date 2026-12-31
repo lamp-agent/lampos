@@ -19,6 +19,7 @@ from test_contracts import ROOT, SDK, gateway
 BASELINES = {
     "v1.3.0": "1fbcafc71d1d550d7f3a23c98175287e01350955",
     "v1.4.0": "07f06767fc28c95d2889dd8121b53ea94947b6a1",
+    "v1.5.0": "b8f8de6dda9249e3d9505b79546294db409f26f8",
 }
 PYTHON_TESTS = (
     "tests.test_client.TestLamposClient.test_live_gateway",

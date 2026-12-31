@@ -5,14 +5,14 @@ and which features require a coordinated rollout. Use the LampOS source
 tag to identify an SDK build. The [Python package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/python/pyproject.toml)
 and [TypeScript package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/typescript/package.json)
 in LampOS v1.3.0 both declare version `1.0.0`. LampOS v1.4 includes
-SDK `1.1.0` and v1.5 includes `1.2.0`. The checks build source from Git.
+SDK `1.1.0`. LampOS v1.5 and v1.6 include SDK `1.2.0`. The checks build source from Git.
 
 ## Compatibility matrix
 
 | Client source | Gateway | Coverage | Check |
 | --- | --- | --- | --- |
-| v1.3.0 and v1.4.0 Python | Current checkout | Personal, business and creator HTTP flows below | [Released SDK check](../sdk/test_compatibility.py) |
-| v1.3.0 and v1.4.0 TypeScript | Current checkout | Same flows, built from each original lockfile | [Released SDK check](../sdk/test_compatibility.py) |
+| v1.3.0, v1.4.0 and v1.5.0 Python | Current checkout | Personal, business and creator HTTP flows below | [Released SDK check](../sdk/test_compatibility.py) |
+| v1.3.0, v1.4.0 and v1.5.0 TypeScript | Current checkout | Same flows, built from each original lockfile | [Released SDK check](../sdk/test_compatibility.py) |
 | Each pinned release ↔ checkout, within one language | Current checkout | Upgrade and rollback during a pending approval | [Python](../sdk/compat_handoff.py) and [TypeScript](../sdk/compat_handoff.mjs) |
 | Current Python and TypeScript | Same checkout | Shared OpenAPI requests and client tests against a local Gateway | [Contract suite](../sdk/test_contracts.py) |
 | Current Python and TypeScript | Same checkout, split services and PostgreSQL | Evaluation jobs, application rotation, feedback and evolution | [Creator suite](../sdk/test_creator_stack.py) |
@@ -61,12 +61,12 @@ Use Git, Go from [go.mod](../go.mod), Python 3.12 and Node.js 24 with npm.
 From the repository root in a virtual environment, run
 
 ```sh
-git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0 refs/tags/v1.4.0:refs/tags/v1.4.0
+git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0 refs/tags/v1.4.0:refs/tags/v1.4.0 refs/tags/v1.5.0:refs/tags/v1.5.0
 python -m pip install -r sdk/requirements-test.txt
 python sdk/test_compatibility.py
 ```
 
-The fetch is optional if both tags are already local. Use a Git checkout
+The fetch is optional if all three tags are already local. Use a Git checkout
 with the selected tags. A source archive cannot establish the baseline.
 The script verifies each tag against its pinned commit before running the
 archived code.
