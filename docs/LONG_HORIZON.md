@@ -75,6 +75,10 @@ LAMP_RUN_LOCAL_HORIZON=1 LAMP_LOCAL_HORIZON_MODEL=my-local-model \
 
 Use `-run '^TestLocalSurveyReader$'` for all 18 requests. Each final answer streams through the provider adapter using the actual projected messages with tool definitions removed. The reader cannot call tools. The grader checks the committed reply for exact fields, missing sources, incorrect citations and invalid JSON. An invalid control answer is recorded separately. The default arm must return both exact records.
 
+The local survey and [dispatch comparison](SWARM_COMPARISON.md) each allow one concurrent request, 75 seconds to the first generated token and 90 seconds for the whole request. Set `LAMP_LOCAL_TRIAL_REASONING_EFFORT` only for a local server that accepts the Chat Completions `reasoning_effort` parameter. Use the same setting for both arms. Leave it unset to use the server default.
+
+Read `reader_usage` from the committed assistant response. Input includes cached tokens. An absent receipt means unknown cost. These values describe the last model request only. The scripted actions have no billed inference.
+
 ## Optional live reader
 
 `TestLiveSurveyReader` uses the same scripted actions and recovery, then asks an OpenAI-compatible model to read the final projected request. Configure the [model endpoint](BENCHMARKS.md#run-with-your-own-model) and explicitly enable both switches. This schedules six final-answer requests before provider retries. A metered endpoint can incur charges.

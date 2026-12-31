@@ -240,6 +240,9 @@ type surveyScore struct {
 	Calls              int
 	Compacted          int
 	MaxRequestEstimate int
+	ReaderInput        uint64
+	ReaderOutput       uint64
+	ReaderCached       uint64
 }
 
 func runSurvey(t *testing.T, steps int, query string, recentOnly bool, final providers.ChatProvider) surveyScore {
@@ -375,6 +378,14 @@ func runSurvey(t *testing.T, steps int, query string, recentOnly bool, final pro
 		t.Fatal("read committed history", err)
 	}
 	reply := history[len(history)-1]
+	if final != nil {
+		// Read usage once from the committed assistant event. A server
+		// that omits usage leaves the cost unknown, even on a correct answer.
+		score.ReaderInput = reply.InputTokens
+		score.ReaderOutput = reply.OutputTokens
+		score.ReaderCached = reply.CachedPromptTokens
+		t.Logf("reader_usage=%t input=%d cached=%d output=%d", score.ReaderInput+score.ReaderOutput > 0, score.ReaderInput, score.ReaderCached, score.ReaderOutput)
+	}
 	var reported []observation
 	decoder := json.NewDecoder(strings.NewReader(reply.Text))
 	decoder.DisallowUnknownFields()
@@ -470,12 +481,16 @@ func TestSurveyProviderBoundary(t *testing.T) {
 		}
 		content, _ := json.Marshal(string(reply))
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: "+`{"choices":[{"delta":{"content":%s},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", content)
+		fmt.Fprintf(w, "data: "+`{"choices":[{"delta":{"content":%s},"finish_reason":"stop"}]}`+"\n\n", content)
+		fmt.Fprint(w, "data: "+`{"choices":[],"usage":{"prompt_tokens":123,"prompt_tokens_details":{"cached_tokens":16},"completion_tokens":17,"total_tokens":140}}`+"\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 	client := localTrialProvider(t, server.URL+"/v1", "test")
 	for _, control := range []bool{true, false} {
 		score := runSurvey(t, 20, "site", control, client)
+		if score.ReaderInput != 123 || score.ReaderCached != 16 || score.ReaderOutput != 17 {
+			t.Fatalf("committed usage %+v", score)
+		}
 		if score.Invalid || score.Incorrect != 0 || control && score.Matched != 0 || !control && score.Matched != 2 {
 			t.Fatalf("wire result %+v", score)
 		}

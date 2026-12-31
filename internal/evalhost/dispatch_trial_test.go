@@ -383,7 +383,13 @@ func localTrialProvider(t *testing.T, base, model string) providers.ChatProvider
 	}
 	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)
-	local, err := providers.NewOpenAIHTTP(providers.Endpoint{Protocol: "openai-chat", BaseURL: base, Model: model, Timeout: 90 * time.Second, MaxConcurrency: 1}, client, func(string) string { return "" })
+	// The opt-in loopback trial may share a single GPU with a desktop user.
+	// Keep a fixed total budget and let the local server queue a cold request.
+	local, err := providers.NewOpenAIHTTP(providers.Endpoint{
+		Protocol: "openai-chat", BaseURL: base, Model: model, Timeout: 90 * time.Second,
+		FirstTokenTimeout: 75 * time.Second, MaxConcurrency: 1,
+		ReasoningEffort: os.Getenv("LAMP_LOCAL_TRIAL_REASONING_EFFORT"),
+	}, client, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
