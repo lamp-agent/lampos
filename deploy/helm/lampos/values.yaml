@@ -15,6 +15,10 @@ serviceAccount:
   annotations: {}
 
 scheduling:
+  # Keep new endpoints ready for this long before retiring older replicas.
+  minReadySeconds: 0
+  # Native kubelet sleep before SIGTERM on Kubernetes 1.30 and later.
+  preStopSeconds: 0
   topologySpread:
     # Leave placement to the cluster by default. Match only this release and role.
     topologyKeys: []

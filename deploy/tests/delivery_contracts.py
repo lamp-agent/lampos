@@ -92,6 +92,8 @@ def check(manifest, version=None, mcp_servers=()):
         assert not spec["automountServiceAccountToken"] and spec["securityContext"]["runAsNonRoot"]
         assert spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
         sandbox = container["securityContext"]
+        assert deployment["spec"]["minReadySeconds"] == 5
+        assert container["lifecycle"]["preStop"]["sleep"]["seconds"] == 5 < spec["terminationGracePeriodSeconds"]
         assert sandbox["readOnlyRootFilesystem"] and not sandbox["allowPrivilegeEscalation"]
         assert sandbox["capabilities"]["drop"] == ["ALL"]
         assert ("replicas" in deployment["spec"]) == (role not in autoscalers)

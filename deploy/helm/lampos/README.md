@@ -76,6 +76,10 @@ database can still have insufficient capacity even if the chart renders.
 
 ## Placement and automatic scaling
 
+Run the [local rollout rehearsal](../../../docs/KUBERNETES_ROLLOUT.md)
+to check CPU scaling, restricted admission, upgrades and rollback on a
+disposable kind node.
+
 The base chart leaves placement to the scheduler. The production example
 asks Kubernetes to spread each workload across zones and hosts. Replicas of
 the same role in this release count together during a rollout. A second
@@ -122,6 +126,27 @@ seccomp profile. Containers drop all capabilities and use a read-only root
 filesystem. The chart disables automatic ServiceAccount token mounts.
 Health and readiness use separate endpoints on the Go services. Readiness
 allows three seconds for App's database and Gateway checks.
+
+## Rolling updates
+
+The production example waits five seconds after a new replica becomes
+ready before counting it as available. It also gives endpoint updates
+five seconds to propagate while the old process can still serve requests.
+The base chart leaves both settings at zero.
+
+```yaml
+scheduling:
+  minReadySeconds: 5
+  preStopSeconds: 5
+```
+
+The chart uses a native [kubelet sleep hook](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)
+on Kubernetes 1.30 and newer. Older clusters omit the hook. Check the
+`PodLifecycleSleepAction` feature gate on clusters with non-default settings.
+Termination grace includes the hook. Leave enough time for
+`config.drainWindow`, worker handoff and server shutdown after it runs.
+On drain, LampOS closes idle HTTP/1 connections so a pooled client can
+select a ready endpoint. Active streams keep their existing drain deadlines.
 
 ## Routing and observability
 

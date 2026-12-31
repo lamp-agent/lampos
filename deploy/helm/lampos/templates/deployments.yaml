@@ -1,7 +1,18 @@
 {{- $root := . -}}
 {{- $full := include "lampos.fullname" . -}}
-{{- $spread := default (dict "topologyKeys" (list)) (default dict .Values.scheduling).topologySpread -}}
+{{- $placement := default dict .Values.scheduling -}}
+{{- $spread := default (dict "topologyKeys" (list)) $placement.topologySpread -}}
 {{- include "lampos.validateSpread" $spread -}}
+{{- range $field := list "minReadySeconds" "preStopSeconds" -}}
+  {{- if and (hasKey $placement $field) (not (regexMatch "^(0|[1-9][0-9]*)$" (toString (get $placement $field)))) -}}
+    {{- fail (printf "scheduling.%s must be a non-negative integer" $field) -}}
+  {{- end -}}
+{{- end -}}
+{{- $preStop := int (default 0 $placement.preStopSeconds) -}}
+{{- $grace := int (default 45 .Values.config.terminationGracePeriodSeconds) -}}
+{{- if ge $preStop $grace -}}
+  {{- fail "scheduling.preStopSeconds must leave termination grace time for the application" -}}
+{{- end -}}
 {{- $tag := default .Chart.AppVersion .Values.global.imageTag -}}
 {{- $pins := .Values.global.imageDigests -}}
 {{- if not (kindIs "map" $pins) -}}
@@ -66,6 +77,9 @@ metadata:
     {{- include "lampos.labels" $root | nindent 4 }}
     app.kubernetes.io/component: {{ $name }}
 spec:
+  {{- if gt (int (default 0 $placement.minReadySeconds)) 0 }}
+  minReadySeconds: {{ $placement.minReadySeconds }}
+  {{- end }}
   {{- if not (and $svc.hpa $svc.hpa.enabled) }}
   replicas: {{ $svc.replicas | default 1 }}
   {{- end }}
@@ -97,7 +111,7 @@ spec:
         {{- end }}
       {{- end }}
       serviceAccountName: {{ include "lampos.serviceAccountName" $root }}
-      terminationGracePeriodSeconds: {{ $root.Values.config.terminationGracePeriodSeconds | default 45 }}
+      terminationGracePeriodSeconds: {{ $grace }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -109,6 +123,12 @@ spec:
         - name: {{ $name }}
           image: {{ $ref | quote }}
           imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          {{- if and (gt $preStop 0) (semverCompare ">=1.30-0" $root.Capabilities.KubeVersion.Version) }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ $preStop }}
+          {{- end }}
           {{- if $signer }}
           args:
             {{- if has $name (list "gateway" "runtime" "realtime") }}

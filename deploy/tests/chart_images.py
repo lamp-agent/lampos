@@ -62,9 +62,9 @@ class ImageSelectionTest(unittest.TestCase):
 
 
 class PlacementTest(unittest.TestCase):
-    def render(self, settings, success=True):
+    def render(self, settings, success=True, version="1.32.8"):
         result = subprocess.run(
-            ["helm", "template", "east", str(CHART), "-f", "-"],
+            ["helm", "template", "east", str(CHART), "--kube-version", version, "-f", "-"],
             input=json.dumps(settings), text=True, capture_output=True, timeout=30,
         )
         if not success:
@@ -77,6 +77,8 @@ class PlacementTest(unittest.TestCase):
         for doc in self.render({}):
             if doc["kind"] == "Deployment":
                 self.assertNotIn("topologySpreadConstraints", doc["spec"]["template"]["spec"])
+                self.assertNotIn("minReadySeconds", doc["spec"])
+                self.assertNotIn("lifecycle", doc["spec"]["template"]["spec"]["containers"][0])
             if doc["kind"] == "HorizontalPodAutoscaler":
                 self.assertNotIn("behavior", doc["spec"])
 
@@ -114,6 +116,20 @@ class PlacementTest(unittest.TestCase):
                           {"requests": {"cpu": None}, "limits": {"cpu": None}}):
             error = self.render({"services": {"app": {"resources": resources}}}, False)
             self.assertIn("positive CPU request", error)
+
+    def test_pre_stop_preserves_the_grace_period_and_older_api_compatibility(self):
+        rollout = {"scheduling": {"minReadySeconds": 5, "preStopSeconds": 5}}
+        for version in ("1.29.0", "1.30.0", "1.32.8"):
+            rows = self.render(rollout, version=version)
+            for spec in (row["spec"] for row in rows if row["kind"] == "Deployment"):
+                self.assertEqual(spec["minReadySeconds"], 5)
+                container, = spec["template"]["spec"]["containers"]
+                if version == "1.29.0":
+                    self.assertNotIn("lifecycle", container)
+                else:
+                    self.assertEqual(container["lifecycle"], {"preStop": {"sleep": {"seconds": 5}}})
+        for options in ({"minReadySeconds": -1}, {"preStopSeconds": "5s"}, {"preStopSeconds": 45}):
+            self.assertIn("scheduling.", self.render({"scheduling": options}, False))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ config:
   terminationGracePeriodSeconds: 60
 
 scheduling:
+  minReadySeconds: 5
+  preStopSeconds: 5
   topologySpread:
     topologyKeys: [topology.kubernetes.io/zone, kubernetes.io/hostname]
     whenUnsatisfiable: ScheduleAnyway
