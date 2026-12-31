@@ -19,6 +19,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       channel: ${{ steps.check.outputs.channel }}
+      commit: ${{ steps.check.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -115,10 +116,11 @@ jobs:
           target: ${{ matrix.target || 'runner' }}
           build-args: ${{ matrix.service && format('SERVICE={0}', matrix.service) || '' }}
           platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=${{ startsWith(github.ref, 'refs/tags/v') }}
+          outputs: type=image,name=${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }},oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=${{ startsWith(github.ref, 'refs/tags/v') }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.revision=${{ needs.metadata.outputs.commit }}
             org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
@@ -197,16 +199,21 @@ jobs:
           pattern: lampos-digest-*
           path: release-images
           merge-multiple: true
-      - name: Verify the exact asset set and generate checksums
-        run: |
-          GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py assemble --tag "$GITHUB_REF_NAME"
-          (cd release-dist && sha256sum --check --strict SHA256SUMS.txt)
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+          token: ''
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Export staged OCI indexes and verify every release asset
+        run: |
+          GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py assemble --export-images --tag "$GITHUB_REF_NAME"
+          (cd release-dist && sha256sum --check --strict SHA256SUMS.txt)
       # Re-run failed jobs to keep the original archives and image digests.
       - name: Resume the exact release and advance eligible aliases
         env:

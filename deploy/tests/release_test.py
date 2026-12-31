@@ -15,6 +15,7 @@ DEPLOY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEPLOY))
 import release
 import publish_release as publish
+from release_oci_test import image
 
 
 class ReleaseTest(unittest.TestCase):
@@ -49,7 +50,7 @@ class ReleaseTest(unittest.TestCase):
                                check=True, text=True)
             self.assertEqual(json.loads(p.stdout), dict(expected, commit=sha))
             self.assertEqual(output.read_text().splitlines(),
-                             [f"{k}={expected[k]}" for k in ("version", "channel")])
+                             [f"{k}={expected[k]}" for k in ("version", "channel")] + [f"commit={sha}"])
 
     def test_only_the_serial_publisher_can_promote_images(self):
         workflow = yaml.safe_load(release.read(".github/workflows/release.yml"))
@@ -63,11 +64,24 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(build["platforms"], "linux/amd64,linux/arm64")
         self.assertFalse({"tags", "push"} & build.keys())
         self.assertIn("push-by-digest=true", build["outputs"])
+        self.assertIn("oci-mediatypes=true", build["outputs"])
+        self.assertIn("org.opencontainers.image.revision=${{ needs.metadata.outputs.commit }}", build["labels"])
+        self.assertIn("org.opencontainers.image.title=${{ matrix.image }}", build["labels"])
         job = jobs["github-release"]
         self.assertEqual(set(job["needs"]), {"metadata", "containers", "binaries", "chart"})
         self.assertIn("refs/tags/v", job["if"])
         self.assertFalse(job["concurrency"]["cancel-in-progress"])
         self.assertNotIn("github.ref", job["concurrency"]["group"])
+        self.assertEqual(job["permissions"], {"contents": "write", "packages": "write"})
+        installer, = [s for s in job["steps"] if s.get("uses", "").startswith("oras-project/setup-oras@")]
+        self.assertRegex(installer["uses"], r"@[0-9a-f]{40}$")
+        self.assertRegex(installer["with"]["checksum"], r"^[0-9a-f]{64}$")
+        delivery = yaml.safe_load(release.read(".github/workflows/ci.yml"))["jobs"]["delivery"]["steps"]
+        self.assertIn(installer, delivery)
+        self.assertTrue(any("deploy/tests/release_oci_test.py" in s.get("run", "") for s in delivery))
+        login, = [s for s in job["steps"] if s.get("uses", "").startswith("docker/login-action@")]
+        assemble, = [s for s in job["steps"] if "release.py assemble --export-images" in s.get("run", "")]
+        self.assertLess(job["steps"].index(login), job["steps"].index(assemble))
         steps = "\n".join(step.get("run", "") for step in job["steps"])
         self.assertLess(steps.index("release.py assemble"), steps.index("sha256sum --check"))
         self.assertLess(steps.index("sha256sum --check"), steps.index("publish_release.py"))
@@ -81,7 +95,7 @@ class PublicationTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.sha = self.remote = "a" * 40
-        self.versions = {name: f"sha256:{i:064x}" for i, name in enumerate(sorted(release.IMAGES), 1)}
+        self.versions = {}
         self.tags = {name: {} for name in release.IMAGES}
         self.rows, self.writes = [], []
         self.interrupt = self.unavailable = self.bad_platform = None
@@ -96,10 +110,14 @@ class PublicationTest(unittest.TestCase):
         self.dist.mkdir()
         images.mkdir()
         for name in release.assets(version):
-            (self.dist / name).write_bytes(name.encode())
+            if not name.endswith(".oci.tar"):
+                (self.dist / name).write_bytes(name.encode())
         data = dict(release.manifest(self.tag), commit=self.sha)
         (self.dist / "release.json").write_text(json.dumps(data))
-        for name, digest in self.versions.items():
+        for name in release.IMAGES:
+            layout = self.root / name
+            digest = self.versions[name] = image(layout, name, version, self.sha)
+            release.oci.pack(layout, self.dist / release.oci.filename(name), digest, version)
             (images / name).write_text(digest + "\n")
         release.bundle(self.dist, self.tag, self.sha, images)
 
@@ -107,18 +125,18 @@ class PublicationTest(unittest.TestCase):
         if args[0] == "git":
             return f"{'f' * 40}\t{args[-2]}\n{self.remote}\t{args[-1]}"
         if args[:2] == ("gh", "api"):
-            if args[-1] == ".owner.type":
-                return "Organization"
             self.assertEqual(args[2:4], ("--paginate", "--slurp"))
-            if "/releases?" in args[-1]:
-                return json.dumps([[], self.rows])
-            name = args[-1].split("/")[-2]
+            self.assertIn("/releases?", args[-1])
+            return json.dumps([[], self.rows])
+        if args[:3] == ("oras", "repo", "tags"):
+            self.assertEqual(args[3:5], ("--format", "json"))
+            name = args[-1].split("/")[-1]
             if name == self.unavailable:
                 raise subprocess.CalledProcessError(1, args)
-            tags = self.tags[name]
-            return json.dumps([[], [
-                {"name": d, "metadata": {"container": {"tags": [t for t in tags if tags[t] == d]}}}
-                for d in set(tags.values()) | {self.versions[name]}]])
+            return json.dumps({"tags": list(self.tags[name])})
+        if args[:2] == ("oras", "resolve"):
+            name, label = args[-1].split("/")[-1].split(":")
+            return self.tags[name][label]
         if args[0] == "docker" and args[3] == "inspect":
             ref = args[4].split("/")[-1]
             if "@" in ref:
@@ -148,7 +166,7 @@ class PublicationTest(unittest.TestCase):
             for path in map(Path, args[6:]):
                 self.rows[-1]["assets"].append({"name": path.name, "size": path.stat().st_size,
                                                 "state": "uploaded", "digest": "sha256:" + release.digest(path)})
-                self.lose_response("asset")
+                self.lose_response("archive" if path.name.endswith(".oci.tar") else "asset")
         else:
             self.assertEqual(args[2], "edit")
             self.assertTrue(all(self.version in tags for tags in self.tags.values()))
@@ -168,12 +186,19 @@ class PublicationTest(unittest.TestCase):
         if shutil.which("sha256sum"):
             subprocess.run(["sha256sum", "--check", "--strict", "--quiet", release.CHECKSUMS],
                            cwd=self.dist, check=True)
-        for self.interrupt in ("draft", "asset", "image", "publish"):
+        for self.interrupt in ("draft", "asset", "archive", "image", "publish"):
             with self.assertRaises(TimeoutError):
                 self.promote()
         self.promote()
         self.assertEqual(len(self.rows), 1)
-        self.assertEqual(len(self.rows[0]["assets"]), 9)
+        self.assertEqual(len(self.rows[0]["assets"]), 14)
+        data = json.loads((self.dist / "release.json").read_text())
+        self.assertEqual(data["images"], self.versions)
+        self.assertEqual(set(data["image_archives"]), release.IMAGES)
+        for name in release.IMAGES:
+            archive = f"{name}.oci.tar"
+            self.assertEqual(data["image_archives"][name],
+                             {"file": archive, "sha256": release.digest(self.dist / archive)})
         self.assertFalse(self.rows[0]["draft"])
         for tags in self.tags.values():
             self.assertEqual(set(tags), {self.version, "sha-aaaaaaa", "1.9", "latest"})
@@ -253,6 +278,50 @@ class PublicationTest(unittest.TestCase):
             self.promote()
         (self.dist / "order-demo.html").unlink()
         with self.assertRaisesRegex(ValueError, "exactly"):
+            self.promote()
+        self.assertFalse(self.writes)
+
+    def test_rejects_missing_extra_or_swapped_archives_before_writes(self):
+        self.stage()
+        original = self.dist / "lampos.oci.tar"
+        extra = self.dist / "other.oci.tar"
+        shutil.copyfile(original, extra)
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            self.promote()
+        extra.unlink()
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            self.promote()
+        shutil.copyfile(self.dist / "lampos-web.oci.tar", original)
+        with self.assertRaisesRegex(ValueError, "staged index"):
+            self.promote()
+        self.assertFalse(self.writes)
+
+    def test_existing_archive_with_the_same_name_and_different_bytes_is_preserved(self):
+        self.stage()
+        self.interrupt = "archive"
+        with self.assertRaises(TimeoutError):
+            self.promote()
+        self.writes.clear()
+        asset = self.rows[0]["assets"][-1]
+        self.assertTrue(asset["name"].endswith(".oci.tar"))
+        asset["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "asset conflicts"):
+            self.promote()
+        self.assertFalse(self.writes)
+
+    def test_malformed_inventory_or_unresolved_fixed_tag_never_authorizes_publication(self):
+        self.stage()
+        self.tags["lampos"][self.version] = "bad-digest"
+        with self.assertRaisesRegex(ValueError, "Invalid digest"):
+            self.promote()
+
+        def incomplete(*args):
+            if args[:3] == ("oras", "repo", "tags"):
+                return '{"tags": null}'
+            return self.command(*args)
+
+        with patch.object(publish, "run", side_effect=incomplete), self.assertRaisesRegex(ValueError, "inventory"):
             self.promote()
         self.assertFalse(self.writes)
 

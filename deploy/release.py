@@ -9,6 +9,8 @@ import tomllib
 
 import yaml
 
+import release_oci as oci
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -74,6 +76,7 @@ def manifest(tag=None):
 
 def assets(version):
     return {"release.json", "order-demo.html", f"lampos-{version}.tgz", "lampos-windows-amd64.zip",
+            *(oci.filename(name) for name in IMAGES),
             *(f"lampos-{system}-{arch}.tar.gz" for system in ("linux", "darwin") for arch in ("amd64", "arm64"))}
 
 
@@ -89,7 +92,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def bundle(dist, tag, commit, receipts=None):
+def bundle(dist, tag, commit, receipts=None, *, export_images=False):
     """Seal the build outputs once, or recheck the entire bundle before publication."""
     expected = manifest(tag)
     if not re.fullmatch("[0-9a-f]{40}", commit):
@@ -97,7 +100,10 @@ def bundle(dist, tag, commit, receipts=None):
     expected["commit"] = commit
     names = assets(expected["version"])
     sealing = receipts is not None
-    require_files(dist, names if sealing else names | {CHECKSUMS})
+    initial = names if sealing else names | {CHECKSUMS}
+    if sealing and export_images:
+        initial = names - {oci.filename(name) for name in IMAGES}
+    require_files(dist, initial)
     path = dist / "release.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     if sealing:
@@ -106,13 +112,24 @@ def bundle(dist, tag, commit, receipts=None):
         require_files(receipts, IMAGES)
         data["images"] = {name: (receipts / name).read_text(encoding="ascii").strip() for name in IMAGES}
     images = data["images"]
-    if (data != {**expected, "images": images} or set(images) != IMAGES or
-            not all(re.fullmatch("sha256:[0-9a-f]{64}", value) for value in images.values())):
+    if set(images) != IMAGES or not all(oci.DIGEST.fullmatch(value) for value in images.values()):
         raise ValueError("Release metadata or image digests do not match this build")
+    if sealing and export_images:
+        oci.export(dist, images, expected["version"])
+        require_files(dist, names)
+    hashes = {name: digest(dist / name) for name in sorted(names - {"release.json"})}
+    archives = {}
+    for name, index in images.items():
+        file = oci.filename(name)
+        oci.verify(dist / file, name, index, expected["version"], commit)
+        archives[name] = {"file": file, "sha256": hashes[file]}
     if sealing:
+        data["image_archives"] = archives
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    hashes = {name: digest(dist / name) for name in sorted(names)}
-    checks = "".join(f"{value}  {name}\n" for name, value in hashes.items()).encode("ascii")
+    elif data != {**expected, "images": images, "image_archives": archives}:
+        raise ValueError("Release metadata or image archives do not match this build")
+    hashes["release.json"] = digest(path)
+    checks = "".join(f"{hashes[name]}  {name}\n" for name in sorted(names)).encode("ascii")
     if sealing:
         (dist / CHECKSUMS).write_bytes(checks)
     elif (dist / CHECKSUMS).read_bytes() != checks:
@@ -125,9 +142,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("check", "metadata", "assemble"))
     parser.add_argument("--tag", help="Require the source release to match this Git tag")
+    parser.add_argument("--export-images", action="store_true", help="Download the staged indexes by digest during assembly")
     args = parser.parse_args()
     if args.command == "assemble":
-        bundle(Path("release-dist"), args.tag, os.environ["GITHUB_SHA"], Path("release-images"))
+        bundle(Path("release-dist"), args.tag, os.environ["GITHUB_SHA"], Path("release-images"),
+               export_images=args.export_images)
         return
     data = manifest(args.tag)
     if args.command == "metadata":
@@ -136,7 +155,7 @@ def main():
             raise ValueError("Expected a Git commit")
         data["commit"] = sha
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for key in ("version", "channel"):
+            for key in ("version", "channel", "commit"):
                 print(f"{key}={data[key]}", file=output)
     print(json.dumps(data, indent=2, sort_keys=True))
 

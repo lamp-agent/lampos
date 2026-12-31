@@ -6,10 +6,7 @@ import re
 import subprocess
 
 import release
-
-
-REPO = "lamp-agent/lampos"
-REGISTRY = "ghcr.io/lamp-agent"
+from release_oci import DIGEST, REGISTRY, REPO
 
 
 def run(*args):
@@ -42,22 +39,27 @@ def inspect_index(ref, digest):
 
 
 def inventory(images, verify_indexes):
-    # Use the authenticated package inventory. Anonymous registry lookups can hide private tags.
-    owner = run("gh", "api", f"repos/{REPO}", "--jq", ".owner.type")
-    base = {"Organization": "orgs", "User": "users"}[owner]
+    # ORAS uses the same Docker login as Buildx. A failed or malformed
+    # registry listing must never be interpreted as a missing tag.
     tags = {}
     for name, digest in images.items():
         if verify_indexes:
             inspect_index(f"{REGISTRY}/{name}@{digest}", digest)
-        versions = pages(f"{base}/lamp-agent/packages/container/{name}/versions")
-        if not any(row["name"] == digest for row in versions):
-            raise ValueError(f"Staged digest missing from {name} inventory")
-        tags[name] = {}
-        for row in versions:
-            for tag in row["metadata"]["container"]["tags"]:
-                if tags[name].setdefault(tag, row["name"]) != row["name"]:
-                    raise ValueError(f"Ambiguous tag {name}:{tag}")
+        listed = json.loads(run("oras", "repo", "tags", "--format", "json", f"{REGISTRY}/{name}")).get("tags")
+        if (not isinstance(listed, list) or not all(isinstance(tag, str) and tag for tag in listed)
+                or len(set(listed)) != len(listed)):
+            raise ValueError(f"Incomplete tag inventory for {name}")
+        tags[name] = dict.fromkeys(listed)
     return tags
+
+
+def resolve(name, tags, label):
+    if label in tags and tags[label] is None:
+        value = run("oras", "resolve", f"{REGISTRY}/{name}:{label}")
+        if not DIGEST.fullmatch(value):
+            raise ValueError(f"Invalid digest for {name}:{label}")
+        tags[label] = value
+    return tags.get(label)
 
 
 def aliases(version, releases, tags):
@@ -73,7 +75,10 @@ def aliases(version, releases, tags):
         if any(n > current for n in series.values()):
             continue
         for name, existing in tags.items():
-            if alias in existing and not any(existing.get(v) == existing[alias] for v in series):
+            if alias not in existing:
+                continue
+            digest = resolve(name, existing, alias)
+            if not any(resolve(name, existing, v) == digest for v in sorted(series, key=series.get, reverse=True)):
                 raise ValueError(f"Cannot establish current version of {name}:{alias}")
         result.append(alias)
     return result
@@ -128,7 +133,7 @@ def image_plan(data, releases, verify_indexes):
     fixed = [data["version"], "sha-" + data["commit"][:7]]
     for name, digest in data["images"].items():
         for label in fixed:
-            if tags[name].get(label, digest) != digest:
+            if resolve(name, tags[name], label) not in (None, digest):
                 raise ValueError(f"Immutable image tag already exists with different bytes: {name}:{label}")
     return tags, fixed, aliases(data["version"], releases, tags)
 

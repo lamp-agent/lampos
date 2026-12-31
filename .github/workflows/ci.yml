@@ -40,8 +40,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'PyYAML==6.0.3' 'websockets==15.0.1'
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+          token: ''
       - name: Validate production templates against actual release artifacts
         run: |
+          oras version
+          python deploy/tests/release_oci_test.py
           python deploy/tests/release_test.py
           python deploy/tests/chart_images.py
           python deploy/release.py check
@@ -106,8 +113,8 @@ jobs:
           LAMP_WORKBENCH_TEST_URL: http://127.0.0.1:3000
         run: |
           go build -o "$RUNNER_TEMP/lampd" ../cmd/lampd
-          cp -r public .next/standalone/
-          cp -r .next/static .next/standalone/.next/
+          cp -R public .next/standalone/
+          cp -R .next/static .next/standalone/.next/
           "$RUNNER_TEMP/lampd" --config ../deploy/configs/lamp.loopback.yaml --roles=all > "$RUNNER_TEMP/loopback.log" 2>&1 &
           backend=$!
           node .next/standalone/server.js &
