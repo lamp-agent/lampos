@@ -25,6 +25,8 @@ The sender allows one JPEG at a time, with at most 16 parts of 12 KiB. After pub
 
 Manual interruption and speech detection use the same validated playback position. The server can stop a long LiveKit reply between 20 ms audio packets and drop queued audio for that reply. Device buffers and network delay still affect when the caller hears silence. The original call's [history and recording settings](adr/0005-unified-realtime-voice-video-and-barge-in.md#what-enters-the-timeline) remain in force.
 
+Open a saved turn in the original conversation to [download its recording or frame](FILE_DELIVERY.md). Each download checks your current access to that turn.
+
 ## Verify locally
 
 Install the web dependencies and run the checks from the repository root with Node.js 24 and Go 1.24 or later.

@@ -1,8 +1,10 @@
 import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import { api, errorMessage } from "../../lib/gateway";
+import { artifactDownload } from "../../lib/download";
 import type { AssistantTurn, Block } from "../../lib/view";
 import { Icon } from "./Symbol";
+import { DownloadButton } from "./DownloadButton";
 import { MissionControl } from "./MissionControl";
 import { canvasID,type CanvasLink } from "../../lib/canvas";
 import { ImageLightbox,WaveformPlayer } from "./MediaPlayer";
@@ -106,7 +108,7 @@ function Artifact({ block, session }: { block: Slot; session: string }) {
   const [failed,setFailed]=useState(false);
   const controller = useRef<AbortController | undefined>(undefined);
   const retried = useRef(false);
-  const expires = useRef(0);
+  const inline = ["image", "video", "audio"].includes(block.component || "");
   const resolve = useCallback(async () => {
     const c = new AbortController();
     controller.current?.abort(); controller.current = c;
@@ -117,21 +119,22 @@ function Artifact({ block, session }: { block: Slot; session: string }) {
       const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(address.hostname);
       if (address.username || address.password || !(address.protocol === "https:" || address.protocol === "http:" && loopback)) throw new Error("Invalid attachment address.");
       if (c.signal.aborted) return;
-      expires.current = Date.parse(result.expires_at);
-      if (!(expires.current > Date.now())) throw new Error("The attachment link has expired.");
+      if (!(Date.parse(result.expires_at) > Date.now())) throw new Error("The attachment link has expired.");
       setURL(address.href); setError("");
       return address.href;
     } catch (err) { if (!c.signal.aborted) { setError(errorMessage(err)); setURL(""); } }
   }, [path, artifact, access]);
   useEffect(() => {
-    retried.current = false; setURL(""); setError(""); setFailed(false); void resolve();
+    retried.current = false; setURL(""); setError(""); setFailed(false);
+    if (inline || expanded) void resolve();
     return () => controller.current?.abort();
-  }, [resolve]);
+  }, [resolve, inline, expanded]);
   const failure = useCallback(() => {
     if (retried.current) { setFailed(true); setError("The preview could not be loaded."); return; }
     retried.current = true; void resolve().then(fresh => { if (fresh) setAttempt(n => n + 1); });
   }, [resolve]);
   const mime = value(props, "mime_type").toLowerCase();
+  const file = access === "/bff/v1" + path ? artifactDownload(session, artifact, mime, props.size_bytes) : undefined;
   const pdf = block.component === "pdf" && mime === "application/pdf";
   const preview = pdf || block.component === "file" && ["text/csv", "text/plain", "application/csv"].includes(mime.split(";")[0]);
   const size = typeof props.size_bytes === "number" ? new Intl.NumberFormat(undefined, { style: "unit", unit: "kilobyte", maximumFractionDigits: 1 }).format(props.size_bytes / 1000) : "";
@@ -144,16 +147,10 @@ function Artifact({ block, session }: { block: Slot; session: string }) {
     {url && !failed && block.component === "video" && mime.startsWith("video/") && <video key={attempt} src={url} controls playsInline preload="metadata" width={width} height={height} onError={failure}/>}
     <figcaption><strong>{title}</strong>{value(props, "caption") && value(props, "caption") !== title && <span>{value(props, "caption")}</span>}
       <small>{[mime, size,dimensions,duration].filter(Boolean).join(" · ")}</small></figcaption>
-    {url && <div className="rich-actions">{preview && <button className="text-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Close preview" : pdf ? "Preview PDF" : "Preview text"}</button>}
-    <a target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" href={url} onClick={e => {
-      if (expires.current > Date.now() + 2000) return;
-      e.preventDefault();
-      void resolve().then(fresh => {
-        if (!fresh) return;
-        const link = document.createElement("a");
-        link.href = fresh; link.download = title || artifact; link.rel = "noreferrer"; link.click();
-      });
-    }} download>Download</a></div>}
+    {(preview || file) && <div className="rich-actions">
+      {preview && <button className="text-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Close preview" : pdf ? "Preview PDF" : "Preview text"}</button>}
+      <DownloadButton file={file}/>
+    </div>}
     {expanded && url && preview && <FilePreview key={attempt} url={url} title={title || artifact} pdf={pdf} expired={failure}/>}
     {error && <p className="error" role="alert">{error} <button className="text-btn" onClick={() => { retried.current = false;setFailed(false);void resolve().then(u=>{if(u)setAttempt(n=>n+1);}); }}>Retry</button></p>}
   </figure>;

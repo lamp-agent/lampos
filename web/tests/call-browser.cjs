@@ -1,6 +1,7 @@
 // Run against the local lamp.loopback.yaml fixture and a running Next workbench.
 // All capture uses Chrome test devices. Screen frames come from a test canvas.
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -148,8 +149,24 @@ async function exercise(browser, origin, rate, fallback, handle, interrupt = fal
       if (interrupt) assert(turns.some(e => e.role === "assistant" && e.text.endsWith("[interrupted]")));
       const answer = turns.find(e => e.role === "assistant");
       assert(answer.media?.some(m => m.mime === "audio/wav"), "assistant recording was not archived");
-      await page.getByRole("button", { name: "Load recording" }).last().click();
+      await page.getByRole("button", { name: "Load recording", exact: true }).last().click();
       await until(() => page.locator("article.message audio").first().evaluate(el => el.readyState >= 1 && el.duration > 0).catch(() => false), "authorized WAV playback");
+      // An explicit save must reauthorize the visible turn even when a
+      // preview Blob is already loaded in the audio element.
+      const [download, saved] = await Promise.all([
+        page.waitForEvent("download", {timeout: 12000}),
+        page.waitForResponse(r => {
+          const url = new URL(r.url());
+          return url.pathname.endsWith("/calls/" + id + "/media") && url.searchParams.get("event_seq") === String(answer.seq_no);
+        }, {timeout: 12000}),
+        page.getByRole("button", {name:"Download recording", exact:true}).last().click(),
+      ]);
+      assert.equal(saved.status(), 200);
+      const ref = answer.media.find(m => m.mime === "audio/wav");
+      assert.equal(download.suggestedFilename(), "LampOS-" + ref.uri.slice("artifact://".length) + ".wav");
+      const hash = createHash("sha256");
+      for await (const chunk of await download.createReadStream()) hash.update(chunk);
+      assert.equal(hash.digest("hex"), saved.headers()["x-lamp-artifact-sha256"]);
     }
     assert.deepEqual(errors, []);
     console.log(rate + " Hz " + (unreachableSFU ? "LiveKit connection fallback" : interrupt ? "barge-in and truncated recording" : fallback ? "fallback, isolated" : "AudioWorklet, synchronized") + " passed");

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, request, type HistoryEvent } from "../../lib/gateway";
+import { callDownload } from "../../lib/download";
+import { DownloadButton } from "../workbench/DownloadButton";
 import { Icon } from "../workbench/Symbol";
 
 export function CallMedia({ session, event, item }: { session: string; event: HistoryEvent; item: { uri: string; mime: string } }) {
@@ -28,5 +30,6 @@ export function CallMedia({ session, event, item }: { session: string; event: Hi
   }
   return <div className="turn-media">{url ? image ? <img src={url} alt="Shared call frame"/> : <audio controls preload="metadata" src={url}/> :
     <button className="text-btn" disabled={loading} onClick={() => void open()}><Icon name={image ? "image" : "wave"} size={14}/>{image ? "View frame" : "Load recording"}</button>}
+    <DownloadButton file={callDownload(session, event, item)} label={image ? "Download frame" : "Download recording"}/>
     {error && <small role="alert" className="error">{error}</small>}</div>;
 }
