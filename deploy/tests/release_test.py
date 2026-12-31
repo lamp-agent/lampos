@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import yaml
 DEPLOY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEPLOY))
 import release
+import publish_release as publish
 
 
 class ReleaseTest(unittest.TestCase):
@@ -49,20 +51,210 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(output.read_text().splitlines(),
                              [f"{k}={expected[k]}" for k in ("version", "channel")])
 
-    def test_preview_does_not_publish_stable_aliases(self):
-        jobs = yaml.safe_load(release.read(".github/workflows/release.yml"))["jobs"]
+    def test_only_the_serial_publisher_can_promote_images(self):
+        workflow = yaml.safe_load(release.read(".github/workflows/release.yml"))
+        jobs = workflow["jobs"]
         for name in ("containers", "binaries", "chart", "github-release"):
             self.assertIn("metadata", jobs[name]["needs"])
-        tags, = [s["with"] for s in jobs["containers"]["steps"] if s.get("id") == "meta"]
-        self.assertIn("latest=false", tags["flavor"])
-        aliases = [t for t in tags["tags"].splitlines() if "major" in t or "latest" in t]
-        self.assertEqual(len(aliases), 2)
-        for alias in aliases:
-            self.assertIn("enable=${{ needs.metadata.outputs.channel == 'stable' }}", alias)
-        publish = jobs["github-release"]["steps"][-1]["run"]
-        self.assertIn("--prerelease", publish)
-        self.assertIn("--latest=false", publish)
-        self.assertIn("--verify-tag", publish)
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        matrix = jobs["containers"]["strategy"]["matrix"]["include"]
+        self.assertEqual({row["image"] for row in matrix}, release.IMAGES)
+        build, = [s["with"] for s in jobs["containers"]["steps"] if s.get("id") == "build"]
+        self.assertEqual(build["platforms"], "linux/amd64,linux/arm64")
+        self.assertFalse({"tags", "push"} & build.keys())
+        self.assertIn("push-by-digest=true", build["outputs"])
+        job = jobs["github-release"]
+        self.assertEqual(set(job["needs"]), {"metadata", "containers", "binaries", "chart"})
+        self.assertIn("refs/tags/v", job["if"])
+        self.assertFalse(job["concurrency"]["cancel-in-progress"])
+        self.assertNotIn("github.ref", job["concurrency"]["group"])
+        steps = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertLess(steps.index("release.py assemble"), steps.index("sha256sum --check"))
+        self.assertLess(steps.index("sha256sum --check"), steps.index("publish_release.py"))
+
+
+class PublicationTest(unittest.TestCase):
+    """Exercise the full publisher against local Git, GHCR and Releases command responses."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sha = self.remote = "a" * 40
+        self.versions = {name: f"sha256:{i:064x}" for i, name in enumerate(sorted(release.IMAGES), 1)}
+        self.tags = {name: {} for name in release.IMAGES}
+        self.rows, self.writes = [], []
+        self.interrupt = self.unavailable = self.bad_platform = None
+        self.enterContext(patch.object(publish, "run", side_effect=self.command))
+        self.enterContext(patch.object(release, "read", return_value="Release notes"))
+        self.enterContext(patch.object(release, "manifest", side_effect=lambda tag: {
+            "version": self.version, "channel": release.channel(self.version, tag)}))
+
+    def stage(self, version="1.9.2"):
+        self.version, self.tag = version, "v" + version
+        self.dist, images = self.root / "release-dist", self.root / "release-images"
+        self.dist.mkdir()
+        images.mkdir()
+        for name in release.assets(version):
+            (self.dist / name).write_bytes(name.encode())
+        data = dict(release.manifest(self.tag), commit=self.sha)
+        (self.dist / "release.json").write_text(json.dumps(data))
+        for name, digest in self.versions.items():
+            (images / name).write_text(digest + "\n")
+        release.bundle(self.dist, self.tag, self.sha, images)
+
+    def command(self, *args):
+        if args[0] == "git":
+            return f"{'f' * 40}\t{args[-2]}\n{self.remote}\t{args[-1]}"
+        if args[:2] == ("gh", "api"):
+            if args[-1] == ".owner.type":
+                return "Organization"
+            self.assertEqual(args[2:4], ("--paginate", "--slurp"))
+            if "/releases?" in args[-1]:
+                return json.dumps([[], self.rows])
+            name = args[-1].split("/")[-2]
+            if name == self.unavailable:
+                raise subprocess.CalledProcessError(1, args)
+            tags = self.tags[name]
+            return json.dumps([[], [
+                {"name": d, "metadata": {"container": {"tags": [t for t in tags if tags[t] == d]}}}
+                for d in set(tags.values()) | {self.versions[name]}]])
+        if args[0] == "docker" and args[3] == "inspect":
+            ref = args[4].split("/")[-1]
+            if "@" in ref:
+                name, digest = ref.split("@")
+            else:
+                name, label = ref.split(":")
+                digest = self.tags[name][label]
+            arches = ["amd64"] if name == self.bad_platform else ["amd64", "arm64"]
+            return json.dumps({"digest": digest, "manifests": [
+                {"platform": {"os": "linux", "architecture": a}} for a in arches]})
+        self.writes.append(args)
+        if args[0] == "docker":
+            self.assertEqual(args[3], "create")
+            name, digest = args[-1].split("/")[-1].split("@")
+            for label in args[5:-1:2]:
+                self.tags[name][label.rsplit(":", 1)[1]] = digest
+            self.lose_response("image")
+        elif args[2] == "create":
+            self.assertIn("--draft", args)
+            self.assertIn("--verify-tag", args)
+            self.rows.append({"tag_name": self.tag, "draft": True, "prerelease": "--prerelease" in args,
+                              "name": args[args.index("--title") + 1], "target_commitish": args[args.index("--target") + 1],
+                              "body": args[args.index("--notes") + 1], "assets": []})
+            self.lose_response("draft")
+        elif args[2] == "upload":
+            self.assertNotIn("--clobber", args)
+            for path in map(Path, args[6:]):
+                self.rows[-1]["assets"].append({"name": path.name, "size": path.stat().st_size,
+                                                "state": "uploaded", "digest": "sha256:" + release.digest(path)})
+                self.lose_response("asset")
+        else:
+            self.assertEqual(args[2], "edit")
+            self.assertTrue(all(self.version in tags for tags in self.tags.values()))
+            self.rows[-1]["draft"] = False
+            self.lose_response("publish")
+
+    def lose_response(self, step):
+        if step == self.interrupt:
+            self.interrupt = None
+            raise TimeoutError(step)
+
+    def promote(self):
+        publish.publish(self.dist, self.tag, self.sha)
+
+    def test_resume_after_lost_acknowledgements_and_repeat(self):
+        self.stage()
+        if shutil.which("sha256sum"):
+            subprocess.run(["sha256sum", "--check", "--strict", "--quiet", release.CHECKSUMS],
+                           cwd=self.dist, check=True)
+        for self.interrupt in ("draft", "asset", "image", "publish"):
+            with self.assertRaises(TimeoutError):
+                self.promote()
+        self.promote()
+        self.assertEqual(len(self.rows), 1)
+        self.assertEqual(len(self.rows[0]["assets"]), 9)
+        self.assertFalse(self.rows[0]["draft"])
+        for tags in self.tags.values():
+            self.assertEqual(set(tags), {self.version, "sha-aaaaaaa", "1.9", "latest"})
+        self.writes.clear()
+        self.promote()
+        self.assertFalse(self.writes)
+
+    def test_preview_leaves_latest_alone(self):
+        self.stage("2.0.0-rc.1")
+        self.promote()
+        self.assertTrue(self.rows[0]["prerelease"])
+        self.assertIn("--latest=false", self.writes[-1])
+        self.assertTrue(all(set(t) == {self.version, "sha-aaaaaaa"} for t in self.tags.values()))
+
+    def test_backport_cannot_rollback_either_alias(self):
+        self.stage()
+        self.rows.append({"tag_name": "v1.10.0", "draft": False, "prerelease": False})
+        for tags in self.tags.values():
+            tags["1.9.10"] = tags["1.9"] = "sha256:" + "b" * 64
+        self.promote()
+        self.assertIn("--latest=false", self.writes[-1])
+        for tags in self.tags.values():
+            self.assertEqual(tags["1.9"], tags["1.9.10"])
+            self.assertNotIn("latest", tags)
+
+    def test_only_a_newer_patch_can_advance_its_minor_line(self):
+        self.stage()
+        for tags in self.tags.values():
+            tags["1.10.0"] = tags["latest"] = "sha256:" + "b" * 64
+            tags["1.9.1"] = tags["1.9"] = "sha256:" + "c" * 64
+        self.promote()
+        for tags in self.tags.values():
+            self.assertEqual(tags["1.9"], tags[self.version])
+            self.assertEqual(tags["latest"], tags["1.10.0"])
+        self.assertTrue(any("--latest=false" in args for args in self.writes))
+
+    def test_conflicting_tag_created_during_upload_is_preserved(self):
+        self.stage()
+        conflict = "sha256:" + "d" * 64
+
+        def race(step):
+            if step == "asset":
+                self.tags["lampos-web"][self.version] = conflict
+
+        with patch.object(self, "lose_response", side_effect=race), self.assertRaisesRegex(ValueError, "Immutable"):
+            self.promote()
+        self.assertTrue(self.rows[0]["draft"])
+        self.assertEqual(self.tags["lampos-web"][self.version], conflict)
+        self.assertFalse(any(args[0] == "docker" for args in self.writes))
+
+    def test_rejects_moved_tags_incomplete_images_conflicts_and_failed_reads_before_writes(self):
+        self.stage()
+        for attr, value in (("remote", "b" * 40), ("bad_platform", "lampos-web"), ("unavailable", "lampos-web")):
+            with patch.object(self, attr, value), self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                self.promote()
+        for tag in (self.version, "sha-aaaaaaa", "latest"):
+            with patch.dict(self.tags["lampos-web"], {tag: "sha256:" + "b" * 64}), self.assertRaises(ValueError):
+                self.promote()
+        self.assertFalse(self.writes)
+
+    def test_rejects_different_assets_missing_files_and_mismatched_commit(self):
+        self.stage()
+        self.promote()
+        self.writes.clear()
+        row = self.rows[0]
+        for fields in ({"body": "Another build"}, {"assets": row["assets"][:-1]}, {"prerelease": True},
+                       {"tag_name": "v1.0.0"}, {"name": "Another release"}, {"target_commitish": "d" * 40}):
+            with patch.dict(row, fields), self.assertRaises(ValueError):
+                self.promote()
+        for state in ({"digest": "sha256:" + "f" * 64}, {"state": "starter"}, {"digest": None}):
+            with patch.dict(row["assets"][0], state), self.assertRaises(ValueError):
+                self.promote()
+        with self.assertRaises(ValueError):
+            publish.publish(self.dist, self.tag, "b" * 40)
+        (self.dist / "order-demo.html").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.promote()
+        (self.dist / "order-demo.html").unlink()
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            self.promote()
+        self.assertFalse(self.writes)
 
 
 if __name__ == "__main__":

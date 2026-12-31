@@ -1,5 +1,6 @@
 """Validate one LampOS release and emit metadata for its downloadable assets."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 VERSION = rf"{STABLE}(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?"
+IMAGES = {"lampos", "lampos-app", "lampos-evolved", "lampos-scheduler", "lampos-web"}
+CHECKSUMS = "SHA256SUMS.txt"
 
 
 def read(path):
@@ -69,11 +72,63 @@ def manifest(tag=None):
             "sdk_source_versions": clients, "openapi_versions": specs}
 
 
+def assets(version):
+    return {"release.json", "order-demo.html", f"lampos-{version}.tgz", "lampos-windows-amd64.zip",
+            *(f"lampos-{system}-{arch}.tar.gz" for system in ("linux", "darwin") for arch in ("amd64", "arm64"))}
+
+
+def require_files(directory, expected):
+    paths = list(directory.iterdir())
+    if {p.name for p in paths} != expected or any(
+            p.is_symlink() or not p.is_file() or not p.stat().st_size for p in paths):
+        raise ValueError(f"Expected exactly {sorted(expected)} in {directory}")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def bundle(dist, tag, commit, receipts=None):
+    """Seal the build outputs once, or recheck the entire bundle before publication."""
+    expected = manifest(tag)
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("Expected a Git commit")
+    expected["commit"] = commit
+    names = assets(expected["version"])
+    sealing = receipts is not None
+    require_files(dist, names if sealing else names | {CHECKSUMS})
+    path = dist / "release.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if sealing:
+        if data != expected:
+            raise ValueError("Release metadata does not match this commit")
+        require_files(receipts, IMAGES)
+        data["images"] = {name: (receipts / name).read_text(encoding="ascii").strip() for name in IMAGES}
+    images = data["images"]
+    if (data != {**expected, "images": images} or set(images) != IMAGES or
+            not all(re.fullmatch("sha256:[0-9a-f]{64}", value) for value in images.values())):
+        raise ValueError("Release metadata or image digests do not match this build")
+    if sealing:
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    hashes = {name: digest(dist / name) for name in sorted(names)}
+    checks = "".join(f"{value}  {name}\n" for name, value in hashes.items()).encode("ascii")
+    if sealing:
+        (dist / CHECKSUMS).write_bytes(checks)
+    elif (dist / CHECKSUMS).read_bytes() != checks:
+        raise ValueError("Release checksum mismatch")
+    hashes[CHECKSUMS] = hashlib.sha256(checks).hexdigest()
+    return data, hashes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "metadata"))
+    parser.add_argument("command", choices=("check", "metadata", "assemble"))
     parser.add_argument("--tag", help="Require the source release to match this Git tag")
     args = parser.parse_args()
+    if args.command == "assemble":
+        bundle(Path("release-dist"), args.tag, os.environ["GITHUB_SHA"], Path("release-images"))
+        return
     data = manifest(args.tag)
     if args.command == "metadata":
         sha = os.environ["GITHUB_SHA"]

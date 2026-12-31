@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -36,6 +35,7 @@ jobs:
         with:
           name: lampos-metadata
           path: release.json
+          if-no-files-found: error
 
   binaries:
     name: Cross-build release binaries
@@ -77,12 +77,18 @@ jobs:
         with:
           name: lampos-binaries
           path: release-dist/*
+          if-no-files-found: error
+          compression-level: 0
 
   containers:
-    name: Build & publish ${{ matrix.image }}
+    name: Stage ${{ matrix.image }} by digest
     needs: [metadata]
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         include:
           - {image: lampos, service: lampd, target: allinone, context: .}
@@ -101,28 +107,35 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }}
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.metadata.outputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ needs.metadata.outputs.channel == 'stable' }}
-            type=sha
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.context }}/Dockerfile
           target: ${{ matrix.target || 'runner' }}
           build-args: ${{ matrix.service && format('SERVICE={0}', matrix.service) || '' }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/lamp-agent/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=${{ startsWith(github.ref, 'refs/tags/v') }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
+      - name: Record the immutable multi-platform index
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p release-images
+          printf '%s\n' "$DIGEST" > "release-images/${{ matrix.image }}"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: lampos-digest-${{ matrix.image }}
+          path: release-images/*
+          if-no-files-found: error
 
   chart:
     name: Package matching Helm release
@@ -147,14 +160,26 @@ jobs:
         with:
           name: lampos-chart
           path: lampos-*.tgz
+          if-no-files-found: error
 
   github-release:
-    name: Publish GitHub Release
+    name: Verify assets and promote images
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [metadata, binaries, containers, chart]
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: lampos-release-publication
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.3
       - uses: actions/download-artifact@v4
         with:
           name: lampos-metadata
@@ -167,14 +192,23 @@ jobs:
         with:
           name: lampos-chart
           path: release-dist
-      - name: Create GitHub Release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lampos-digest-*
+          path: release-images
+          merge-multiple: true
+      - name: Verify the exact asset set and generate checksums
+        run: |
+          GITHUB_SHA="$(git rev-parse HEAD)" python deploy/release.py assemble --tag "$GITHUB_REF_NAME"
+          (cd release-dist && sha256sum --check --strict SHA256SUMS.txt)
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Re-run failed jobs to keep the original archives and image digests.
+      - name: Resume the exact release and advance eligible aliases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CHANNEL: ${{ needs.metadata.outputs.channel }}
-        run: |
-          (cd release-dist && sha256sum lampos-* order-demo.html release.json > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
-          flags=(--verify-tag)
-          if [[ "$CHANNEL" == preview ]]; then flags+=(--prerelease --latest=false); fi
-          gh release create "${GITHUB_REF_NAME}" release-dist/* --repo "${GITHUB_REPOSITORY}" \
-            --title "LampOS ${GITHUB_REF_NAME}" \
-            --notes-file "docs/releases/${GITHUB_REF_NAME}.md" "${flags[@]}"
+        run: python deploy/publish_release.py
