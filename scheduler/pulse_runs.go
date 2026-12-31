@@ -123,13 +123,19 @@ const idleMemorySessions = `
 		AND (s.app_id IS NULL OR EXISTS(SELECT 1 FROM tenant_apps app WHERE app.id=s.app_id AND app.status='ACTIVE' AND app.allowed_agent_ids ? s.agent_id))
 		AND NOT EXISTS(SELECT 1 FROM agent_runs r WHERE r.session_id=s.id AND ` + runqueue.Nonterminal + `)`
 
+// Migration 0010 bounds the active head by the physical tail. A visible
+// tail therefore implies the literal predicate of sessions_idle_weave
+// (0007). Keep both checks so a rewind cannot expose a hidden suffix.
+const weaveCandidate = `SELECT s.id,u.tenant_subject,s.last_weaved_seq_no+1,least(coalesce(s.active_head_seq_no,s.last_seq_no),s.last_weaved_seq_no+64)` + idleMemorySessions + `
+		AND s.last_seq_no>s.last_weaved_seq_no
+		AND coalesce(s.active_head_seq_no,s.last_seq_no)>s.last_weaved_seq_no
+		AND (s.weave_retry_at IS NULL OR s.weave_retry_at<=now())
+		ORDER BY s.last_activity_at,s.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED`
+
 func (p Pulse) weave(ctx context.Context, tx *sql.Tx) (pulseResult, error) {
 	var sid, tenant string
 	var input scheduledInput
-	err := tx.QueryRowContext(ctx, `SELECT s.id,u.tenant_subject,s.last_weaved_seq_no+1,least(coalesce(s.active_head_seq_no,s.last_seq_no),s.last_weaved_seq_no+64)`+idleMemorySessions+`
-		AND coalesce(s.active_head_seq_no,s.last_seq_no)>s.last_weaved_seq_no
-		AND (s.weave_retry_at IS NULL OR s.weave_retry_at<=now())
-		ORDER BY s.last_activity_at,s.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED`, p.WeaveIdleAfter.Microseconds()).Scan(&sid, &tenant, &input.WeaveStart, &input.WeaveEnd)
+	err := tx.QueryRowContext(ctx, weaveCandidate, p.WeaveIdleAfter.Microseconds()).Scan(&sid, &tenant, &input.WeaveStart, &input.WeaveEnd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return noWork, nil
 	}
