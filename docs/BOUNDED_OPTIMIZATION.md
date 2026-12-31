@@ -76,6 +76,7 @@ go run ./cmd/lamp-eval evolution history --agent-id fulfillment-review --days 30
 | `improved`、`regressed`、`unchanged` | 按通过题数变化分类的提案数。不同题集之间不合算一个成功率。一个提案可以在训练题上有收益，在未见题上退化。 |
 | `withheld`、`missing`、`null` | 保护未见题、缺少有效测量、缺少对应值。请保留这些标记，不能按零次失败或零成本统计。 |
 | `manual_rollback` | `true` 表示创建者主动撤回，`false` 表示已识别的自动回滚。历史来源不明或未发生回滚时为 `null`。 |
+| `reason` | 试验结束原因。`creator_requested_rollback` 表示创建者撤回，`canary_expired` 表示到期仍未作出推广决定，`business_regression` 表示业务结果退化，`unverified_promotion_evidence` 表示缺少可核实的推广证据。活动中的试验和无法识别的旧记录在 CLI 中为 `null`，历史接口省略该字段。 |
 | `business_receipts` | 使用业务状态题时，按原灰度分组列出当前仍有权读取的真实业务判定。未取得有效判定的已入组运行保留为 `pending`。缺少业务记录时为 `null`。离线题通过和一句确认回复都不能代替这些回执。 |
 
 只有终态才返回成对测量。未见题至少要能核实两段独立会话才会显示两组读数。同一段对话重复贴标签仍算一段。缺少独立会话计数的旧回执只显示未见题分母。线上报告每次读取时都会检查当前应用和会话授权，撤销应用后不再提供它的业务计数。

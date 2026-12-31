@@ -87,6 +87,12 @@ func TestEvolutionHistorySignedOwnerOnly(t *testing.T) {
 	if strings.Contains(got, "private") || !strings.Contains(got, `"history"`) {
 		t.Fatal("history projection leaked private material or omitted receipts")
 	}
+	fixture.mu.Lock()
+	fixture.campaign.Reason = "canary_expired"
+	fixture.mu.Unlock()
+	if got = request(owner, query, 200); !strings.Contains(got, `"reason":"canary_expired"`) || strings.Contains(got, "private") {
+		t.Fatal("signed history did not retain just the approved decision code")
+	}
 	if strings.Contains(request(owner, "", 200), `"history"`) {
 		t.Fatal("default list returned an unrequested history projection")
 	}

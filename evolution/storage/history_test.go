@@ -12,6 +12,37 @@ import (
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
+func TestHistoryRecordedDecisions(t *testing.T) {
+	manual, automatic := true, false
+	for _, tc := range []struct {
+		status, stored, code string
+		origin               *bool
+	}{
+		{wire.RolledBack, manualRollback, "creator_requested_rollback", &manual},
+		{wire.RolledBack, "canary deadline elapsed without a promotion decision", "canary_expired", &automatic},
+		{wire.RolledBack, "canary feedback rate exceeded policy: missed_context", "feedback_regression", &automatic},
+		{wire.RolledBack, "canary business outcome regression: duplicate", "business_regression", &automatic},
+		{wire.RolledBack, "promotion evidence could not be verified", "unverified_promotion_evidence", &automatic},
+		{wire.RolledBack, "baseline replaced", "baseline_replaced", nil},
+		{wire.Promoted, "both cohorts met the clean rollout threshold", "canary_passed", nil},
+		{wire.Promoted, "both cohorts met the statistical non-inferiority threshold", "statistical_gate_passed", nil},
+		{wire.Rejected, "no candidate passed the arena", "no_candidate_passed", nil},
+		{wire.Failed, "architect_failed", "architect_failed", nil},
+		{wire.RolledBack, "canary business outcome regression: private", "", nil},
+		{wire.RolledBack, "canary feedback rate exceeded policy: private", "", nil},
+		{wire.RolledBack, "canary briefing content regression exceeded policy: private", "", nil},
+		{wire.Rejected, "", "", nil},
+		{wire.PendingApproval, manualRollback, "", nil},
+	} {
+		c := wire.Campaign{Status: tc.status, History: &wire.CampaignHistory{}}
+		projectHistoryReason(&c, tc.stored)
+		mark := c.History.ManualRollback
+		if c.Reason != tc.code || c.HistoryReason() != tc.code || (mark == nil) != (tc.origin == nil) || mark != nil && *mark != *tc.origin {
+			t.Fatalf("wrong history decision for %s / %q", tc.status, tc.stored)
+		}
+	}
+}
+
 func TestPostgresHistoryReportsOnlyBusinessReceipts(t *testing.T) {
 	f := readyBusinessCanary(t)
 	ctx := api.WithInitiatingParticipant(t.Context(), f.actor)
@@ -42,7 +73,7 @@ func TestPostgresHistoryReportsOnlyBusinessReceipts(t *testing.T) {
 	}
 	h := cs[0].History
 	want := wire.BusinessOutcomeCohort{Succeeded: 1, Duplicate: 1, Pending: 1}
-	if h.BusinessReceipts == nil || h.BusinessReceipts.Candidate != want || h.ManualRollback == nil || *h.ManualRollback {
+	if h.BusinessReceipts == nil || h.BusinessReceipts.Candidate != want || h.ManualRollback == nil || *h.ManualRollback || cs[0].Reason != "business_regression" {
 		t.Fatal("wrong receipt accounting or rollback origin", h.BusinessReceipts)
 	}
 }

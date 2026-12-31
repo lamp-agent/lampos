@@ -21,6 +21,7 @@ def report(env):
     check(len(rows) == 1 and rows[0]["history"]["candidates"], "no frozen receipts")
     owner = management_cli(env.work, env.gateway, env.token, env.agent_id, "history", "--days", "30")
     check(owner["campaign_count"] == 1 and owner["proposal_count"] == 4, "history selected only passing entries")
+    check(owner["campaigns"][0]["reason"] == rows[0]["reason"], "history lost the decision code")
     check(call(path + "&before=" + rows[0]["campaign_id"], token=env.token) == [], "cursor was not exclusive")
     snapshot = env.work / "receipts.json"
     snapshot.write_text(json.dumps(rows))
@@ -71,14 +72,17 @@ def withdrawal():
         check(status(path, token=env.auth("other")) in (403, 404), "non-creator read history")
         check(status(path, headers={"X-Lamp-App-Key": key, "X-Lamp-User-ID": "visitor"}) in (401, 403, 404),
               "business user read history")
-        active = call(path, token=env.token)[0]["history"]
+        campaign = call(path, token=env.token)[0]
+        check("reason" not in campaign, "live trial received a terminal reason")
+        active = campaign["history"]
         check(all(set(p) <= {"ordinal", "candidate_version", "gate_verdict"} for p in active["candidates"]),
               "unfrozen results disclosed")
         call(controls + "/" + cid + "/approve", token=env.token, data={})
         call(controls + "/" + cid + "/rollback", token=env.token, data={})
         owner = report(env)
         row = owner["campaigns"][0]
-        check(row["manual_rollback"] is True and row["business_receipts"] is None, "wrong rollback source")
+        check(row["manual_rollback"] is True and row["reason"] == "creator_requested_rollback"
+              and row["business_receipts"] is None, "wrong rollback source")
         check(owner["holdout"] == {"improved": 1, "unchanged": 1, "missing": 2, "withheld": 0, "regressed": 0},
               "rejected or unmeasured controls disappeared")
         best = next(c for c in row["candidates"] if c["candidate_version"] == row["winning_version"])
@@ -101,14 +105,18 @@ def business(duplicate):
               "a one-case holdout exposed per-case information")
         actual = row["business_receipts"]
         if duplicate:
-            check(row["manual_rollback"] is False and actual["candidate"]["duplicate"] == 1,
+            check(row["manual_rollback"] is False and row["reason"] == "business_regression"
+                  and actual["candidate"]["duplicate"] == 1,
                   "watchdog rollback lost its duplicate receipt")
             current = call(endpoint(env), token=env.token)[0]
             decision = env.bff + "/agents/" + env.agent_id + "/evolution/" + current["campaign_id"]
             call(decision + "/rollback", token=env.token, data={})
-            check(call(endpoint(env), token=env.token)[0]["history"]["manual_rollback"] is False,
+            retried = call(endpoint(env), token=env.token)[0]
+            check(retried["history"]["manual_rollback"] is False and retried["reason"] == row["reason"],
                   "a later human retry relabelled the watchdog decision")
         else:
+            check(row["reason"] in ("canary_passed", "statistical_gate_passed", "briefing_gate_passed"),
+                  "promotion reason missing")
             check(actual["baseline"]["failed"] >= 2 and actual["candidate"]["succeeded"] >= 2,
                   "business dispositions missing from history")
         print("Historical business receipts", json.dumps(actual, sort_keys=True), flush=True)

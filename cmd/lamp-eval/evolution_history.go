@@ -42,6 +42,7 @@ type historyCampaign struct {
 	Baseline       int                        `json:"baseline_version"`
 	Winner         *int                       `json:"winning_version"`
 	Status         string                     `json:"rollout_status"`
+	Reason         *string                    `json:"reason"`
 	ManualRollback *bool                      `json:"manual_rollback"`
 	Business       *wire.BusinessOutcomeTrial `json:"business_receipts"`
 	Candidates     []historyCandidate         `json:"candidates"`
@@ -119,6 +120,9 @@ func (r *historyReport) project(rows []wire.Campaign, agent string) error {
 			ManualRollback: row.History.ManualRollback, Business: row.History.BusinessReceipts, Candidates: []historyCandidate{}}
 		if row.Winner > 0 {
 			c.Winner = &row.Winner
+		}
+		if reason := row.HistoryReason(); reason != "" {
+			c.Reason = &reason
 		}
 		for _, p := range row.History.Candidates {
 			item := historyCandidate{Ordinal: p.Ordinal, Gate: p.Verdict, Training: r.Training.add(p.Training),

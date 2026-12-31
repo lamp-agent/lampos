@@ -4082,7 +4082,13 @@ components:
         policy: {$ref: '#/components/schemas/EvolutionPolicy'}
         harvested_case_ids: {type: array, items: {type: string}}
         diagnosis_summary: {type: string}
-        reason: {type: string}
+        reason:
+          type: string
+          description: >
+            With history_days, a recognized terminal decision code such as
+            canary_expired, creator_requested_rollback or business_regression.
+            Omitted for active campaigns and unknown reasons. Standard campaign
+            responses may use explanatory text.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         candidates:

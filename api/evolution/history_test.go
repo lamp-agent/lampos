@@ -45,3 +45,33 @@ func TestHistoryProjectionCannotInferMissingObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryReasonRequiresMatchingDecision(t *testing.T) {
+	manual := true
+	c := Campaign{Status: RolledBack, Reason: "creator_requested_rollback", History: &CampaignHistory{ManualRollback: &manual}}
+	if c.HistoryReason() != c.Reason {
+		t.Fatal("creator decision missing")
+	}
+	manual = false
+	if c.HistoryReason() != "" {
+		t.Fatal("contradictory origin was reported")
+	}
+	c.Reason = "canary_expired"
+	if c.HistoryReason() != c.Reason {
+		t.Fatal("watchdog decision missing")
+	}
+	c.History.ManualRollback = nil
+	for _, status := range []string{Queued, Running, PendingApproval, CanaryActive, Failed, Rejected, Promoted} {
+		c.Status = status
+		if c.HistoryReason() != "" {
+			t.Fatalf("rollback attributed to %s", status)
+		}
+	}
+	c.Status = Failed
+	for _, raw := range []string{"", "architect_failed: private", "private_code", "canary_passed"} {
+		c.Reason = raw
+		if c.HistoryReason() != "" {
+			t.Fatal("unrecognized failure reason was exposed")
+		}
+	}
+}

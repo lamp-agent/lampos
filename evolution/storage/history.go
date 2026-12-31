@@ -70,9 +70,7 @@ func (s *Postgres) ListHistory(ctx context.Context, o api.Scope, agent string, q
 			if json.Unmarshal(policy, &c.Policy) != nil {
 				return nil, api.ErrConflict
 			}
-			if c.Status == wire.RolledBack {
-				c.History.ManualRollback = rollbackOrigin(reason)
-			}
+			projectHistoryReason(&c, reason)
 			if c.Status == wire.RolledBack || c.Status == wire.Promoted {
 				closed = append(closed, c.ID)
 			}
@@ -102,16 +100,51 @@ func (s *Postgres) ListHistory(ctx context.Context, o api.Scope, agent string, q
 	return page, tx.Commit()
 }
 
-func rollbackOrigin(reason string) *bool {
-	manual := reason == manualRollback
-	if manual || reason == "canary deadline elapsed without a promotion decision" ||
-		reason == "canary friction or failure rate exceeded policy" || reason == "statistical evidence of canary friction or failure above policy margin" ||
-		reason == "canary briefing or conversation regression exceeded policy" || reason == "promotion evidence could not be verified" ||
-		strings.HasPrefix(reason, "canary feedback rate exceeded policy: ") || strings.HasPrefix(reason, "canary business outcome regression: ") ||
-		strings.HasPrefix(reason, "canary briefing content regression exceeded policy: ") {
-		return &manual
+// Match recorded decisions exactly. Worker failures already use short codes.
+// Neither a verdict nor a missing measurement identifies the reason by itself.
+func projectHistoryReason(c *wire.Campaign, reason string) {
+	switch reason {
+	case "both cohorts met the clean rollout threshold":
+		reason = "canary_passed"
+	case "both cohorts met the statistical non-inferiority threshold":
+		reason = "statistical_gate_passed"
+	case "required briefing and conversation cohorts met rollout policy":
+		reason = "briefing_gate_passed"
+	case "canary deadline elapsed without a promotion decision":
+		reason = "canary_expired"
+	case "canary friction or failure rate exceeded policy":
+		reason = "quality_regression"
+	case "statistical evidence of canary friction or failure above policy margin":
+		reason = "statistical_regression"
+	case "canary briefing or conversation regression exceeded policy":
+		reason = "briefing_regression"
+	case "canary briefing content regression exceeded policy: incorrect_briefing":
+		reason = "briefing_content_regression"
+	case "canary business outcome regression: duplicate", "canary business outcome regression: unintended",
+		"canary business outcome regression: failure_rate":
+		reason = "business_regression"
+	case "promotion evidence could not be verified":
+		reason = "unverified_promotion_evidence"
+	case "no candidate passed the arena":
+		reason = "no_candidate_passed"
+	case "baseline replaced":
+		reason = "baseline_replaced"
+	case "baseline or policy replaced during rollout":
+		reason = "baseline_or_policy_replaced"
+	case "evolution policy changed":
+		reason = "policy_changed"
+	case "agent suite replaced":
+		reason = "suite_replaced"
+	case "business audience authorization revoked":
+		reason = "business_access_revoked"
+	case "tool replay policy changed during rollout":
+		reason = "tool_replay_policy_changed"
+	default:
+		if label, ok := strings.CutPrefix(reason, "canary feedback rate exceeded policy: "); ok && api.FeedbackReason(label).Valid() {
+			reason = "feedback_regression"
+		}
 	}
-	return nil
+	c.Reason, c.History.ManualRollback = wire.HistoryDecision(c.Status, reason)
 }
 
 // Count posted business receipts, not inferred successes or offline scores.

@@ -118,6 +118,58 @@ func HistoryFrozen(status string) bool {
 	return status == Promoted || status == RolledBack || status == Rejected || status == Failed
 }
 
+// HistoryDecision accepts only closed, status-compatible codes. Replacement
+// of a suite or policy can retire a trial without identifying the actor.
+func HistoryDecision(status, reason string) (code string, manual *bool) {
+	if !HistoryFrozen(status) {
+		return "", nil
+	}
+	switch reason {
+	case "canary_passed", "statistical_gate_passed", "briefing_gate_passed":
+		if status == Promoted {
+			return reason, nil
+		}
+	case "creator_requested_rollback", "canary_expired", "quality_regression", "statistical_regression",
+		"briefing_regression", "briefing_content_regression", "feedback_regression", "business_regression", "unverified_promotion_evidence":
+		if status == RolledBack {
+			creator := reason == "creator_requested_rollback"
+			return reason, &creator
+		}
+	case "no_candidate_passed", "creator_suite_requires_two_distinct_conversations",
+		"business_feedback_not_reproduced", "briefing_feedback_not_reproduced":
+		if status == Rejected {
+			return reason, nil
+		}
+	case "baseline_replaced", "baseline_or_policy_replaced", "policy_changed", "suite_replaced", "business_access_revoked":
+		if status == Rejected || status == RolledBack {
+			return reason, nil
+		}
+	case "invalid_business_feedback_checkpoint", "tool_replay_policy_changed":
+		if status != Promoted {
+			return reason, nil
+		}
+	case "policy_disabled_or_invalid", "invalid_baseline", "invalid_agent_suite", "tool_configuration_invalid",
+		"tool_replay_not_configured", "invalid_business_feedback", "unknown_training_partition", "invalid_target_case",
+		"invalid_candidate_generation_count", "invalid_agent_suite_baseline", "briefing_diagnosis_unavailable",
+		"incomplete_candidate_generation", "invalid_candidate_ordinal", "stored_score_outside_policy", "arena_unavailable",
+		"invalid_arena_verdict", "browser_compilation_failed", "architect_failed", "invalid_candidate_count":
+		if status == Failed {
+			return reason, nil
+		}
+	}
+	return "", nil
+}
+
+// HistoryReason filters regular campaign text at RPC and export boundaries.
+// Keep the existing rollback marker when a legacy page has no usable code.
+func (c Campaign) HistoryReason() string {
+	code, manual := HistoryDecision(c.Status, c.Reason)
+	if h := c.History; h == nil || h.ManualRollback != nil && (manual == nil || *manual != *h.ManualRollback) {
+		return ""
+	}
+	return code
+}
+
 // ValidHistory also protects offline exports and split-service responses.
 // Never render a partial pair, live measurements or a singleton holdout.
 func (c Campaign) ValidHistory() bool {

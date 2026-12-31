@@ -46,7 +46,7 @@ func readHistory(ctx context.Context, c evolution.Control, o api.Scope, a string
 			return nil, ErrUnavailable
 		}
 		out = append(out, evolution.Campaign{
-			ID: v.ID, AgentID: a, BaselineVersion: v.BaselineVersion, Winner: v.Winner, Status: v.Status,
+			ID: v.ID, AgentID: a, BaselineVersion: v.BaselineVersion, Winner: v.Winner, Status: v.Status, Reason: v.HistoryReason(),
 			BusinessFeedbackCount: v.BusinessFeedbackCount, Policy: v.Policy, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, History: v.History,
 		})
 	}

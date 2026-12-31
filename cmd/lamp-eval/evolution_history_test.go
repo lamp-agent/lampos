@@ -47,7 +47,9 @@ func TestEvolutionHistoryFullPagesAndPrivacy(t *testing.T) {
 				rows = append(rows, historyFixture(i))
 			}
 		case cursor:
-			rows = append(rows, historyFixture(1))
+			row := historyFixture(1)
+			row.Reason = "no_candidate_passed"
+			rows = append(rows, row)
 		default:
 			t.Error("wrong cursor")
 		}
@@ -60,6 +62,9 @@ func TestEvolutionHistoryFullPagesAndPrivacy(t *testing.T) {
 	if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || got.CampaignCount != 101 || got.ProposalCount != 202 ||
 		got.Training.Improved != 101 || got.Training.Missing != 101 || got.Holdout.Regressed != 101 || got.Anchor.Unchanged != 101 {
 		t.Fatal("partial or winner-only history", err)
+	}
+	if reason := got.Campaigns[0].Reason; reason == nil || *reason != "no_candidate_passed" || got.Campaigns[1].Reason != nil {
+		t.Fatal("decision codes lost or inferred from another page")
 	}
 	e := got.Campaigns[0].Candidates[0]
 	if *e.Holdout.PassedDelta != -2 || *e.Holdout.TokenDelta != -2 || *e.Holdout.P95DeltaMS != -2 {
@@ -96,9 +101,16 @@ func TestEvolutionHistoryOfflineDoesNotInferMissingOutcomes(t *testing.T) {
 	}
 	var got historyReport
 	if json.Unmarshal(out.Bytes(), &got) != nil || got.CampaignCount != 1 || got.Holdout.Withheld != 1 ||
-		got.Campaigns[0].Business != nil || got.Campaigns[0].ManualRollback != nil ||
+		got.Campaigns[0].Business != nil || got.Campaigns[0].ManualRollback != nil || got.Campaigns[0].Reason != nil ||
+		!strings.Contains(out.String(), `"reason":null`) || strings.Contains(out.String(), "private-") ||
 		got.Campaigns[0].Candidates[0].Holdout.PassedDelta != nil || got.Campaigns[0].Candidates[1].Version != nil {
 		t.Fatal("missing observations became zero measurements")
+	}
+	within.Reason = "canary_expired"
+	export()
+	out.Reset()
+	if err := evolutionCommand(t.Context(), args, &out, io.Discard); err != nil || !strings.Contains(out.String(), `"reason":"canary_expired"`) {
+		t.Fatal("exported decision missing", err)
 	}
 	for _, invalid := range []func(){
 		func() { within.AgentID = "other" },
