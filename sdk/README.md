@@ -100,6 +100,8 @@ Each client exercises the actual login, refresh, run admission, interactive ques
 
 For faster offline checks, run `npm test` in `sdk/typescript` or `python -m unittest discover -s tests` in `sdk/python`. These skip the live Gateway checks.
 
+To test a Gateway upgrade with the released v1.3.0 Python and TypeScript clients, run `python sdk/test_compatibility.py` with the release tag available locally. See the [SDK compatibility matrix](../docs/SDK_COMPATIBILITY.md) for prerequisites, covered operations and upgrade order.
+
 ## Verify the creator workflow
 
 On Linux, provide disposable PostgreSQL with the required extensions and database creation privileges, Valkey and a local `psql` client. Set `LAMP_TEST_POSTGRES_DSN` and `LAMP_TEST_VALKEY_ADDR` as for the repository's evolution tests. If PostgreSQL runs in Docker, `LAMP_TEST_PG_CONTAINER` can select the container's `psql` instead. Install the SDK test dependencies above and run from the repository root.
