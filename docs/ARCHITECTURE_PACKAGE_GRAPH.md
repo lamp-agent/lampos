@@ -43,7 +43,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 
 ## Direct production edges
 
-166 production packages and 898 distinct internal edges. A dash denotes an empty dependency set.
+166 production packages and 900 distinct internal edges. A dash denotes an empty dependency set.
 
 | Package | Go tests | Direct local imports |
 | --- | --- | --- |
@@ -170,7 +170,7 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `harness/store/contracts` | yes | `api`, `api/browserflow`, `api/canvas`, `api/hands`, `api/rewind`, `api/traffic`, `harness`, `harness/canvas`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/tools`, `pkg/fault`, `pkg/runqueue`, `providers` |
 | `harness/store/internal/storetest` | no | `api`, `api/traffic`, `harness`, `harness/registry`, `harness/security/ifc`, `harness/store/contracts`, `pkg/telemetry` |
 | `harness/store/memstore` | yes | `api`, `api/canvas`, `api/edge`, `api/outbox`, `api/rewind`, `api/traffic`, `harness`, `harness/memory`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/store/contracts`, `pkg/resilience/defcon`, `pkg/telemetry` |
-| `harness/store/pgstore` | yes | `api`, `api/browserflow`, `api/canvas`, `api/rewind`, `api/traffic`, `harness`, `harness/artifacts`, `harness/memory`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/store/contracts`, `pkg/resilience/defcon`, `pkg/runqueue`, `pkg/telemetry` |
+| `harness/store/pgstore` | yes | `api`, `api/browserflow`, `api/canvas`, `api/pulse`, `api/rewind`, `api/traffic`, `harness`, `harness/artifacts`, `harness/memory`, `harness/plan`, `harness/registry`, `harness/security/ifc`, `harness/store/contracts`, `pkg/resilience/defcon`, `pkg/runqueue`, `pkg/telemetry` |
 | `harness/swarm` | yes | `api` |
 | `harness/tools` | yes | `api`, `api/hands`, `pkg/boundary`, `pkg/plugin`, `pkg/plugin/extension`, `providers` |
 | `harness/tools/media` | yes | `api`, `harness`, `harness/artifacts`, `providers`, `providers/mediagen` |
@@ -211,5 +211,5 @@ The test-only fixture `harness/store/internal/storetest` is consumed by package 
 | `providers/search` | yes | `api`, `pkg/fault`, `pkg/plugin`, `providers`, `providers/internal/model` |
 | `realtime` | yes | `api`, `api/ownerkeys`, `api/traffic`, `pkg/boundary`, `providers` |
 | `scheduler` | yes | `api`, `api/hands`, `api/pulse`, `api/s3`, `api/traffic`, `pkg/compliance`, `pkg/identity`, `pkg/lifecycle`, `pkg/outbox`, `pkg/pgpool`, `pkg/plugin`, `pkg/plugin/extension`, `pkg/plugin/extension/store`, `pkg/resilience/defcon`, `pkg/resilience/host`, `pkg/runqueue`, `pkg/telemetry`, `scheduler/adapters`, `scheduler/rpc` |
-| `scheduler/adapters` | yes | `api`, `pkg/fault`, `pkg/plugin`, `pkg/plugin/extension` |
+| `scheduler/adapters` | yes | `api`, `api/pulse`, `pkg/fault`, `pkg/plugin`, `pkg/plugin/extension` |
 | `scheduler/rpc` | yes | `api`, `api/pulse`, `api/pulse/client`, `pkg/fault`, `pkg/identity` |
