@@ -20,7 +20,9 @@ type SpecialistGate interface {
 }
 
 func NewSpecialistPostgres(db *sql.DB, gate SpecialistGate) *Postgres {
-	return &Postgres{db: db, gate: gate}
+	s := NewPostgres(db)
+	s.gate = gate
+	return s
 }
 
 func specialistPolicy() wire.Policy {

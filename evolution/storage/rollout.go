@@ -232,12 +232,16 @@ func (s *Postgres) Decide(ctx context.Context, o api.Scope, agent, id, action st
 	return c, tx.Commit()
 }
 
-type subject struct{ id, agent, user string }
+type subject struct {
+	id, agent, user string
+	overdueBusiness bool
+}
 
 func (s *Postgres) Watch(ctx context.Context) (int, error) {
 	// Revoke pending business work too. Otherwise a retired app awaiting
 	// approval could occupy the Agent's only campaign slot indefinitely.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,agent_id,user_id FROM evolution_campaigns
+	rows, err := s.db.QueryContext(ctx, `SELECT id,agent_id,user_id,`+overdueBusinessCanary+`
+	 FROM evolution_campaigns c
 	 WHERE status='CANARY_ACTIVE' OR (status IN ('QUEUED','RUNNING','PENDING_APPROVAL')
 	   AND business_app_id IS NOT NULL AND NOT lamp_business_canary_authorized(business_app_id,agent_id,user_id))
 	 ORDER BY updated_at,id LIMIT 64`)
@@ -247,7 +251,7 @@ func (s *Postgres) Watch(ctx context.Context) (int, error) {
 	var watch []subject
 	for rows.Next() {
 		var v subject
-		if err := rows.Scan(&v.id, &v.agent, &v.user); err != nil {
+		if err := rows.Scan(&v.id, &v.agent, &v.user, &v.overdueBusiness); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -257,8 +261,24 @@ func (s *Postgres) Watch(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	changed := 0
+	var busy []subject
 	for _, v := range watch {
-		ok, err := s.watchOne(ctx, v)
+		ok, err := s.watchOne(ctx, v, false)
+		if errors.Is(err, errWatchBusy) {
+			busy = append(busy, v)
+			continue
+		}
+		if err != nil {
+			return changed, err
+		}
+		if ok {
+			changed++
+		}
+	}
+	// Finish all uncontended work first. Rotate one bounded lock attempt
+	// across skipped subjects so a long writer cannot consume every turn.
+	if len(busy) != 0 {
+		ok, err := s.watchOne(ctx, s.nextWatchWait(busy), true)
 		if err != nil {
 			return changed, err
 		}
@@ -297,18 +317,20 @@ func (s *Postgres) retireInvalidFeedbackRollout(ctx context.Context, tx *sql.Tx,
 	return true, tx.Commit()
 }
 
-func (s *Postgres) watchOne(ctx context.Context, v subject) (bool, error) {
+func (s *Postgres) watchOne(ctx context.Context, v subject, wait bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	// All rollout writers lock the definition before the campaign. Parallel
-	// watchers skip an occupied agent and never hold up another agent's cohort.
+	// All rollout writers lock the definition before the campaign.
 	var d definition
 	var policy []byte
-	err = tx.QueryRowContext(ctx, "SELECT latest_version,evolution_policy FROM agent_definitions WHERE id=$1 AND owner_user_id=$2 AND status='ACTIVE' AND visibility IN ('PUBLIC','PRIVATE') FOR UPDATE SKIP LOCKED", v.agent, v.user).Scan(&d.active, &policy)
+	err = lockWatchDefinition(ctx, tx, v, wait, &d.active, &policy)
 	if errors.Is(err, sql.ErrNoRows) {
+		if !wait && v.overdueBusiness {
+			return false, errWatchBusy
+		}
 		return false, nil
 	}
 	if err != nil {

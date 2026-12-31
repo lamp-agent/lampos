@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
@@ -22,9 +23,13 @@ type Postgres struct {
 	db               *sql.DB
 	gate             SpecialistGate
 	toolReplayPolicy wire.ToolReplayPolicy
+	// Configuration copies share the same round-robin watch cursor.
+	watchCursor *atomic.Uint64
 }
 
-func NewPostgres(db *sql.DB) *Postgres { return &Postgres{db: db} }
+func NewPostgres(db *sql.DB) *Postgres {
+	return &Postgres{db: db, watchCursor: new(atomic.Uint64)}
+}
 
 // WithToolReplayPolicy binds a copy to the execution policy of this worker's
 // trial environment. Read it independently of persisted claims and scores.

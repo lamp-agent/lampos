@@ -30,6 +30,13 @@ promotion even with other results outstanding. A missed deadline rolls
 back the candidate. The cutoff never moves if late evidence weakens the
 result.
 
+The watchdog checks uncontended Agents first. If admissions repeatedly
+hold shared locks, each sweep can queue for one overdue state-checked
+Agent, rotating among skipped entries. PostgreSQL limits that lock
+statement to 50 milliseconds or the existing shorter timeout. This
+limit applies only to acquiring the Agent definition. A long-running
+writer may still delay a decision until a later sweep.
+
 New work in a candidate room uses the baseline while the trial settles.
 An enrolled turn already running or queued keeps its assignment subject
 to current authorization and rollback. Baseline work admitted during
