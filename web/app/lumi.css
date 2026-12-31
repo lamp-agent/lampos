@@ -357,6 +357,14 @@ dialog.pulse-inbox[open] {
 .pulse-calendar dl + h4 { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px; }
 .pulse-calendar time { font-variant-numeric: tabular-nums; }
 .pulse-calendar dl > div { grid-template-columns: minmax(60px, 24%) minmax(0, 1fr); }
+/* Keep the decision next to the full interval on short laptop and phone screens. */
+@media (max-height: 840px) {
+  dialog.pulse-inbox[open]:has(.pulse-calendar) { max-height: 96dvh; padding: 14px; gap: 9px; }
+  .pulse-panel:has(.pulse-calendar) { gap: 8px; }
+  .pulse-results article:has(.pulse-calendar) { padding-block: 10px; gap: 7px; }
+  .pulse-calendar { padding: 10px; gap: 6px; }
+  .pulse-calendar dl { gap: 5px; }
+}
 @media (max-width: 420px) {
   .pulse-calendar { padding: 10px; gap: 6px; }
   .pulse-calendar dl { font-size: 12px; gap: 4px; }

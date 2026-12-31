@@ -17,7 +17,7 @@ const connections = [reader, writer, other, account("Mixed", [read, prefix + "gm
   account("Revoked", [read], "REVOKED"), account("Inactive", [read, events], "REVOKED"), account("Wrong scope", [owned])];
 const kind = "google_calendar_prep";
 const menu = ["pulse_triggers", "pulse_personal_snapshots"];
-const base = Math.ceil(Date.now() / 60_000) * 60_000;
+const base = Date.parse("2026-09-30T14:00:00Z");
 const instant = minutes => new Date(base + minutes * 60_000).toISOString();
 const proposal = (id, start = 90, shift = -20) => ({
   item_id: "prep-" + id.repeat(64), agent_id: "dot-default", agent_version: 1, session_id: sid, source_run_id: randomUUID(),
@@ -35,6 +35,7 @@ async function main() {
     : { channel: process.env.LAMP_UI_BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage({ viewport: { width: 1366, height: 990 }, locale: "en-US", timezoneId: "America/New_York", serviceWorkers: "block" });
   page.setDefaultTimeout(12000);
+  await page.clock.setFixedTime(base);
   await require("./built-workbench.cjs")(page, origin);
   const ui = await installFixture(page);
   const errors = [], grants = [], approvals = [];
@@ -186,6 +187,7 @@ async function main() {
     }
 
     const first = proposal("a");
+    menu.push("proactive_inbox_metrics");
     ui.inbox.push(first);
     await page.goto(origin);
     const inbox = page.getByRole("dialog", { name: "Pulse inbox" });
@@ -198,13 +200,21 @@ async function main() {
     await open();
     await inbox.getByText("Moved 20 min earlier", { exact: true }).waitFor();
     await inbox.getByText("Preparation", { exact: true }).waitFor();
+    await inbox.getByText(/Inbox activity/).waitFor();
     assert.deepEqual(await inbox.locator(".pulse-calendar time").evaluateAll(nodes => nodes.map(n => n.dateTime)),
       [instant(110), instant(90), instant(75), instant(90)]);
     await capture("approval");
-    await page.setViewportSize({ width: 320, height: 760 });
-    await fits(inbox);
-    await fits(inbox.locator(".pulse-results"));
-    await capture("narrow");
+    for (const [width, height] of [[1280, 720], [320, 760]]) {
+      await page.setViewportSize({ width, height });
+      await fits(inbox);
+      await fits(inbox.locator(".pulse-results"));
+      assert(await approve.evaluate(el => {
+        const area = el.closest(".pulse-results").getBoundingClientRect();
+        const button = el.getBoundingClientRect();
+        return button.top >= area.top && button.bottom <= area.bottom + 1;
+      }), "Calendar approval is clipped at " + width);
+      await capture(width === 320 ? "narrow" : "short");
+    }
     behavior = "lost";
     await approve.click();
     await inbox.getByText(/Couldn’t verify the response/).waitFor();
