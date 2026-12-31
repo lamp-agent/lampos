@@ -128,6 +128,20 @@ test("business outcome counts require both arms and distinguish pending work", a
   }
 });
 
+test("a closed cohort retains its business results and decision deadline", async () => {
+  const [campaign] = fixture.campaigns;
+  const trial = { ...campaign.trial, outcomes: fixture.trialOutcomes, ...fixture.trialCutoff };
+  const row = { ...campaign, trial };
+  assert.deepEqual(await clientFor([row]).listEvolutionCampaigns("writer"), [row]);
+  const { deadline, ...withoutDeadline } = trial;
+  const { outcomes, ...withoutResults } = trial;
+  for (const bad of [withoutResults, withoutDeadline, { ...trial, business_traffic: false },
+      { ...trial, deadline: null }, { ...trial, enrollment_closed_at: "2026-01-01T00:00:00" },
+      { ...trial, enrollment_closed_at: "2026-02-30T12:00:00Z" }]) {
+    await assert.rejects(clientFor([{ ...campaign, trial: bad }]).listEvolutionCampaigns("writer"), malformed);
+  }
+});
+
 test("one reviewed decision per authorized human run, distinct from feedback labels", async () => {
   const derived = ["false_positive", "false_negative", "incorrect_briefing"];
   assert.deepEqual(businessFeedbackReasons, [...feedbackReasons, ...derived]);

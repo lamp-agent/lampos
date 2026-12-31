@@ -241,6 +241,11 @@ def verify_business_outcomes(agent, fixtures):
     trial = {**campaign["trial"], "outcomes": fixtures["trialOutcomes"]}
     check = validator({"$ref": "#/components/schemas/EvolutionCampaign"})
     check.validate({**campaign, "trial": trial})
+    closed = {**trial, **fixtures["trialCutoff"]}
+    check.validate({**campaign, "trial": closed})
+    for missing in ("business_traffic", "outcomes", "deadline"):
+        if check.is_valid({**campaign, "trial": {k: v for k, v in closed.items() if k != missing}}):
+            raise AssertionError(f"Enrollment cutoff without {missing}")
     for bad in ({**trial, "outcomes": {}}, {**trial, "business_traffic": False}):
         if check.is_valid({**campaign, "trial": bad}):
             raise AssertionError("Invalid outcome counts accepted")

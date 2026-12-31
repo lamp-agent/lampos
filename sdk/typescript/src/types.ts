@@ -357,6 +357,7 @@ export interface EvolutionTrial {
   briefings?: TrialBriefings;
   outcomes?: TrialOutcomes;
   business_traffic?: boolean;
+  enrollment_closed_at?: string;
   deadline?: string;
   archived?: boolean;
   baseline_session_id?: string;

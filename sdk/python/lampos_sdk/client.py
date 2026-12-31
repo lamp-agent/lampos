@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Generator
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from threading import RLock
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 
@@ -163,6 +164,18 @@ def _valid_trial_feedback_arm(counts: object, runs: object) -> bool:
             and sum(counts.values()) <= runs)
 
 
+def _trial_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-5][0-9])", value
+    ):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
 def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
     total = campaign["business_feedback_count"]
     reasons = campaign.get("business_feedback_reasons", {})
@@ -171,6 +184,10 @@ def _check_feedback_counts(campaign: EvolutionCampaign) -> None:
             or sum(reasons.values()) > total):
         raise LamposError(502, "Invalid campaign feedback counts", "invalid_response")
     trial = campaign.get("trial")
+    if isinstance(trial, dict) and "enrollment_closed_at" in trial:
+        if ("outcomes" not in trial or not _trial_timestamp(trial["enrollment_closed_at"])
+                or not _trial_timestamp(trial.get("deadline"))):
+            raise LamposError(502, "Invalid trial enrollment cutoff", "invalid_response")
     if isinstance(trial, dict) and "outcomes" in trial:
         outcomes = trial["outcomes"]
         if (campaign["rollout_status"] != "CANARY_ACTIVE" or trial.get("business_traffic") is not True

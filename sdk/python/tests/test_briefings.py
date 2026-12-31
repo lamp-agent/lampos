@@ -148,6 +148,22 @@ class BriefingTests(unittest.TestCase):
                 self.client.list_evolution_campaigns("writer")
             self.assertEqual((error.exception.status, error.exception.code), (502, "invalid_response"))
 
+    def test_closed_cohort_requires_outcomes_and_deadline(self):
+        campaign = FIXTURE["campaigns"][0]
+        trial = {**campaign["trial"], "outcomes": FIXTURE["trialOutcomes"], **FIXTURE["trialCutoff"]}
+        row = {**campaign, "trial": trial}
+        with patch("urllib.request.urlopen", return_value=response([row])):
+            self.assertEqual(self.client.list_evolution_campaigns("writer"), [row])
+        for bad in ({k: v for k, v in trial.items() if k != "outcomes"},
+                    {k: v for k, v in trial.items() if k != "deadline"},
+                    {**trial, "business_traffic": False}, {**trial, "deadline": None},
+                    {**trial, "enrollment_closed_at": "2026-01-01T00:00:00"},
+                    {**trial, "enrollment_closed_at": "2026-02-30T12:00:00Z"}):
+            with (self.subTest(trial=bad), patch("urllib.request.urlopen", return_value=response([{**campaign, "trial": bad}])),
+                  self.assertRaises(LamposError) as error):
+                self.client.list_evolution_campaigns("writer")
+            self.assertEqual((error.exception.status, error.exception.code), (502, "invalid_response"))
+
     def test_review_is_a_separate_actor_bound_decision(self):
         derived = {"false_positive", "false_negative", "incorrect_briefing"}
         self.assertEqual(set(BUSINESS_FEEDBACK_REASONS) - set(FEEDBACK_REASONS), derived)

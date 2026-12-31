@@ -3671,6 +3671,10 @@ components:
           additionalProperties: false
           required: [baseline_runs, candidate_runs]
           dependentSchemas:
+            enrollment_closed_at:
+              required: [business_traffic, outcomes, deadline]
+              properties:
+                business_traffic: {const: true}
             outcomes:
               required: [business_traffic]
               properties:
@@ -3685,6 +3689,10 @@ components:
             baseline_runs: {type: integer, minimum: 0}
             candidate_runs: {type: integer, minimum: 0}
             business_traffic: {type: boolean, description: Only enrolled business traffic is counted. Personal comparison tasks are disabled.}
+            enrollment_closed_at:
+              type: string
+              format: date-time
+              description: New work runs on the baseline outside this trial. Previously enrolled work can still change the decision before the deadline.
             feedback: {$ref: '#/components/schemas/CanaryFeedback'}
             outcomes: {$ref: '#/components/schemas/BusinessOutcomeTrial'}
             briefings: {$ref: '#/components/schemas/CanaryBriefings'}

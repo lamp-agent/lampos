@@ -40,7 +40,7 @@ type Campaign = {
   trial?: {
     baseline_session_id?: string; candidate_session_id?: string; baseline_runs: number; candidate_runs: number;
     business_traffic?: boolean; feedback?: FeedbackTrial; briefings?: BriefingTrial; outcomes?: BusinessOutcomes;
-    archived?: boolean; deadline?: string;
+    archived?: boolean; deadline?: string; enrollment_closed_at?: string;
   };
 };
 const labels: Record<string,string> = { PROMPT: "Prompt and tool guidance", SKILL_CRYSTALLIZATION: "Skills", HARNESS_TUNING: "Run limits" };
@@ -385,7 +385,12 @@ export function EvolutionLab({ agent, installed, onSession, expectedSuite, onStu
           <h3>{c.trial.business_traffic ? "Business app canary" : "Compare versions"}</h3>
           {c.trial.deadline && <small>Rollback if undecided by <time dateTime={c.trial.deadline}>{new Date(c.trial.deadline).toLocaleString()}</time></small>}
         </div>
-        {c.trial.business_traffic
+        {c.trial.business_traffic && c.trial.enrollment_closed_at
+          ? <p role="status"><strong>Enrollment closed · <span lang="zh-CN">已停止纳入新请求</span></strong>{" "}
+            <time dateTime={c.trial.enrollment_closed_at}>{new Date(c.trial.enrollment_closed_at).toLocaleString()}</time>.
+            New requests use the baseline in every room and do not count toward this trial. Earlier results can still change the decision.
+            {" "}<span lang="zh-CN">所有房间的新请求均使用基线版本，不计入本次灰度。已纳入请求的结果仍会影响决策。</span></p>
+          : c.trial.business_traffic
           ? <p>New rooms in participating apps stay on their assigned version. Existing rooms without an assignment use the baseline.</p>
           : <p>Each task has its own conversation. Both use your live permissions and can share memory, files and tools. Try comparable, low-impact tasks in both.</p>}
         {c.trial.business_traffic && <strong>User Q&amp;A · <span lang="zh-CN">用户问答</span></strong>}

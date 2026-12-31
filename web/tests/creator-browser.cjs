@@ -252,6 +252,14 @@ async function liveCanary(page,trial,checkWidth) {
   assert.deepEqual(await outcomes.getByRole("row").filter({hasText:"Failure rate"}).getByRole("cell").allTextContents(),
     ["20% (2 / 10)","0% (0 / 8)"]);
   await canary.getByText(/Pending results block promotion/).waitFor();
+  await canary.getByText(/New rooms in participating apps/).waitFor();
+  Object.assign(trial,{enrollment_closed_at:"2026-01-05T12:24:13.506291Z",deadline:"2026-01-06T13:24:13.506291+01:00"});
+  await refresh.click();
+  await canary.getByText(/Enrollment closed/).waitFor();
+  assert.equal(await canary.getByText(/New rooms in participating apps/).count(),0);
+  assert.equal(await canary.locator('time[datetime="'+trial.enrollment_closed_at+'"]').count(),1);
+  assert.equal(await canary.locator('time[datetime="'+trial.deadline+'"]').count(),1);
+  await canary.getByText(/Pending results block promotion/).waitFor();
   assert.match(await publish.textContent(),/21 \/ 20 reviewed/);
   assert.match(await publish.textContent(),/14 \/ 20 reviewed/);
   assert.match(await suppress.textContent(),/16 \/ 20 reviewed/);
@@ -290,6 +298,8 @@ async function liveCanary(page,trial,checkWidth) {
   await content.getByText("Error rate · 8.3%",{exact:true}).waitFor();
   await canary.getByText(/Business outcomes unavailable/).waitFor();
   delete trial.outcomes;
+  delete trial.enrollment_closed_at;
+  delete trial.deadline;
   assert.equal(await reviews.getByText(/Promotion paused/).count(),0);
   trial.briefings.baseline.content_correct=17;
   await refresh.click();

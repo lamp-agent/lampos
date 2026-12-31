@@ -60,12 +60,23 @@ function credentials(response: Response) {
   return readJSON<AccessTokens>(response, ["access_token", "refresh_token", "token_type", "expires_in"]);
 }
 
+function trialTimestamp(value: unknown): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return false;
+  // Date.parse alone silently moves a February 30 cutoff into March.
+  return Number.isFinite(Date.parse(value)) && !value.startsWith("0000") &&
+    new Date(value.slice(0, 10)).toISOString().slice(0, 10) === value.slice(0, 10);
+}
+
 function checkFeedbackCounts(campaign: EvolutionCampaign): EvolutionCampaign {
   const total = campaign?.business_feedback_count;
   const reasons = campaign?.business_feedback_reasons;
   const invalid = () => new LamposError(502, "Invalid campaign feedback counts", "invalid_response");
   if (!Number.isInteger(total) || total < 0 || total > 64) throw invalid();
   const trial = campaign.trial;
+  if (trial?.enrollment_closed_at !== undefined &&
+      (trial.outcomes === undefined || !trialTimestamp(trial.enrollment_closed_at) || !trialTimestamp(trial.deadline))) {
+    throw new LamposError(502, "Invalid trial enrollment cutoff", "invalid_response");
+  }
   if (trial?.outcomes !== undefined) {
     const outcomes = trial.outcomes;
     if (campaign.rollout_status !== "CANARY_ACTIVE" || trial.business_traffic !== true ||

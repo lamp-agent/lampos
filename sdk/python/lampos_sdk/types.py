@@ -348,6 +348,7 @@ class _TrialSessions(TypedDict, total=False):
     briefings: TrialBriefings
     outcomes: TrialOutcomes
     business_traffic: bool
+    enrollment_closed_at: str
     deadline: str
     archived: bool
     baseline_session_id: str
