@@ -10,6 +10,20 @@ import (
 	"github.com/lamp-agent/lampos/harness/store/pgstore"
 )
 
+// EnsureExternalDot prepares a new business room. Only the native SQL store
+// can recognize an initialized owner. Preserve custom bootstrap hooks.
+func EnsureExternalDot(ctx context.Context, repo harness.SessionStore, o api.Scope) (harness.Dot, error) {
+	backend := repo
+	if cached, ok := repo.(*Cached); ok {
+		backend = cached.Repository
+	}
+	if db, ok := backend.(*Postgres); ok {
+		return db.EnsureExternalDot(ctx, o)
+	}
+	dot, _, err := repo.EnsureDot(ctx, o)
+	return dot, err
+}
+
 // AdvancedCanvasHead returns the new writable head only when immutable canvas
 // receipts account for every intervening event. A model result can then be
 // committed without repeating inference or overwriting a conversational turn.

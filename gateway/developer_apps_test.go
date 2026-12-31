@@ -186,6 +186,30 @@ func TestDeveloperAppPublicAPI(t *testing.T) {
 	}
 	wait(agentAPIPrefix + "/runs/" + next.RunID)
 	business := api.Scope{TenantID: "app." + app.ID, UserID: customer}
+	// A concurrent room holds compatible locks on this provisioned owner.
+	// The public submission must reach 202 without re-running bootstrap.
+	lockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	hold, err := db.BeginTx(lockCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback()
+	var ownerID string
+	if err := hold.QueryRowContext(lockCtx, `SELECT u.id FROM users u
+		JOIN user_agent_bindings b ON b.user_id=u.id AND b.agent_id='dot-default'
+		WHERE u.tenant_subject=$1 AND u.subject=$2 FOR SHARE OF u,b`, []byte(business.TenantID), customer).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	warmRoom := map[string]any{"text": "Hello", "external_session_key": "customer-7:room-2", "external_message_id": "msg-1", "upsert_session": true}
+	warm := studioJSON[store.IngressReceipt](t, request("POST", send, key, customer, "", warmRoom, 202))
+	if err := hold.Commit(); err != nil {
+		t.Fatalf("warm room waited for owner lock release: %v", err)
+	}
+	if warm.Duplicate || warm.SessionID == receipt.SessionID || warm.RunID == receipt.RunID || warm.RunID == "" {
+		t.Fatal("warm room reused the first room's message")
+	}
+	wait(agentAPIPrefix + "/runs/" + warm.RunID)
 	if _, err := s.agents.Get(ctx, business, agent, 0); !errors.Is(err, registry.ErrNotFound) {
 		t.Fatal("business principal acquired catalog rights")
 	}

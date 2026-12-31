@@ -77,7 +77,7 @@ func (h *DynamicHarness) SubmitExternalMessage(ctx context.Context, q store.Exte
 		session, err := h.cfg.Store.Get(owned, q.Owner, id)
 		newRoom := errors.Is(err, store.ErrNotFound) && q.UpsertSession && q.ExternalSessionKey != ""
 		if newRoom {
-			dot, _, err := h.cfg.Store.EnsureDot(owned, q.Owner)
+			dot, err := store.EnsureExternalDot(owned, h.cfg.Store, q.Owner)
 			if err != nil {
 				return err
 			}

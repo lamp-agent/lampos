@@ -46,3 +46,18 @@ func TestSessionChecksUseEmbeddedStore(t *testing.T) {
 		}
 	}
 }
+
+type guardedBootstrap struct{ *Postgres }
+
+func (guardedBootstrap) EnsureDot(context.Context, api.Scope) (harness.Dot, harness.Session, error) {
+	return harness.Dot{}, harness.Session{}, api.ErrForbidden
+}
+
+func TestExternalOwnerPreservesCustomBootstrap(t *testing.T) {
+	owner := api.Scope{TenantID: "app.test-im", UserID: "shared"}
+	for _, repo := range []Repository{guardedBootstrap{}, &Cached{Repository: guardedBootstrap{}}} {
+		if _, err := EnsureExternalDot(t.Context(), repo, owner); !errors.Is(err, api.ErrForbidden) {
+			t.Fatalf("bypassed custom bootstrap: %v", err)
+		}
+	}
+}

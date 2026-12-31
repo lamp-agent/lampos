@@ -6,13 +6,59 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/api/traffic"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/store/contracts"
 	"github.com/lamp-agent/lampos/pkg/resilience/defcon"
 	"github.com/lamp-agent/lampos/pkg/telemetry"
 )
+
+// A restored pre-erasure user row may still look active. Use the same
+// identity digest as lamp_check_erased_subject without acquiring its
+// exclusive bootstrap lock for an already provisioned owner.
+const pgNoErasure = `NOT EXISTS (SELECT FROM erasure_jobs WHERE owner_hash=sha256(u.tenant_id || convert_to(u.subject,'UTF8')))`
+
+// EnsureExternalDot avoids running the entire bootstrap transaction for
+// each fresh room of an existing app owner. Even an INSERT ON CONFLICT
+// invokes the erasure bootstrap trigger and serializes on the subject.
+// This read is only a provisioning hint. The registry still resolves the
+// requested Agent and Ingress fences its grant and owner before committing.
+func (p *Postgres) EnsureExternalDot(ctx context.Context, o api.Scope) (harness.Dot, error) {
+	if err := o.Validate(); err != nil {
+		return harness.Dot{}, err
+	}
+	if _, err := traffic.ForRequest(ctx, o.TenantID, o.UserID); err != nil {
+		return harness.Dot{}, err
+	}
+	app, ok := strings.CutPrefix(o.TenantID, "app.")
+	if !ok || app == "" {
+		return harness.Dot{}, api.ErrForbidden
+	}
+	var id string
+	err := p.db.QueryRowContext(ctx, `SELECT d.id FROM users u
+		JOIN tenant_apps app ON app.id=$3 AND app.data_region=u.data_region AND app.status='ACTIVE'
+		JOIN dots d ON d.user_id=u.id
+		JOIN user_agent_bindings b ON b.user_id=u.id AND b.agent_id='dot-default' AND b.enabled
+		JOIN agent_definitions a ON a.id=b.agent_id AND a.status='ACTIVE' AND a.archetype='COMPANION'
+			AND a.owner_user_id IS NULL AND a.visibility='SYSTEM'
+		JOIN agent_versions v ON v.agent_id=a.id AND v.version=a.latest_version AND v.lifecycle_state='ACTIVE' AND NOT v.rolled_back
+		JOIN sessions s ON s.id=b.primary_session_id AND s.dot_id=d.id AND s.agent_id=b.agent_id
+			AND s.kind='PRIMARY_DOT' AND s.status='ACTIVE'
+		WHERE u.tenant_id=$1 AND u.subject=$2 AND u.tenant_subject=$4 AND NOT u.erasing
+		AND `+pgNoErasure,
+		contracts.TenantDigest(o.TenantID), o.UserID, app, []byte(o.TenantID)).Scan(&id)
+	if err == nil {
+		return harness.Dot{Owner: o, ID: id}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return harness.Dot{}, pgError(err)
+	}
+	dot, _, err := p.EnsureDot(ctx, o)
+	return dot, err
+}
 
 func participantJSON(p *api.Participant) any {
 	if p == nil {
@@ -70,7 +116,8 @@ func (p *Postgres) Ingress(ctx context.Context, m contracts.ExternalMessage) (co
 	}
 	defer tx.Rollback()
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT status='ACTIVE' AND allowed_agent_ids ? $2 FROM tenant_apps WHERE id=$1 FOR SHARE`, m.AppID, m.AgentID).Scan(&allowed)
+	var region string
+	err = tx.QueryRowContext(ctx, `SELECT status='ACTIVE' AND allowed_agent_ids ? $2,data_region FROM tenant_apps WHERE id=$1 FOR SHARE`, m.AppID, m.AgentID).Scan(&allowed, &region)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return contracts.IngressReceipt{}, pgError(err)
 	}
@@ -78,10 +125,12 @@ func (p *Postgres) Ingress(ctx context.Context, m contracts.ExternalMessage) (co
 		return contracts.IngressReceipt{}, api.ErrForbidden
 	}
 	if m.UpsertSession {
-		// Check the established owner's agent binding. A shared lock fences
-		// revocation/publication without serializing distinct active rooms.
+		// Recheck the region under the app lock. Keep the existing bootstrap
+		// lock order on a miss. The insert trigger takes the owner key-share
+		// lock and the binding/publication fence follows the room lock.
 		var dotID string
-		err = tx.QueryRowContext(ctx, pgOwnedDot, contracts.TenantDigest(m.Owner.TenantID), m.Owner.UserID).Scan(&dotID)
+		err = tx.QueryRowContext(ctx, pgOwnedDot+" AND u.data_region=$3 AND "+pgNoErasure,
+			contracts.TenantDigest(m.Owner.TenantID), m.Owner.UserID, region).Scan(&dotID)
 		if errors.Is(err, sql.ErrNoRows) {
 			d, _, e := EnsurePostgresDotTx(ctx, tx, m.Owner)
 			if e != nil {
