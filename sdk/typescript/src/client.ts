@@ -615,8 +615,25 @@ export class LamposClient {
       options.suite === undefined ? {} : suiteReference(options.suite), key));
   }
 
-  async listEvolutionCampaigns(agentId: string): Promise<EvolutionCampaign[]> {
-    const campaigns = await this.json<EvolutionCampaign[]>(`${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/campaigns`);
+  async listEvolutionCampaigns(
+    agentId: string, options: { historyDays?: number; before?: string } = {},
+  ): Promise<EvolutionCampaign[]> {
+    const { historyDays, before } = options;
+    const query = new URLSearchParams();
+    if (historyDays !== undefined) {
+      if (!Number.isInteger(historyDays) || historyDays < 1 || historyDays > 30) {
+        throw new TypeError("historyDays must be an integer from 1 to 30");
+      }
+      query.set("history_days", String(historyDays));
+    }
+    if (before !== undefined) {
+      if (!historyDays || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(before)) {
+        throw new TypeError("before requires historyDays and a campaign UUID");
+      }
+      query.set("before", before);
+    }
+    const path = `${this.apiPrefix}/agents/${encodeURIComponent(agentId)}/evolution/campaigns`;
+    const campaigns = await this.json<EvolutionCampaign[]>(query.size ? path + "?" + query : path);
     if (!Array.isArray(campaigns)) throw new LamposError(502, "Invalid campaign list", "invalid_response");
     return campaigns.map(checkFeedbackCounts);
   }

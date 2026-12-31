@@ -464,7 +464,45 @@ class EvolutionTrial(_TrialSessions):
     candidate_runs: int
 
 
+class EvolutionHistoryArm(TypedDict):
+    passed: int
+    tokens: int
+    p95_ms: float
+
+
+class _HistoryArms(TypedDict, total=False):
+    baseline: EvolutionHistoryArm
+    candidate: EvolutionHistoryArm
+
+
+class EvolutionHistoryPair(_HistoryArms):
+    cases: int
+    trials_per_case: int
+
+
+class _HistoryEvidence(TypedDict, total=False):
+    candidate_version: int
+    gate_verdict: Literal["PASSED", "REJECTED"]
+    training: EvolutionHistoryPair
+    holdout: EvolutionHistoryPair
+    anchor: EvolutionHistoryPair
+
+
+class EvolutionHistoryCandidate(_HistoryEvidence):
+    ordinal: int
+
+
+class _HistoryDecision(TypedDict, total=False):
+    manual_rollback: bool
+    business_receipts: TrialOutcomes
+
+
+class EvolutionHistory(_HistoryDecision):
+    candidates: list[EvolutionHistoryCandidate]
+
+
 class _CampaignDetails(TypedDict, total=False):
+    history: EvolutionHistory
     agent_suite: EvalSuiteRef
     business_feedback_reasons: dict[BusinessFeedbackReason, int]
     diagnosis_summary: str

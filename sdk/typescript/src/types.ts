@@ -458,7 +458,37 @@ export interface EvolutionTrial {
   candidate_runs: number;
 }
 
+export interface EvolutionHistoryArm {
+  passed: number;
+  tokens: number;
+  p95_ms: number;
+}
+
+export interface EvolutionHistoryPair {
+  cases: number;
+  trials_per_case: number;
+  /** Both arms are withheld unless at least two independent holdout conversations are verified. */
+  baseline?: EvolutionHistoryArm;
+  candidate?: EvolutionHistoryArm;
+}
+
+export interface EvolutionHistoryCandidate {
+  ordinal: number;
+  candidate_version?: number;
+  gate_verdict?: "PASSED" | "REJECTED";
+  training?: EvolutionHistoryPair;
+  holdout?: EvolutionHistoryPair;
+  anchor?: EvolutionHistoryPair;
+}
+
+export interface EvolutionHistory {
+  candidates: EvolutionHistoryCandidate[];
+  manual_rollback?: boolean;
+  business_receipts?: TrialOutcomes;
+}
+
 export interface EvolutionCampaign {
+  history?: EvolutionHistory;
   agent_suite?: import("./creator.js").EvalSuiteRef;
   diagnosis_summary?: string;
   campaign_id: string;

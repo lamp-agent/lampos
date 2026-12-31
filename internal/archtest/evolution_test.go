@@ -61,7 +61,7 @@ var evaluator = boundary{
 		"fmt":                    {"Sprintf"},
 		"io":                     {"EOF"},
 		module + "api":           nil,
-		module + "api/evolution": strings.Fields("AgentSuiteCase AgentToolFixture ArenaRequest FeedbackGate Candidate HasToolStages ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask RequireBriefingRepair RequireIncorrectBriefing Scorecard ValidAnswerJSON ValidAnswerSchema ValidEventDecision AgentStateCheck ValidateStateCheck ValidateToolFixtures"),
+		module + "api/evolution": strings.Fields("AgentSuiteCase AgentToolFixture ArenaRequest FeedbackGate Candidate CandidateHistory HistoryPair HistoryArm HasToolStages ParetoFeedback Passed Policy Rejected RequireMissedAlert RequireUnwantedAlert RequireWrongTool RequireIncorrectAnswer RequireMissedContext RequireIncompleteTask RequireBriefingRepair RequireIncorrectBriefing Scorecard ValidAnswerJSON ValidAnswerSchema ValidEventDecision AgentStateCheck ValidateStateCheck ValidateToolFixtures"),
 		module + "eval":          strings.Fields("AgentTarget Case EpisodeDriver ProactiveOutcome RunResult SecurityCounts TrialError TrialFailed TrialPassed TrialStatus"),
 		module + "eval/runner":   {"DatasetHash", "Options", "Run"},
 		module + "eval/graders":  {"LLMJudgeGrader", "Pipeline", "ValidRubricCase"},

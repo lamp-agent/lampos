@@ -249,6 +249,18 @@ def verify_business_outcomes(agent, fixtures):
     for bad in ({**trial, "outcomes": {}}, {**trial, "business_traffic": False}):
         if check.is_valid({**campaign, "trial": bad}):
             raise AssertionError("Invalid outcome counts accepted")
+    historical = {k: v for k, v in campaign.items() if k != "trial"}
+    historical["rollout_status"] = "ROLLED_BACK"
+    arm = {"passed": 1, "tokens": 300, "p95_ms": 7.5}
+    pair = {"cases": 3, "trials_per_case": 3, "baseline": arm, "candidate": arm}
+    change = {"ordinal": 1, "candidate_version": 2, "training": pair,
+              "holdout": {"cases": 1, "trials_per_case": 3}}
+    history = {"candidates": [change], "manual_rollback": True, "business_receipts": fixtures["trialOutcomes"]}
+    check.validate({**historical, "history": history})
+    for invalid in ({**change, "holdout": {**pair, "cases": 1}}, {**change, "prompt": "private"},
+                    {**change, "training": {"cases": 1, "trials_per_case": 3}}):
+        if check.is_valid({**historical, "history": {"candidates": [invalid]}}):
+            raise AssertionError("Unsafe or incomplete evolution evidence accepted")
 
 
 def verify_event_assessments(agent, fixtures):

@@ -373,6 +373,7 @@ type BriefingCohort struct {
 }
 
 type Campaign struct {
+	History                 *CampaignHistory `json:"history,omitempty"`
 	FeedbackGate            FeedbackGate     `json:"-"`
 	ToolReplayPolicy        ToolReplayPolicy `json:"-"`
 	TrainingPartition       string           `json:"-"`

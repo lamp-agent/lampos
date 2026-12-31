@@ -22,6 +22,7 @@ const MaxResponse = 16 << 20
 var ErrUnavailable = errors.New("evolution service unavailable")
 
 type request struct {
+	History *evolution.HistoryQuery    `json:"history,omitempty"`
 	Action  string                     `json:"action"`
 	Owner   api.Scope                  `json:"owner"`
 	Agent   string                     `json:"agent_id"`
@@ -70,13 +71,19 @@ func NewHandler(control evolution.Control, verify func(string) error) http.Handl
 }
 
 func dispatch(ctx context.Context, c evolution.Control, in request) (any, error) {
-	if (in.Action == "set-policy") != (in.Policy != nil) ||
+	if (in.Action == "history") != (in.History != nil) ||
+		(in.Action == "set-policy") != (in.Policy != nil) ||
 		(in.Action == "publish-suite") != (in.Suite != nil) ||
 		(in.Action != "get-suite" && in.Action != "trigger-suite" && in.Version != 0) ||
 		(in.Action != "trigger-suite" && in.Digest != "") {
 		return nil, api.ErrInvalid
 	}
 	switch in.Action {
+	case "history":
+		if in.ID != "" || !in.History.Valid() || api.IsSystemAgentID(in.Agent) {
+			return nil, api.ErrInvalid
+		}
+		return readHistory(ctx, c, in.Owner, in.Agent, *in.History)
 	case "publish-suite", "get-suite", "list-suites", "trigger-suite":
 		return dispatchSuite(ctx, c, in)
 	case "list", "list-browser-workflows", "get-policy", "set-policy":

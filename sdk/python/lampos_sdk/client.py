@@ -729,8 +729,20 @@ class LamposClient:
         payload = {} if suite is None else suite_reference(suite)
         return self._request_json(EvolutionCampaign, "POST", path, payload, headers=_key(key))
 
-    def list_evolution_campaigns(self, agent_id: str) -> list[EvolutionCampaign]:
-        return self._request_json(list[EvolutionCampaign], "GET", f"{self.api_prefix}/agents/{_id(agent_id)}/evolution/campaigns")
+    def list_evolution_campaigns(
+        self, agent_id: str, *, history_days: int | None = None, before: str | None = None,
+    ) -> list[EvolutionCampaign]:
+        params: dict[str, str] = {}
+        if history_days is not None:
+            if type(history_days) is not int or not 1 <= history_days <= 30:
+                raise ValueError("history_days must be an integer from 1 to 30")
+            params["history_days"] = str(history_days)
+        if before is not None:
+            if history_days is None or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", before):
+                raise ValueError("before requires history_days and a campaign UUID")
+            params["before"] = before
+        path = f"{self.api_prefix}/agents/{_id(agent_id)}/evolution/campaigns"
+        return self._request_json(list[EvolutionCampaign], "GET", path + ("?" + urllib.parse.urlencode(params) if params else ""))
 
     def decide_evolution(
         self, agent_id: str, campaign_id: str, action: EvolutionAction,

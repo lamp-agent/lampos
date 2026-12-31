@@ -70,12 +70,13 @@ func evolutionHTTPError(w http.ResponseWriter, err error) {
 func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner api.Scope, action string) {
 	w.Header().Set("Cache-Control", "no-store")
 	agent, id := r.PathValue("agent_id"), r.PathValue("campaign_id")
-	if !api.ValidAgentID(agent) || id != "" && !controlrpc.ValidUUID(id) || r.URL.RawQuery != "" {
+	history := action == "list" && r.URL.RawQuery != ""
+	if !api.ValidAgentID(agent) || id != "" && !controlrpc.ValidUUID(id) || r.URL.RawQuery != "" && !history {
 		fail(w, api.ErrInvalid)
 		return
 	}
 	_, app := appCaller(r.Context())
-	if action == "start-trial" && app {
+	if action == "start-trial" && app || history && (app || api.IsSystemAgentID(agent)) {
 		fail(w, api.ErrForbidden)
 		return
 	}
@@ -135,9 +136,13 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 	}
 	switch action {
 	case "list":
-		rows, err := c.List(ctx, owner, agent)
+		rows, err := controlrpc.ListCampaigns(ctx, c, owner, agent, r.URL.RawQuery)
 		if err != nil {
 			evolutionHTTPError(w, err)
+			return
+		}
+		if history {
+			writeWorkbenchList(w, rows)
 			return
 		}
 		result := make([]evolution.Campaign, 0, len(rows))
@@ -212,6 +217,7 @@ func (s *service) evolutionHTTP(w http.ResponseWriter, r *http.Request, owner ap
 }
 
 func publicCampaign(row evolution.Campaign) evolution.Campaign {
+	row.History = nil
 	row.Candidates = slices.Clone(row.Candidates)
 	for i := range row.Candidates {
 		c := &row.Candidates[i]

@@ -283,6 +283,7 @@ type comparison struct {
 	Candidate receipt `json:"candidate"`
 }
 type evidence struct {
+	HoldoutGroups     int           `json:"holdout_conversations,omitempty"`
 	TrainingPartition string        `json:"training_partition,omitempty"`
 	Subject           string        `json:"subject_sha256,omitempty"`
 	AgentSuite        *suiteReceipt `json:"agent_suite,omitempty"`
@@ -371,6 +372,9 @@ func (e *Engine) compare(ctx context.Context, q evo.ArenaRequest, anchorsOnly bo
 	}
 	if len(plan.holdout) != 0 {
 		ev.Holdout = &comparison{base.holdout, candidate.holdout}
+		// Duplicate labels for one conversation do not form an aggregate.
+		// Retain only the count for post-decision reporting, never inputs.
+		_, ev.HoldoutGroups, _ = rankConversations(plan.holdout)
 	}
 	if q.AgentSuite != nil {
 		ev.AgentSuite = plan.suiteReceipt(q, ev)

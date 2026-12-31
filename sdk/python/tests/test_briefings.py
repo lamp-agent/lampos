@@ -130,6 +130,19 @@ class BriefingTests(unittest.TestCase):
                 self.assertEqual(request.get_header("X-lamp-actor-id"), "owner")
                 self.assertEqual(json.loads(request.data), {"outcome": outcome})
 
+    def test_history_window_and_exclusive_cursor(self):
+        row = {**FIXTURE["campaigns"][0], "history": {"candidates": []}}
+        row.pop("trial", None)
+        before = row["campaign_id"]
+        with patch("urllib.request.urlopen", return_value=response([row])) as send:
+            rows = self.client.list_evolution_campaigns("writer", history_days=30, before=before)
+            self.assertEqual(rows, [row])
+            self.assertTrue(send.call_args.args[0].full_url.endswith("?history_days=30&before=" + before))
+            for days, cursor in [(0, None), (31, None), (True, None), (None, before), (30, "unknown")]:
+                with self.assertRaises(ValueError):
+                    self.client.list_evolution_campaigns("writer", history_days=days, before=cursor)
+            self.assertEqual(send.call_count, 1)
+
     def test_business_outcomes_require_complete_counts_on_both_arms(self):
         campaign = FIXTURE["campaigns"][0]
         outcomes = FIXTURE["trialOutcomes"]

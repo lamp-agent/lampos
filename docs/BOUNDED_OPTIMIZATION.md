@@ -57,3 +57,42 @@ python3 deploy/tests/bounded_optimization.py
 - 成本门槛还计入保留题。对比同场基线，第一场总量增加 11.76%，第二场减少 5.56%。
 
 这里的差额反映调用步数，工具说明缩短本身不会改变固定回执。输出中的 p95 随主机负载变化。要评估线上质量及实际费用，请用自己的独立保留题和推理服务重新测量。
+
+## 回看演化历史
+
+为 `LAMP_EVAL_TOKEN` 提供创建者的访问令牌。下面的只读命令按创建时间从早到晚列出最近 30 天内发起的比赛，输出 JSON。`--days` 接受 1 到 30 之间的整数。这是查询窗口，实际覆盖时长取决于已经保存的记录。
+
+```sh
+go run ./cmd/lamp-eval evolution history --agent-id fulfillment-review --days 30 \
+  --gateway http://127.0.0.1:8080
+```
+
+先看 `campaign_count` 和 `proposal_count`，再逐场核对 `baseline_version`、候选 `ordinal`、`candidate_version`、`winning_version` 和 `rollout_status`。通过离线门槛、灰度晋级、人工撤回各是独立事件。未获得版本号的拒绝项、未评分的项和未晋级的候选也会保留。
+
+| 字段 | 如何解读 |
+| --- | --- |
+| `training`、`holdout`、`anchor` | 训练题、未见题和固定锚点各自独立。`cases` 是题数，`trials_per_case` 是每题重复次数，`passed` 只统计所有重复都通过的题。 |
+| `passed_delta`、`token_delta`、`p95_delta_ms` | 同场候选减基线。通过题数越多越好，token 和延迟越少越好。token 来自运行回执，报告不估算账单金额。 |
+| `improved`、`regressed`、`unchanged` | 按通过题数变化分类的提案数。不同题集之间不合算一个成功率。一个提案可以在训练题上有收益，在未见题上退化。 |
+| `withheld`、`missing`、`null` | 保护未见题、缺少有效测量、缺少对应值。请保留这些标记，不能按零次失败或零成本统计。 |
+| `manual_rollback` | `true` 表示创建者主动撤回，`false` 表示已识别的自动回滚。历史来源不明或未发生回滚时为 `null`。 |
+| `business_receipts` | 使用业务状态题时，按原灰度分组列出当前仍有权读取的真实业务判定。未取得有效判定的已入组运行保留为 `pending`。缺少业务记录时为 `null`。离线题通过和一句确认回复都不能代替这些回执。 |
+
+只有终态才返回成对测量。未见题至少要能核实两段独立会话才会显示两组读数。同一段对话重复贴标签仍算一段。缺少独立会话计数的旧回执只显示未见题分母。线上报告每次读取时都会检查当前应用和会话授权，撤销应用后不再提供它的业务计数。
+
+### 复查同一批结果
+
+通过创建者接口 `GET /v1/agent-api/agents/{agent_id}/evolution/campaigns?history_days=30` 读取汇总。也可以用 Python 的 `list_evolution_campaigns(agent_id, history_days=30)` 或 TypeScript 的 `listEvolutionCampaigns(agentId, { historyDays: 30 })`。这项查询只用于有创建者权限的个人 Agent。应用凭证和平台专家均不提供该视图。
+
+接口每页最多 100 场，按创建时间和比赛 ID 倒序。满页时保留相同窗口，用最后一行的 `campaign_id` 作为 `before` 继续读取。CLI 在线模式会自动翻页。保留历史投影时，将所有页合并成一个 JSON 数组，只向有权查看报告的人提供该文件。离线复查读取本地文件中给定时间窗的记录，不能补回导出时缺失的页。
+
+```sh
+go run ./cmd/lamp-eval evolution history --agent-id fulfillment-review --days 30 \
+  --file receipts.json --as-of 2026-12-31T12:00:00Z
+```
+
+CLI 报告省略创建者身份、比赛 ID、提示、修改原文、逐题记录和参与者标识。[本地示例](../deploy/tests/evolution_history.py) 使用三个独立的临时部署，比较创建者主动撤回、业务判定通过后晋级、重复业务结果触发回滚。每场读取在线汇总并用相同的导出记录离线重放，检查两份报告的一致性。运行环境与上面的查单示例相同。
+
+```sh
+python3 deploy/tests/evolution_history.py
+```

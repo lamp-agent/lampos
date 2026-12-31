@@ -15,11 +15,14 @@ import (
 )
 
 func evolutionCommand(ctx context.Context, args []string, out, log io.Writer) error {
-	const usage = "lamp-eval evolution list|trigger|approve|reject|rollback|get-policy|set-policy --agent-id ID [--campaign-id UUID] [--operation-id UUID] [--file POLICY.json] [--gateway ORIGIN]"
+	const usage = "lamp-eval evolution list|history|trigger|approve|reject|rollback|get-policy|set-policy --agent-id ID [--campaign-id UUID] [--operation-id UUID] [--file JSON] [--gateway ORIGIN] [--days 30] [--as-of RFC3339]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	action := args[0]
+	if action == "history" {
+		return evolutionHistory(ctx, args[1:], out, log)
+	}
 	if action == "--help" || action == "-h" {
 		_, err := fmt.Fprintln(out, usage)
 		return err

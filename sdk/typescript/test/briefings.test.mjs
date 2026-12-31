@@ -13,6 +13,23 @@ const baseUrl = "https://example.test";
 const malformed = { status: 502, code: "invalid_response" };
 const clientFor = row => new LamposClient({ baseUrl, fetchImpl: async () => Response.json(row) });
 
+test("creator history opts into aggregate pages with an exclusive UUID cursor", async () => {
+  const row = { ...fixture.campaigns[0], history: { candidates: [] } };
+  delete row.trial;
+  const calls = [];
+  const client = new LamposClient({ baseUrl, accessToken: "creator", fetchImpl: async (input) => {
+    calls.push(new URL(String(input)).search);
+    return Response.json([row]);
+  }});
+  const options = { historyDays: 30, before: row.campaign_id };
+  assert.deepEqual(await client.listEvolutionCampaigns("writer", options), [row]);
+  for (const bad of [{ historyDays: 0 }, { historyDays: 31 }, { historyDays: 1.5 },
+    { before: row.campaign_id }, { historyDays: 30, before: "unknown" }]) {
+    await assert.rejects(client.listEvolutionCampaigns("writer", bad), TypeError);
+  }
+  assert.deepEqual(calls, ["?history_days=30&before=" + row.campaign_id]);
+});
+
 test("job details include event metrics on creation, idempotent replay and polling only", async () => {
   const { body } = requests[0];
   const options = { agentVersion: body.agent_version, operationId: body.operation_id,
