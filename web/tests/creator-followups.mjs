@@ -140,6 +140,20 @@ test("intermediate answers use the same grader, byte and literal rules as the fi
   }
 });
 
+test("equivalent JSON requires an unambiguous value for final and intermediate replies", () => {
+  const nested = n => "[".repeat(n)+"0"+"]".repeat(n);
+  const intermediate = answer => turnCheckIssue([{turn:1,answer,grader:"json_equal"}],1);
+  for (const answer of ["null","1e1000",'"\\ud83c\\udf19"','[{"x":1},{"x":2}]',nested(32)]) {
+    assert.equal(answerIssue(answer,"json_equal"),"");
+    assert.equal(intermediate(answer),"");
+  }
+  for (const answer of ['{"count":0,"count":1}','[{"x":1,"\\u0078":2}]','"\\ud800"',nested(33)]) {
+    const issue = answerIssue(answer,"json_equal");
+    assert.match(issue,/Enter valid JSON/);
+    assert.equal(intermediate(answer),"Turn 1 · "+issue);
+  }
+});
+
 test("moving or deleting follow-ups keeps tool calls and reply checks paired", () => {
   const check = {turn:3,answer:"first"};
   const draft = {

@@ -12,6 +12,14 @@ function decimalKey(source) {
   return (source.startsWith("-") ? "-" : "") + reduced + "e" + power;
 }
 
+/** @param {string} text
+ * @param {"decimal"|"literal"|"integer"} [mode] */
+export function objectKey(text, mode = "decimal") {
+  const key = valueKey(text,mode);
+  if (!key.startsWith("{")) throw new Error();
+  return key;
+}
+
 // Let the native parser check grammar, then read the original tokens so
 // duplicate keys, exact numbers and malformed Unicode remain observable.
 /**
@@ -19,9 +27,8 @@ function decimalKey(source) {
  * @param {"decimal"|"literal"|"integer"} [mode] Preserve original numbers in
  * events. Scoring schemas accept only ordinary integer literals.
  */
-export function objectKey(text, mode = "decimal") {
-  const parsed = JSON.parse(text);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+export function valueKey(text, mode = "literal") {
+  JSON.parse(text);
   const tokens = text.match(/"(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]:,"]+/gu) || [];
   let pos = 0;
   /** @param {string} token */
