@@ -22,9 +22,12 @@ go test -race -count=1 -v ./...
 make production-e2e
 ```
 
-- [ ] Confirm the following tests actually ran. Rerun isolated suites with `-p 1` when they use the same disposable services. Investigate a goroutine leak at the owning close or cancellation path. Keep the existing narrow allowances for the Redis client's process-wide clock under review.
+- [ ] Confirm the following tests actually ran. Rerun isolated suites with `-p 1` when they use the same disposable services. Investigate a goroutine leak at the owning close or cancellation path.
 
 ```sh
+# Quota reservations and settlement across a simulated clock step on a disposable Valkey
+go test -race -count=1 -v ./harness/quota -run '^TestValkeyQuotaDeadlineAfterClockStep$'
+
 # Pool limits, direct connections, ordered migration pairs and DDL guard
 go test -race -count=1 -v ./pkg/pgpool ./internal/archtest
 

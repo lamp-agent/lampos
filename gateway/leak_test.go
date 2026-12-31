@@ -16,7 +16,6 @@ func (tests gatewayTests) Run() int {
 	return tests.M.Run()
 }
 
-// go-redis starts its process-wide clock in init, before any client exists.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(gatewayTests{m}, goleak.IgnoreTopFunction("github.com/redis/go-redis/v9/internal/pool.startGlobalTimeCache.func1"))
+	goleak.VerifyTestMain(gatewayTests{m})
 }
