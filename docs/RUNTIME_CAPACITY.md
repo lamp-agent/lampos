@@ -21,7 +21,10 @@ python3 deploy/tests/runtime_capacity.py \
   --replicas 1,2,4,8 --rounds 3 --runs 200 --rate 16 \
   --clients 16 --workers 2 --model-ms 180 --timeout 90 \
   --require-all-workers > matrix.jsonl
+python3 deploy/tests/summarize_runtime_capacity.py matrix.jsonl
 ```
+
+The second command checks the round order, identical task mix, tenant totals, worker participation, SQL audit and any requested takeover. It prints a Markdown table and a digest of the input file. Preserve the original JSONL, including failed trials. A complete passing matrix is required for the table. Use individual window records to diagnose overload and missing receipts. A short run does not qualify as a soak.
 
 Each round starts one Gateway, one Scheduler and the requested number of independent Runtime processes per trial. All admissions enter the same Runtime through the Gateway. Every Runtime can claim work on the shared primary. The model records the calling replica. Compare `per_worker_model_calls` with the requested replica count before attributing a speedup to extra workers. At low demand some replicas may stay idle.
 

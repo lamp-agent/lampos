@@ -9,8 +9,9 @@ import os
 import unittest
 from unittest.mock import patch
 
-from runtime_capacity import ensure_local, gate, parse, trials
+from runtime_capacity import PROTOCOL, ensure_local, gate, parse, stimulus, trials
 from runtime_capacity_load import AGENT, TENANTS, Receipts, metrics, percentiles, plan, summarize
+from summarize_runtime_capacity import render
 
 
 class CapacityTest(unittest.TestCase):
@@ -42,6 +43,49 @@ class CapacityTest(unittest.TestCase):
 
     def summary(self):
         return summarize(self.rows, 2, 500, self.evidence)
+
+    def report(self):
+        cfg = parse(["--runs", "5", "--replicas", "1,2", "--rounds", "2", "--require-all-workers"])
+        names = ("lamp-gateway", "lamp-runtime", "lamp-scheduler")
+        records = [dict(kind="config", **vars(cfg), model="scripted_stream", topology="single_host_loopback",
+                        tenant_mix=[4, 1], binaries_sha256=dict.fromkeys(names, "1" * 64))]
+        for trial, replicas in trials(cfg):
+            header = dict(trial=trial, replicas=replicas)
+            cache = dict(version="8.0.0", generation_sha256="2" * 64)
+            records.append(dict(header, kind="stack", cross_tenant_reads_denied=True, valkey=cache,
+                                postgres=dict(version="170012", max_connections=100)))
+            calls = {"runtime-0": 5} if replicas == 1 else {"runtime-0": 2, "runtime-1": 3}
+            records.append(dict(self.summary(), **header, kind="window", batch=1, serving_replicas=replicas,
+                                per_worker_model_calls=calls, stimulus_sha256=stimulus(self.rows), failed_checks=[],
+                                database=dict(runs=5, completed=5, outbox_rows=5, delivered=5), valkey=cache,
+                                sampled_peak=dict(queued=1, outbox=2, pg_clients=7, runtime_rss_bytes=100 << 20),
+                                sample_count=10, service_cpu_s=trial))
+            records.append(dict(header, kind="audit", runs=10, outbox_rows=10, expected_with_warmup=10, passed=True))
+        records.append(dict(kind="recovery", signal="SIGKILL", trigger="TOOL_DISPATCHING",
+                            review="uncertain_side_effect_recovery", epochs=[1, 2, 3], committed_effects=1,
+                            to_recovery_review_ms=4012, wire_attempts=2, total_credits=7, passed=True))
+        records.append(dict(kind="summary", recovery="passed", passed=True, qualified_72h=False))
+        return records
+
+    def test_capacity_report_requires_complete_matching_rounds(self):
+        def output(records):
+            return render(b"".join(json.dumps(dict(r, protocol=PROTOCOL)).encode() + b"\n" for r in records))
+
+        report = output(self.report())
+        self.assertIn("| 2 | 2 | 10 / 10 | 2.50 | 500.0 / 500.0 / 500.0 | 100.0% | 7 | 1 | 2 | 100.0 | 1.50 |", report)
+        self.assertIn("4012.0 ms", report)
+        for index, field, changed in [(0, "soak_seconds", 60), (1, "cross_tenant_reads_denied", False),
+                                      (2, "stimulus_sha256", "3" * 64), (3, "runs", 5), (4, "trial", 2),
+                                      (5, "serving_replicas", 1), (8, "failed_checks", ["worker_coverage"]),
+                                      (11, "confirmed", 4), (-2, "committed_effects", 2), (-1, "passed", False)]:
+            with self.subTest(field=field):
+                records = self.report()
+                records[index][field] = changed
+                with self.assertRaises(ValueError):
+                    output(records)
+        for rows in [self.report()[:-1], self.report() * 2]:
+            with self.assertRaises(ValueError):
+                output(rows)
 
     def test_fixed_stimulus_and_alternating_order(self):
         self.assertEqual(list(plan(1, 50, 701)), list(plan(1, 50, 701)))

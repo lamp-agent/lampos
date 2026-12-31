@@ -108,7 +108,12 @@ jobs:
       - name: Exercise the owner-scoped MCP policy and restored registrations
         run: python deploy/tests/owner_mcp_rls.py
       - name: Verify delivery, isolation and takeover after an uncertain effect
-        run: python deploy/tests/runtime_capacity.py --replicas 1,2 --runs 25 --rate 4 --timeout 90
+        shell: bash
+        run: |
+          set -euo pipefail
+          python deploy/tests/runtime_capacity.py --replicas 1,2 --runs 25 --rate 4 --timeout 90 \
+            | tee "$RUNNER_TEMP/capacity.jsonl"
+          python deploy/tests/summarize_runtime_capacity.py "$RUNNER_TEMP/capacity.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Check the continuous sender and live observer on a short run
         shell: bash
         run: |
