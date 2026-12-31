@@ -120,6 +120,13 @@ func testLongMemEvalCold(t *testing.T, driver *NativeEvalDriver) {
 			memoryQueries := 0
 			for _, obs := range res.Trace {
 				if obs.Type == "longmemeval.memory_search" {
+					var data map[string]int
+					if err := json.Unmarshal(obs.Data, &data); err != nil || len(data) != 1 {
+						t.Fatal("search observation must contain only the match count")
+					}
+					if n, ok := data["matches"]; !ok || n < 0 {
+						t.Fatal("missing or invalid match count")
+					}
 					memoryQueries++
 				}
 				if obs.Type == "longmemeval.recall" {

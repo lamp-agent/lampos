@@ -117,6 +117,49 @@ func TestMemoryUsesNestedScript(t *testing.T) {
 	}
 }
 
+func TestMemorySearchCountsStayInEvaluation(t *testing.T) {
+	ctx := t.Context()
+	db := store.NewMemory()
+	_, session, err := db.EnsureDot(ctx, api.Scope{TenantID: "eval", UserID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := harness.Memory{ID: uuid(), Owner: session.Owner, DotID: session.DotID, Fact: "orion embargo date is Thursday.", Scope: harness.UserGlobal}
+	if err := db.Put(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultPrimaryProfile()
+	p.MemoryPolicy, p.ToolNames = registry.GlobalAndAgent, []string{"search_memory"}
+	steps := 0
+	model := scriptModel{next: func(_ context.Context, _ providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+		steps++
+		if steps == 1 {
+			return batch(emit, call("hit", "search_memory", `{"query":"orion"}`), call("miss", "search_memory", `{"query":"zxcvbn"}`))
+		}
+		return finish(emit)
+	}}
+	h, err := NewProfileFixture(Config{Store: db, Memory: db, Primary: p, Chat: func(context.Context, providers.Role) (providers.ChatProvider, error) { return model, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	var counts []int
+	public := 0
+	trial := WithEvaluationSearchCounts(ctx, func(n int) { counts = append(counts, n) })
+	err = h.RunTurn(trial, session.Owner, session.ID, TurnInput{Text: "orion"}, func(e Event) error {
+		if e.Type == "tool.result" {
+			public++
+			if string(e.Result) != memory.PrivateResult || len(counts) != public {
+				t.Error("public result must be masked after its committed count is measured")
+			}
+		}
+		return nil
+	})
+	if err != nil || steps != 2 || public != 2 || len(counts) != 2 || counts[0] != 1 || counts[1] != 0 {
+		t.Fatalf("steps %d, public results %d, counts %v, error %v", steps, public, counts, err)
+	}
+}
+
 func TestMemoryUsesPublicToolHistory(t *testing.T) {
 	ctx := context.WithValue(t.Context(), generationKey{}, new(generation))
 	h := new(DynamicHarness)

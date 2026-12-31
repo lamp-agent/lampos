@@ -335,6 +335,7 @@ func (h *DynamicHarness) runTurnLocked(ctx context.Context, req TurnRequest, com
 			state.apply(call.ID, a, h.cfg.LeaseTTLTurns)
 			messages = append(messages, response)
 			if a.PrivateMemoryResult {
+				countEvaluationSearch(ctx, a, r)
 				r = privateMemoryResult()
 			}
 			if err = emit(RuntimeEvent{Type: "tool.result", Step: step, CallID: call.ID, ToolName: call.Name, Result: r}); err != nil {

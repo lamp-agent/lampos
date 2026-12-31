@@ -111,16 +111,11 @@ func (e *nativeEpisode) runLongMemory(ctx context.Context, in eval.DatedHistory)
 		covered = w.Summary.CoveredThrough
 	}
 	e.Observe("longmemeval.recall", map[string]any{"source_sessions": len(in.Sessions), "source_messages": count, "window_head": w.Head, "summary_covered_through": covered, "cold_reads": reads, "cache_refilled": refilled, "cache": window.Name})
-	// Measure an actual model-initiated tool result. Automatic pre-inference
-	// fact projection also reads the store and is not a notebook tool call.
-	e.OnToolResult = func(ev engine.Event) {
-		if ev.ToolName == "search_memory" {
-			var matches []json.RawMessage
-			if json.Unmarshal(ev.Result, &matches) == nil && matches != nil {
-				e.Observe("longmemeval.memory_search", map[string]any{"matches": len(matches)})
-			}
-		}
-	}
+	// Public tool events hide saved facts. Count successful direct searches
+	// at commit without copying the query or any row into the evaluation.
+	ctx = engine.WithEvaluationSearchCounts(ctx, func(matches int) {
+		e.Observe("longmemeval.memory_search", map[string]int{"matches": matches})
+	})
 	return e.Turn(ctx, "Question date: "+in.QuestionDate+"\n"+in.Question)
 }
 

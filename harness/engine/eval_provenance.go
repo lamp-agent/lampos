@@ -57,6 +57,26 @@ func answerReceipt(ctx context.Context, config evaltrace.AgentConfig, origin uin
 	return b
 }
 
+type evaluationSearchKey struct{}
+
+// WithEvaluationSearchCounts observes only the row count of each committed
+// direct search_memory result during an isolated evaluation turn. Automatic
+// recall, rejected calls and nested scripts do not produce observations.
+func WithEvaluationSearchCounts(ctx context.Context, observe func(int)) context.Context {
+	return context.WithValue(ctx, evaluationSearchKey{}, observe)
+}
+
+func countEvaluationSearch(ctx context.Context, receipt activity, result json.RawMessage) {
+	observe, _ := ctx.Value(evaluationSearchKey{}).(func(int))
+	if observe == nil || receipt.VerifiedTool != "search_memory" {
+		return
+	}
+	var rows []struct{}
+	if json.Unmarshal(result, &rows) == nil && rows != nil {
+		observe(len(rows))
+	}
+}
+
 // WithEvaluationDocuments projects an isolated trial's captured documents
 // through the same bounded, user-authority tail as current conversation state.
 func WithEvaluationDocuments(ctx context.Context, ledger *plan.Ledger, canvases string) context.Context {
