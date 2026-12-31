@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/catalog"
+	"github.com/lamp-agent/lampos/harness/engine/internal/specialist"
 	"github.com/lamp-agent/lampos/harness/store"
 )
 
@@ -37,7 +38,7 @@ func TestSpecialistOutputRejectsMalformedAndForgedFields(t *testing.T) {
 			t.Errorf("accepted malformed specialist result: %s", bad)
 		}
 	}
-	if !uniqueSpecialistJSON(good) || uniqueSpecialistJSON(`{"itinerary":[{"price":1,"price":2}]}`) {
+	if !specialist.UniqueJSON(good) || specialist.UniqueJSON(`{"itinerary":[{"price":1,"price":2}]}`) {
 		t.Fatal("duplicate evidence keys not rejected")
 	}
 	if _, err := specialistReceipt(good[:len(good)-1] + `,"detail":"raw-report"}`); err == nil {

@@ -21,11 +21,28 @@ import (
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/codemode"
+	"github.com/lamp-agent/lampos/harness/engine/internal/specialist"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/skills"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
+
+func TestSpecialistLegacyAnalysisCheckpoint(t *testing.T) {
+	// A pre-extraction checkpoint flattened the embedded numbers into the
+	// verified_analysis object. Preserve both field names and zero counters.
+	const wire = `{"source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","count":1,"null_count":0,"outlier_count":0,"sum":"2","min":"2","max":"2","mean":"2","query":{"format":"csv","column":"units"},"dataset_artifact_id":"file","skill_bundle_digest":"digest","job_sha256":"job","table_artifact_uri":"table","chart_artifact_uri":"chart"}`
+	var c runCheckpoint
+	decoder := json.NewDecoder(strings.NewReader(`{"verified_analysis":` + wire + `}`))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&c); err != nil || c.Analysis == nil || c.Analysis.Count != 1 || c.Analysis.Mean != "2" {
+		t.Fatalf("read prior analysis receipt: %v", err)
+	}
+	body, err := json.Marshal(c.Analysis)
+	if err != nil || string(body) != wire {
+		t.Fatalf("analysis receipt changed: %s %v", body, err)
+	}
+}
 
 func TestSpecialistItineraryRealGoja(t *testing.T) {
 	vm, err := codemode.New(codemode.Limits{})
@@ -107,14 +124,13 @@ sys.stdout.buffer.write(db.serialize())`)
 				t.Fatalf("%s: %v", result, err)
 			}
 			sum := sha256.Sum256(in.Dataset)
-			v, err := validateNumbers(result, hex.EncodeToString(sum[:]))
+			v, tab, svg, err := specialist.Report(result, hex.EncodeToString(sum[:]))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if v.Count != 5 || v.NullCount != 1 || v.OutlierCount != 1 || v.Sum != "110" || v.Min != "1" || v.Max != "100" || v.Mean != "22.000000000000000000" {
 				t.Fatalf("%+v", v)
 			}
-			tab, svg := analysisArtifacts(v)
 			rows, err := csv.NewReader(bytes.NewReader(tab)).ReadAll()
 			if err != nil || len(rows) != 8 || rows[7][1] != "110" {
 				t.Fatal(rows, err)

@@ -5,32 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
+	"github.com/lamp-agent/lampos/harness/engine/internal/specialist"
 	"github.com/lamp-agent/lampos/harness/registry"
 	"github.com/lamp-agent/lampos/harness/store"
 	"github.com/lamp-agent/lampos/providers"
 )
 
-// SpecialistSynthesis is the only successful specialist result exposed to a
-// coordinator. DetailArtifactURI comes from a host receipt in that parent's
-// namespace. It is never an address supplied by the model.
-type SpecialistSynthesis struct {
-	Status            string   `json:"status"`
-	Confidence        float64  `json:"confidence"`
-	ExecutiveSummary  string   `json:"executive_summary"`
-	Citations         []string `json:"citations"`
-	DetailArtifactURI string   `json:"detail_artifact_uri"`
-}
+// SpecialistSynthesis preserves the type used by the public engine result.
+type SpecialistSynthesis = specialist.Synthesis
 
-const maxSpecialistSummaryBytes = 4096
-
-var errSpecialistOutput = fmt.Errorf("%w: invalid specialist output", api.ErrInvalid)
+var errSpecialistOutput = specialist.ErrOutput
 
 func (s *runStep) specialistReportContext(ctx context.Context) (context.Context, error) {
 	child, run := s.session, s.run
@@ -75,147 +64,12 @@ func (s *runStep) specialistReportContext(ctx context.Context) (context.Context,
 	return artifacts.WithRegistrationFence(ctx, check), nil
 }
 
-// Decode with unique member names, including nested computational evidence.
-func uniqueSpecialistJSON(raw string) bool {
-	if !utf8.ValidString(raw) || !json.Valid([]byte(raw)) {
-		return false
-	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.UseNumber()
-	var value func() bool
-	value = func() bool {
-		t, err := d.Token()
-		if err != nil {
-			return false
-		}
-		delim, ok := t.(json.Delim)
-		if !ok {
-			return true
-		}
-		if delim != '{' && delim != '[' {
-			return false
-		}
-		var keys map[string]bool
-		if delim == '{' {
-			keys = map[string]bool{}
-		}
-		for d.More() {
-			if keys != nil {
-				t, e := d.Token()
-				k, ok := t.(string)
-				if e != nil || !ok || keys[k] {
-					return false
-				}
-				keys[k] = true
-			}
-			if !value() {
-				return false
-			}
-		}
-		_, err = d.Token()
-		return err == nil
-	}
-	if !value() {
-		return false
-	}
-	_, err := d.Token()
-	return err == io.EOF
-}
-
-// Validate the delivered model object, including the contract's required
-// fields. Reject duplicate keys before any projection can silently choose a
-// different value than the schema validator or the downstream consumer.
+// The published schema governs which result the model may produce.
 func (h *DynamicHarness) specialistAnswer(raw string, contract *api.DelegationContract) (SpecialistSynthesis, string, error) {
-	var answer SpecialistSynthesis
 	if contract == nil || !utf8.ValidString(raw) || h.schemas.Validate(providers.ToolDefinition{Name: "specialist_result", Parameters: contract.OutputSchema}, []byte(raw)) != nil {
-		return answer, "", errSpecialistOutput
+		return SpecialistSynthesis{}, "", errSpecialistOutput
 	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	if _, err := d.Token(); err != nil {
-		return answer, "", errSpecialistOutput
-	}
-	seen := make(map[string]bool, 5)
-	var detail string
-	for d.More() {
-		key, err := d.Token()
-		name, _ := key.(string)
-		if err != nil || seen[name] {
-			return answer, "", errSpecialistOutput
-		}
-		seen[name] = true
-		var field any
-		switch name {
-		case "status":
-			field = &answer.Status
-		case "confidence":
-			field = &answer.Confidence
-		case "executive_summary":
-			field = &answer.ExecutiveSummary
-		case "citations":
-			field = &answer.Citations
-		case "detail":
-			field = &detail
-		default:
-			return answer, "", errSpecialistOutput
-		}
-		if d.Decode(field) != nil {
-			return answer, "", errSpecialistOutput
-		}
-	}
-	if !seen["confidence"] || answer.Confidence < 0 || answer.Confidence > 1 || strings.TrimSpace(answer.Status) == "" ||
-		strings.TrimSpace(answer.ExecutiveSummary) == "" || answer.Citations == nil || len(answer.Citations) > 16 {
-		return answer, "", errSpecialistOutput
-	}
-	for _, cite := range answer.Citations {
-		if strings.TrimSpace(cite) == "" {
-			return answer, "", errSpecialistOutput
-		}
-	}
-	return answer, detail, nil
-}
-
-// Count the serialized object, including escaping, metadata and citations.
-// A UTF-8 byte per token is the same conservative bound used for core memory.
-// Retain a prefix of complete citations and clip only at code point boundaries.
-func compactSynthesis(answer SpecialistSynthesis, limit int) (string, error) {
-	encoded := func() string { b, _ := json.Marshal(answer); return string(b) }
-	if full := encoded(); len(full) <= limit {
-		return full, nil
-	}
-	original := answer.ExecutiveSummary
-	answer.ExecutiveSummary = "…"
-	for len(answer.Citations) > 0 && len(encoded())+min(128, len(original)) > limit {
-		answer.Citations = answer.Citations[:len(answer.Citations)-1]
-	}
-	if len(encoded()) > limit {
-		return "", errSpecialistOutput
-	}
-	answer.ExecutiveSummary = original
-	if full := encoded(); len(full) <= limit {
-		return full, nil
-	}
-	if len(original) > limit {
-		original = original[:limit]
-		for !utf8.ValidString(original) {
-			original = original[:len(original)-1]
-		}
-	}
-	runes := []rune(original)
-	low, high := 0, len(runes)
-	for low < high {
-		mid := (low + high + 1) / 2
-		answer.ExecutiveSummary = string(runes[:mid]) + "…"
-		if len(encoded()) <= limit {
-			low = mid
-		} else {
-			high = mid - 1
-		}
-	}
-	if low == 0 {
-		return "", errSpecialistOutput
-	}
-	answer.ExecutiveSummary = string(runes[:low]) + "…"
-	return encoded(), nil
+	return specialist.ModelAnswer(raw)
 }
 
 func (s *runStep) specialistOutput(ctx context.Context, raw string) (string, string, int64, error) {
@@ -224,10 +78,11 @@ func (s *runStep) specialistOutput(ctx context.Context, raw string) (string, str
 		return "", "", 0, err
 	}
 	contract := s.profile.DelegationContract
-	if !uniqueSpecialistJSON(raw) {
-		return "", "", 0, errSpecialistOutput
-	}
 	if s.session.AgentID == travelSpecialist || s.session.AgentID == analystSpecialist {
+		// Removing the itinerary via a map must not hide duplicate keys.
+		if !specialist.UniqueJSON(raw) {
+			return "", "", 0, errSpecialistOutput
+		}
 		// Validate the provider's actual response before the host replaces its
 		// numerical claims. The travel validator owns the additional itinerary.
 		var model map[string]json.RawMessage
@@ -258,9 +113,9 @@ func (h *DynamicHarness) projectSpecialistOutput(ctx context.Context, owner api.
 	if limit == 0 {
 		limit = 800
 	}
-	limit = min(limit, maxSpecialistSummaryBytes)
+	limit = min(limit, specialist.MaxSummaryBytes)
 	body, _ := json.Marshal(answer)
-	if len(raw) <= maxSpecialistSummaryBytes && detail == "" && len(body) <= limit {
+	if len(raw) <= specialist.MaxSummaryBytes && detail == "" && len(body) <= limit {
 		return string(body), "", 0, nil
 	}
 	if h.cfg.Artifacts == nil {
@@ -274,7 +129,7 @@ func (h *DynamicHarness) projectSpecialistOutput(ctx context.Context, owner api.
 	}
 	// All host artifact URIs have the same encoded length. Check the budget
 	// before publishing so an impossible contract cannot leave an unused object.
-	if _, err := compactSynthesis(answer, limit-len("artifact://")-36); err != nil {
+	if _, err := answer.Compact(limit - len("artifact://") - 36); err != nil {
 		return "", "", 0, err
 	}
 	ref, err := h.cfg.Artifacts.Put(ctx, owner, parentID, mime, []byte(payload))
@@ -288,36 +143,16 @@ func (h *DynamicHarness) projectSpecialistOutput(ctx context.Context, owner api.
 		return "", "", 0, errSpecialistOutput
 	}
 	answer.DetailArtifactURI = ref.URI
-	compact, err := compactSynthesis(answer, limit)
+	compact, err := answer.Compact(limit)
 	return compact, ref.URI, int64(len(payload)), err
 }
 
 func specialistReceipt(text string) (*SpecialistSynthesis, error) {
-	var fields map[string]json.RawMessage
-	if len(text) > maxSpecialistSummaryBytes || !uniqueSpecialistJSON(text) || json.Unmarshal([]byte(text), &fields) != nil || len(fields) != 5 {
+	summary, err := specialist.Receipt(text)
+	if err != nil {
 		return nil, errInvalidCheckpoint
 	}
-	for _, k := range []string{"status", "confidence", "executive_summary", "citations", "detail_artifact_uri"} {
-		if len(fields[k]) == 0 || string(fields[k]) == "null" {
-			return nil, errInvalidCheckpoint
-		}
-	}
-	var answer SpecialistSynthesis
-	d := json.NewDecoder(strings.NewReader(text))
-	d.DisallowUnknownFields()
-	if d.Decode(&answer) != nil || answer.Citations == nil || len(answer.Citations) > 16 ||
-		strings.TrimSpace(answer.Status) == "" || strings.TrimSpace(answer.ExecutiveSummary) == "" || answer.Confidence < 0 || answer.Confidence > 1 {
-		return nil, errInvalidCheckpoint
-	}
-	for _, cite := range answer.Citations {
-		if strings.TrimSpace(cite) == "" {
-			return nil, errInvalidCheckpoint
-		}
-	}
-	if _, ok := api.ParseArtifactURI(answer.DetailArtifactURI); !ok && answer.DetailArtifactURI != "" {
-		return nil, errInvalidCheckpoint
-	}
-	return &answer, nil
+	return summary, nil
 }
 
 // Rehydrate host-produced specialist receipts as nested JSON. The persisted
