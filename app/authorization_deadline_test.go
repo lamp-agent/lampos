@@ -238,6 +238,11 @@ func exerciseStreamDeadline(t *testing.T, initialTTL, streamTTL, recheckTTL stri
 		cancel()
 		t.Fatal(err)
 	}
+	// The resolver must already be in flight when the 200 ms grant expires.
+	// This disposable journal tests projection visibility and cancellation.
+	// Do not spend the grant waiting for the host disk to flush the skeleton.
+	bff.store.local.NoSync = true
+	bff.store.local.NoGrowSync = true
 	t.Cleanup(func() { _ = bff.Close() })
 	host := httptest.NewServer(bff)
 	t.Cleanup(host.Close)
@@ -264,7 +269,7 @@ func exerciseStreamDeadline(t *testing.T, initialTTL, streamTTL, recheckTTL stri
 	select {
 	case <-rpcStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatal("card did not enter the resolver before expiry")
+		t.Fatalf("card did not enter the resolver before expiry (HTTP %d, grant checks %d)", resp.StatusCode, grants.Load())
 	}
 	select {
 	case got := <-result:
