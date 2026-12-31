@@ -260,11 +260,94 @@ func reclaimCodeJob(t *testing.T, ctx context.Context, db *store.Memory, wait st
 }
 
 func TestDurableScriptParksWhenAcceptedJobDeniesPoll(t *testing.T) {
+	t.Run("denied", func(t *testing.T) { testScriptPollReconciliation(t, http.StatusForbidden) })
+	t.Run("retry budget", func(t *testing.T) { testScriptPollReconciliation(t, http.StatusServiceUnavailable) })
+}
+
+func TestDurableScriptRecoveryKeepsSeparateJobBudgets(t *testing.T) {
+	for _, reject := range []bool{true, false} {
+		t.Run(fmt.Sprintf("reject-first=%t", reject), func(t *testing.T) {
+			ctx := t.Context()
+			db := store.NewMemory()
+			queue := &codeJobTestQueue{crashCodeStore: crashCodeStore{RunStore: db}}
+			jobs := &codeNavigationJobs{accepted: make(map[string]providers.ToolCall), loseStart: reject}
+			const script = `tools.computer_browser_navigate({url:"https://one.invalid"}); return tools.computer_browser_navigate({url:"https://two.invalid"})`
+			calls := []providers.ToolCall{codeCall("navigate", script)}
+			a, session := newCodeTestHarness(t, db, queue, jobs, jobs, calls)
+			b, _ := newCodeTestHarness(t, db, queue, jobs, jobs, calls)
+			a.cfg.MaxRemoteFailures, b.cfg.MaxRemoteFailures = 1, 2
+			jobs.session = session
+			created, err := a.SubmitRun(ctx, session.Owner, session.ID, "per-job", TurnInput{Text: "Navigate to https://one.invalid and https://two.invalid"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := codeKey(created.ID, 1, "navigate", 1), codeKey(created.ID, 1, "navigate", 2)
+			resume := func(h *DynamicHarness) store.Run {
+				t.Helper()
+				r, err := untilCodeStops(t, h, claimStepTest(t, db, "resume"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			r := resume(a)
+			var cp runCheckpoint
+			if reject {
+				if r.Status != store.RunWaitingApproval || r.Interaction == nil || r.Interaction.CallID != first ||
+					!slices.Equal(r.Interaction.AllowedDecisions, []string{store.Reject}) ||
+					json.Unmarshal(r.Checkpoint, &cp) != nil || cp.UncertainInnerIndex == nil || *cp.UncertainInnerIndex != 1 ||
+					cp.CodeJobIndex != 1 || cp.JobID != "" || cp.RemoteFailures != 1 {
+					t.Fatalf("lost Start: status=%s index=%d failures=%d", r.Status, cp.CodeJobIndex, cp.RemoteFailures)
+				}
+				if _, err = db.DecideInteraction(ctx, session.Owner, r.ID, interactiveDecision(r, store.Reject)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if r.Status != store.RunWaitingRemoteJob {
+					t.Fatal(r.Status)
+				}
+				jobs.outages = 1
+				r = resume(b)
+				if r.Status != store.RunWaitingRemoteJob || json.Unmarshal(r.Checkpoint, &cp) != nil || cp.RemoteFailures != 1 {
+					t.Fatal(r.Status, cp.RemoteFailures)
+				}
+				// The first job finishes, then the database reply to its
+				// inner receipt is lost. A takeover sees the old checkpoint.
+				queue.crashAt = 1
+				r, err = untilCodeStops(t, b, claimStepTest(t, db, "lost-reply"))
+				if !errors.Is(err, errCheckpointIO) {
+					t.Fatal(err)
+				}
+				if err = db.ReleaseRunLease(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A first outage of the second command must still have room
+			// for a retry. A replay may visit the first command twice.
+			jobs.loseStart = true
+			r = resume(b)
+			cp = runCheckpoint{}
+			if r.Status != store.RunWaitingTimer || json.Unmarshal(r.Checkpoint, &cp) != nil ||
+				cp.RemoteFailures != 1 || cp.CodeJobIndex != 2 || cp.JobID != "" || cp.UncertainInnerIndex != nil ||
+				!slices.Equal(jobs.starts, []string{first, second}) {
+				t.Fatalf("second command: %s index=%d failures=%d starts=%v", r.Status, cp.CodeJobIndex, cp.RemoteFailures, jobs.starts)
+			}
+			if r = resume(b); r.Status != store.RunWaitingRemoteJob || r.PendingRemoteJobID != "job-"+second {
+				t.Fatal(r.Status)
+			}
+			if r = resume(a); r.Status != store.RunCompleted || len(jobs.accepted) != 2 || !slices.Equal(jobs.starts, []string{first, second, second}) {
+				t.Fatal(r.Status, jobs.starts)
+			}
+		})
+	}
+}
+
+func testScriptPollReconciliation(t *testing.T, status int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	db := store.NewMemory()
 	queue := &codeJobTestQueue{crashCodeStore: crashCodeStore{RunStore: db}}
-	jobs := &codeNavigationJobs{accepted: make(map[string]providers.ToolCall), pollError: hands.StatusError{Code: http.StatusForbidden}}
+	jobs := &codeNavigationJobs{accepted: make(map[string]providers.ToolCall), pollError: hands.StatusError{Code: status}}
 	calls := []providers.ToolCall{codeCall("navigate", `return tools.computer_browser_navigate({url:"https://one.invalid"})`)}
 	a, session := newCodeTestHarness(t, db, queue, jobs, jobs, calls)
 	b, _ := newCodeTestHarness(t, db, queue, jobs, jobs, calls)
@@ -279,11 +362,15 @@ func TestDurableScriptParksWhenAcceptedJobDeniesPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim := reclaimCodeJob(t, ctx, db, wait, store.RunWaitingRemoteJob, "job-"+key, 1)
+	b.cfg.MaxRemoteFailures = 1
 	parked, err := untilCodeStops(t, b, claim)
 	if err != nil || parked.Status != store.RunWaitingApproval || parked.LastError != reconciliationRequired || parked.Interaction == nil || len(parked.Interaction.AllowedDecisions) != 1 || parked.Interaction.AllowedDecisions[0] != store.Reject ||
 		len(jobs.accepted) != 1 || jobs.syncCalls != 0 || !slices.Equal(jobs.starts, []string{key}) ||
 		!slices.Equal(jobs.polls, []string{"job-" + key}) {
 		t.Fatalf("status=%s reason=%q starts=%v polls=%v err=%v", parked.Status, parked.LastError, jobs.starts, jobs.polls, err)
+	}
+	if parked.Interaction.ToolName != navigationTool || parked.Interaction.CallID != key {
+		t.Fatalf("expected exact nested command, got %s", parked.Interaction.ToolName)
 	}
 	if claim, err := db.ClaimRun(ctx, "third", time.Minute); err != nil || claim != nil {
 		t.Fatalf("parked navigation was eligible for replay: %+v %v", claim, err)

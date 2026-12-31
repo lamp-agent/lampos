@@ -143,6 +143,8 @@ func TestRejectInvalidConfiguration(t *testing.T) {
 		{name: "second document", extra: "\n---\n{}\n"},
 		{name: "missing expiry", ttl: "0s"},
 		{name: "negative crash limit", extra: "\ndurable:\n  max_crash_takeovers: -1\n"},
+		{name: "negative remote failures", extra: "\ndurable:\n  max_remote_failures: -1\n"},
+		{name: "remote failures exceed checkpoint range", extra: "\ndurable:\n  max_remote_failures: 256\n"},
 		{name: "unreachable crash limit", extra: "\ndurable:\n  max_crash_takeovers: 2147483647\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

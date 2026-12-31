@@ -82,6 +82,8 @@ web_tools:
 dispatch: {max_workers: 16, tenant_max_workers: 64, cluster_max_workers: 0, queue_capacity: 128}
 durable:
   max_crash_takeovers: 3
+  # Consecutive transport failures. A successful remote job poll resets the count.
+  max_remote_failures: 60
   lease_ttl: 15s
   heartbeat_interval: 5s
   drain_step_timeout: 20s

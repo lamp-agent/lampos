@@ -199,6 +199,9 @@ func (r *codeReplay) invoke(ctx context.Context, name string, args json.RawMessa
 		return nil, errCodeDiverged
 	}
 	if cached.Output != nil {
+		// The inner receipt can commit before the VM's next checkpoint.
+		// Only clear a job belonging to this exact invocation.
+		r.clearFinishedJob()
 		// A rejection may already have been journaled when the VM was lost.
 		if decisionHere {
 			if s.c.Decision.Decision != store.Reject {
@@ -316,11 +319,7 @@ func (r *codeReplay) invoke(ctx context.Context, name string, args json.RawMessa
 				return nil, codeStoreError(err)
 			}
 			s.clearInteraction()
-			if s.c.CodeJobIndex == r.index {
-				s.c.JobID = ""
-				s.c.CodeJobIndex = 0
-				s.c.RemoteFailures = 0
-			}
+			r.clearFinishedJob()
 			return raw, nil
 		case store.Approve, store.ModifyAndApprove:
 			chargeID := key
@@ -362,12 +361,23 @@ func (r *codeReplay) invoke(ctx context.Context, name string, args json.RawMessa
 	if !poll {
 		defer s.h.afterTool(ctx, s.session, s.profile, call.Name)
 	}
-	raw, err := r.dispatch(ctx, call, defs, key)
+	// A journaled proposal awaiting its first approval has not run yet.
+	// A lost reply followed by fresh IFC approval still belongs to the
+	// earlier submission and retains its uncertainty.
+	retry := (!fresh && !decisionHere) || (s.c.CodeJobIndex == r.index && s.c.RemoteFailures > 0)
+	raw, err := r.dispatch(ctx, call, defs, key, retry)
 	if err != nil {
 		if errors.Is(err, errToolOutcomeUnknown) || errors.Is(err, errToolClassChanged) {
 			return nil, r.pause(inner, call, defs, reconciliationRequired)
 		}
 		var wait *codeWait
+		if errors.As(err, &wait) && wait.offline && s.lastRemoteFailure() && !s.proactive() {
+			// Stop inside the replay so the interaction addresses the actual
+			// nested command. Never offer a replay of the whole script.
+			s.c.RemoteFailures = max(s.c.RemoteFailures, s.remoteFailureLimit())
+			s.c.CodeJobIndex, s.c.JobID = r.index, wait.jobID
+			return nil, r.pause(inner, call, defs, reconciliationRequired)
+		}
 		if errors.As(err, &wait) || errors.Is(err, store.ErrStaleLeaseFence) || errors.Is(err, errSnapshotUnavailable) || errors.Is(err, errCheckpointIO) {
 			return nil, err
 		}
@@ -379,7 +389,10 @@ func (r *codeReplay) invoke(ctx context.Context, name string, args json.RawMessa
 		}
 		if f := toolFault(err); f.Category() != fault.CognitiveRecoverable {
 			if f.Category() == fault.TransientUpstream && class != api.ExternalMutation && s.c.RemoteFailures < 2 {
-				return nil, &codeWait{offline: true, jobID: s.c.JobID}
+				if s.lastRemoteFailure() && class == api.ReadOnly {
+					return nil, errToolRetryLimit
+				}
+				return nil, &codeWait{offline: true}
 			}
 			return nil, f
 		}
@@ -413,12 +426,13 @@ func (r *codeReplay) invoke(ctx context.Context, name string, args json.RawMessa
 		}
 		return nil, codeStoreError(err)
 	}
+	r.clearFinishedJob()
 	r.used = append(r.used, name)
 	return raw, nil
 }
 
 // Replaying a memoized result is not a second tool execution.
-func (r *codeReplay) dispatch(ctx context.Context, call providers.ToolCall, defs []providers.ToolDefinition, key string) (raw json.RawMessage, err error) {
+func (r *codeReplay) dispatch(ctx context.Context, call providers.ToolCall, defs []providers.ToolDefinition, key string, retry bool) (raw json.RawMessage, err error) {
 	s := r.step
 	if intercept, e := shadowTool(ctx, s.session, call.Name); e != nil {
 		return nil, e
@@ -440,7 +454,7 @@ func (r *codeReplay) dispatch(ctx context.Context, call providers.ToolCall, defs
 		}()
 	}
 	if s.remoteKind(call.Name) {
-		raw, err = r.remote(ctx, call, key)
+		raw, err = r.remote(ctx, call, key, retry)
 		if err == nil {
 			err = observeIFCOutput(ctx, call.Name, raw)
 		}
@@ -455,12 +469,22 @@ func (r *codeReplay) dispatch(ctx context.Context, call providers.ToolCall, defs
 	return s.h.invoke(ctx, s.session, harness.SessionEvent{}, s.profile, defs, call)
 }
 
+// A later inner call has its own retry budget. Never clear an outstanding job
+// while replaying a different, earlier cached call.
+func (r *codeReplay) clearFinishedJob() {
+	c := &r.step.c
+	if c.CodeJobIndex == r.index {
+		c.CodeJobIndex, c.JobID, c.RemoteFailures = 0, "", 0
+	}
+}
+
 func (r *codeReplay) saveError(ctx context.Context, inner store.InnerCall) (json.RawMessage, error) {
 	// IsError carries the outcome. Use a one-byte valid JSON value so even
 	// the last available byte in the journal can record a definitive result.
 	if err := r.journal.CompleteInnerCall(ctx, r.step.run, inner, json.RawMessage("0"), true); err != nil {
 		return nil, codeStoreError(err)
 	}
+	r.clearFinishedJob()
 	return nil, codemode.ErrTool
 }
 
@@ -474,13 +498,13 @@ func (r *codeReplay) pause(inner store.InnerCall, c providers.ToolCall, defs []p
 	s.definitions = defs
 	return s.waitInteraction(c, reason)
 }
-func (r *codeReplay) remote(ctx context.Context, c providers.ToolCall, key string) (json.RawMessage, error) {
+func (r *codeReplay) remote(ctx context.Context, c providers.ToolCall, key string, retry bool) (json.RawMessage, error) {
 	s := r.step
 	jobID := ""
 	if s.c.CodeJobIndex == r.index {
 		jobID = s.c.JobID
 	}
-	job, err := s.remoteReceipt(ctx, c, key, jobID)
+	job, err := s.remoteReceipt(ctx, c, jobAttempt{op: key, jobID: jobID, replay: retry})
 	s.h.cfg.Logger.InfoContext(ctx, "script remote tool request", "run_id", s.run.ID, "call_sha256", toolCallDigest(c.ID),
 		"tool", c.Name, "call_index", r.index, "poll", jobID != "", "received", err == nil)
 	if err != nil {

@@ -347,12 +347,26 @@ func (h *DynamicHarness) ExecuteRunStep(ctx context.Context, r store.Run) (resul
 		code := f.Envelope("").Message
 		switch {
 		case errors.Is(err, errSnapshotUnavailable):
+			// This is already the error-handling path. Do not return an
+			// uncommitted failure for the scheduler to reclaim indefinitely.
+			if step.lastRemoteFailure() {
+				return step.stopRemoteRetries(owned, step.c.WorkspaceBefore != "")
+			}
 			return step.waitRemoteRetry(owned, step.c.JobID)
 		case errors.Is(err, errInteractionWaiting):
+			if step.proactive() && step.c.Interaction != nil && step.c.Interaction.RiskReason == reconciliationRequired {
+				// A scheduled run has no interactive caller to dismiss a
+				// reconciliation request. Preserve the unresolved operation.
+				step.clearInteraction()
+				return step.failWithFault(owned, fault.New(fault.PolicyViolation, api.ErrForbidden), "prior tool outcome requires reconciliation")
+			}
 			return step.commitInteraction(owned)
 		case errors.Is(err, errRevokedWithOutstandingEffect):
 			code = "agent authorization changed; prior tool outcome requires reconciliation"
 		case errors.Is(err, errToolOutcomeUnknown):
+			if step.proactive() {
+				return step.failWithFault(owned, fault.New(fault.PolicyViolation, api.ErrForbidden), "prior tool outcome requires reconciliation")
+			}
 			if step.c.NextCall >= 0 && step.c.NextCall < len(step.c.Calls) {
 				step.clearInteraction()
 				step.waitInteraction(step.effectiveCall(step.c.Calls[step.c.NextCall]), reconciliationRequired)
@@ -641,6 +655,11 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			// Known computer downtime is a scheduled retry. Preserve the tool
 			// receipt, checkpoint and crash-takeover allowance.
 			return s.waitRemoteRetry(ctx, s.c.JobID)
+		}
+		if s.c.ToolIntent == nil {
+			// Reacquiring the user's computer ends this outage. Do not
+			// transfer it to an unrelated tool dispatched in a later step.
+			s.c.RemoteFailures = 0
 		}
 	}
 	var window harness.Window
@@ -1139,15 +1158,6 @@ func (s *runStep) commitAtHead(ctx context.Context, delta store.RunStep, stream 
 
 func (s *runStep) waitRemote(ctx context.Context, job string) error {
 	return s.remoteWake(ctx, job, time.Second)
-}
-
-func (s *runStep) waitRemoteRetry(ctx context.Context, job string) error {
-	// Keep the count in the checkpoint since the next probe may be run by a
-	// different replica. Normal RUNNING responses keep their usual interval.
-	failures := min(s.c.RemoteFailures, 6)
-	delay := min(time.Second<<failures, time.Minute)
-	s.c.RemoteFailures = min(failures+1, 6)
-	return s.remoteWake(ctx, job, delay)
 }
 
 func (s *runStep) remoteWake(ctx context.Context, job string, delay time.Duration) error {

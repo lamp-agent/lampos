@@ -10,6 +10,7 @@ import (
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/api/hands"
 	"github.com/lamp-agent/lampos/harness/store"
+	"github.com/lamp-agent/lampos/pkg/fault"
 	"github.com/lamp-agent/lampos/providers"
 )
 
@@ -219,5 +220,113 @@ func TestRemoteOfflineBackoffSurvivesTakeoverAndResetsOnContact(t *testing.T) {
 	}
 	if jobs.starts != 1 || modelCalls != 1 {
 		t.Fatal(jobs.starts, modelCalls)
+	}
+}
+
+func TestRemoteRetryBudgetAcrossWorkers(t *testing.T) {
+	for _, beforeReceipt := range []bool{true, false} {
+		label := "polling"
+		if beforeReceipt {
+			label = "submitting"
+		}
+		t.Run(label, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.NewMemory()
+			queue := &controlledRuns{RunStore: db}
+			jobs := &offlineJobFixture{offline: beforeReceipt}
+			modelCalls := 0
+			model := scriptModel{next: func(_ context.Context, _ providers.ChatRequest, emit func(providers.ChatDelta) error) error {
+				modelCalls++
+				return batch(emit, call("bounded", "computer_exec", "{}"))
+			}}
+			a, b, session := durableReplicas(t, db, queue, &fixtures{}, model)
+			var delays []time.Duration
+			for _, h := range []*DynamicHarness{a, b} {
+				h.cfg.Primary.ToolNames = []string{"computer_exec"}
+				h.cfg.Primary.ComputerAccess = true
+				h.cfg.Tools, h.cfg.RemoteTools = jobs, jobs
+				h.cfg.Durable = readyJobRuns{RunStore: queue, delays: &delays}
+				h.cfg.MaxRemoteFailures = 3
+			}
+			if _, err := a.SubmitRun(ctx, session.Owner, session.ID, "retry-budget", TurnInput{Text: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			wantJob := ""
+			if !beforeReceipt {
+				r, err := untilCodeStops(t, a, claimStepTest(t, db, "submit"))
+				if err != nil || r.Status != store.RunWaitingRemoteJob || jobs.starts != 1 {
+					t.Fatal(r.Status, err)
+				}
+				wantJob, delays = "job-1", nil
+				jobs.offline = true
+			}
+			for i, h := range []*DynamicHarness{b, a, b} {
+				r, err := untilCodeStops(t, h, claimStepTest(t, db, "standby"))
+				var cp runCheckpoint
+				if err != nil || json.Unmarshal(r.Checkpoint, &cp) != nil || cp.JobID != wantJob ||
+					cp.ToolIntent == nil || cp.RemoteFailures != uint8(i+1) || r.CrashTakeoverCount != 0 {
+					t.Fatalf("attempt %d status %s failures %d err %v", i+1, r.Status, cp.RemoteFailures, err)
+				}
+				if i < 2 {
+					if r.Status != store.RunWaitingTimer && r.Status != store.RunWaitingRemoteJob {
+						t.Fatalf("retry ended early in %s", r.Status)
+					}
+					continue
+				}
+				p := r.Interaction
+				if r.Status != store.RunWaitingApproval || p == nil || p.CallID != "bounded" ||
+					p.RiskReason != reconciliationRequired || len(p.AllowedDecisions) != 1 || p.AllowedDecisions[0] != store.Reject {
+					t.Fatalf("uncertain effect did not park: %s, %v", r.Status, p)
+				}
+			}
+			jobs.offline = false
+			if r, err := db.ClaimRun(ctx, "reconnected", time.Minute); err != nil || r != nil || modelCalls != 1 ||
+				len(delays) != 2 || delays[0] != time.Second || delays[1] != 2*time.Second {
+				t.Fatalf("work was replayed: next=%v calls=%d delays=%v err=%v", r != nil, modelCalls, delays, err)
+			}
+		})
+	}
+}
+
+func TestRemoteLimitFitsCheckpointCounter(t *testing.T) {
+	step := runStep{h: &DynamicHarness{}}
+	for _, limit := range []uint8{0, 1, 60, 255} {
+		step.h.cfg.MaxRemoteFailures = limit
+		for count := 0; count <= 255; count++ {
+			step.c.RemoteFailures = uint8(count)
+			want := count+1 >= int(limit)
+			if limit == 0 {
+				want = count+1 >= 60
+			}
+			if step.lastRemoteFailure() != want {
+				t.Fatalf("limit %d count %d", limit, count)
+			}
+		}
+	}
+}
+
+func TestRemoteReadFailureRequiresNoReconciliation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call providers.ToolCall
+	}{
+		{"direct", call("lookup-1", "lookup", `{}`)},
+		{"code", codeCall("lookup-2", `return tools.lookup({})`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, reg := store.NewMemory(), boundaryTools()
+			reg.err = fault.New(fault.TransientUpstream, api.ErrUnavailable)
+			worker, session := newCodeTestHarness(t, db, &crashCodeStore{RunStore: db}, reg, nil, []providers.ToolCall{tc.call})
+			worker.cfg.MaxRemoteFailures = 1
+			if _, err := worker.SubmitRun(ctx, session.Owner, session.ID, "read-limit", TurnInput{Text: "read"}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := untilCodeStops(t, worker, claimStepTest(t, db, "reader"))
+			if err != nil || r.Status != store.RunFailed || r.Interaction != nil || len(reg.calls) != 1 {
+				t.Fatalf("status=%s calls=%d err=%v", r.Status, len(reg.calls), err)
+			}
+			requireRunFault(t, db, session, r, "tool_retry_limit", fault.CognitiveRecoverable)
+		})
 	}
 }

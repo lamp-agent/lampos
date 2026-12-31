@@ -116,6 +116,7 @@ type Config struct {
 
 	Agents            AgentRegistry
 	MaxCrashTakeovers *int
+	MaxRemoteFailures uint8
 	Store             Store
 	// Shared deployments must inject the same cross-process admission used by the gateway.
 	// A standalone engine defaults to one in-memory admission instance.

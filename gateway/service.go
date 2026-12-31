@@ -639,6 +639,7 @@ func newService(ctx context.Context, cfg Config, roles Roles, logger *slog.Logge
 		Durable:       runStore, RuntimeID: newUUID(), RemoteTools: operationalTools{hands: s.hands},
 		LeaseTTL: cfg.Durable.LeaseTTL, LeaseHeartbeat: cfg.Durable.Heartbeat, RunPollInterval: cfg.Durable.PollInterval, DrainStepTimeout: cfg.Durable.DrainStepTimeout,
 		MaxCrashTakeovers: cfg.Durable.MaxCrashTakeovers,
+		MaxRemoteFailures: cfg.Durable.MaxRemoteFailures,
 		SpawnRemote:       spawn, Artifacts: s.artifacts,
 		MaxWorkers: cfg.Dispatch.MaxWorkers, QueueCapacity: cfg.Dispatch.QueueCapacity,
 		TenantMaxWorkers: cfg.Dispatch.TenantMaxWorkers, ClusterMaxWorkers: cfg.Dispatch.ClusterMaxWorkers,

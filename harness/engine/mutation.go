@@ -62,7 +62,8 @@ func (h *DynamicHarness) finishMutation(ctx context.Context, finish func(context
 // A lost start reply does not mean the job failed. Keep the writer through
 // WAITING_TIMER / WAITING_REMOTE_JOB until a replica observes a terminal
 // receipt, or the host explicitly refuses a new submission.
-func (s *runStep) fencedJob(ctx context.Context, op, jobID string, invoke func() (hands.JobReceipt, error)) (hands.JobReceipt, error) {
+func (s *runStep) fencedJob(ctx context.Context, attempt jobAttempt, invoke func() (hands.JobReceipt, error)) (hands.JobReceipt, error) {
+	op, jobID := attempt.op, attempt.jobID
 	db := s.h.mutations
 	if db == nil {
 		return invoke()
@@ -74,7 +75,9 @@ func (s *runStep) fencedJob(ctx context.Context, op, jobID string, invoke func()
 	}
 	job, err := invoke()
 	var status hands.StatusError
-	refused := jobID == "" && (errors.Is(err, api.ErrToolNotDispatched) || errors.Is(err, api.ErrInvalid) || errors.Is(err, api.ErrForbidden) || errors.As(err, &status) && status.Code >= 400 && status.Code < 500 && !status.Temporary() && !errors.Is(err, api.ErrConflict))
+	// A refusal describes this submission only. An earlier attempt may
+	// already have committed, including when no job ID reached Runtime.
+	refused := !attempt.unresolved() && !errors.Is(err, api.ErrConflict) && (errors.Is(err, api.ErrToolNotDispatched) || errors.Is(err, api.ErrInvalid) || errors.Is(err, api.ErrForbidden) || errors.As(err, &status) && status.Code >= 400 && status.Code < 500 && !status.Temporary())
 	terminal := err == nil && job.ID != "" && (jobID == "" || jobID == job.ID) && (job.Status == hands.JobSucceeded || job.Status == hands.JobInterrupted || job.Status == hands.JobFailed || job.Status == hands.JobCanceled)
 	if refused || terminal {
 		s.h.finishMutation(ctx, func(done context.Context) error { return db.FinishJobMutation(done, s.session.Owner, s.session.ID, op) })

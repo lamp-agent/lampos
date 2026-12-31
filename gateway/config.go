@@ -48,6 +48,7 @@ type DurableConfig struct {
 	ToolContinuationMode string        `yaml:"tool_continuation_mode"`
 	MaxSwarmFanout       int           `yaml:"max_swarm_fanout"`
 	MaxCrashTakeovers    *int          `yaml:"max_crash_takeovers"`
+	MaxRemoteFailures    uint8         `yaml:"max_remote_failures"`
 	MaxSpawnDepth        *int          `yaml:"max_spawn_depth"`
 	LeaseTTL             time.Duration `yaml:"lease_ttl"`
 	Heartbeat            time.Duration `yaml:"heartbeat_interval"`

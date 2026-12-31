@@ -46,6 +46,7 @@ func (s *runStep) beforeWorkspaceMutation(ctx context.Context, c providers.ToolC
 		return err
 	}
 	s.c.WorkspaceBefore = cp.ManifestDigest
+	s.c.RemoteFailures = 0
 	return s.commit(ctx, store.RunStep{Status: store.RunRunning, WorkspaceCheckpoint: cp}, nil)
 }
 

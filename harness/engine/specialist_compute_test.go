@@ -275,12 +275,12 @@ func TestSpecialistAnalysisFencedJobAndArtifacts(t *testing.T) {
 		t.Fatal("success without computation", err)
 	}
 	ctx = skills.WithScriptVersion(ctx, digest)
-	pending, err := s.requestFencedJob(ctx, call, "op", "")
+	pending, err := s.requestFencedJob(ctx, call, jobAttempt{op: "op"})
 	if err != nil || pending.Status != hands.JobRunning {
 		t.Fatal(pending, err)
 	}
 	s.analysisSource = "" // a different worker resumes the durable job ID
-	job, err := s.requestFencedJob(ctx, call, "op", pending.ID)
+	job, err := s.requestFencedJob(ctx, call, jobAttempt{op: "op", jobID: pending.ID})
 	if err != nil || job.Status != hands.JobSucceeded || runner.starts != 1 || runner.polls != 1 {
 		t.Fatal(job, err)
 	}

@@ -73,7 +73,12 @@ func TestComputerUnavailableOnHandoffWaitsBeforeInference(t *testing.T) {
 		t.Fatal("inference started before the replacement worker reacquired the sandbox")
 		return nil
 	}}
-	_, next, session := durableReplicas(t, db, &controlledRuns{RunStore: db}, &fixtures{}, model)
+	last, next, session := durableReplicas(t, db, &controlledRuns{RunStore: db}, &fixtures{}, model)
+	for _, h := range []*DynamicHarness{next, last} {
+		h.cfg.MaxRemoteFailures = 2
+		h.cfg.Durable = readyJobRuns{RunStore: h.cfg.Durable}
+		h.cfg.ResumeComputer = func(context.Context, api.Scope) error { return errors.New("computer offline") }
+	}
 	if _, err := db.CreateRun(ctx, store.Run{Owner: session.Owner, SessionID: session.ID, Input: json.RawMessage(`{"Text":"continue"}`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,10 +89,13 @@ func TestComputerUnavailableOnHandoffWaitsBeforeInference(t *testing.T) {
 	if err := db.ReleaseRunLease(ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	next.cfg.ResumeComputer = func(context.Context, api.Scope) error { return errors.New("computer offline") }
 	got, err := next.ExecuteRunStep(ctx, claimStepTest(t, db, "replacement"))
 	if err != nil || got.Status != store.RunWaitingTimer || got.WakeAt.IsZero() || got.CrashTakeoverCount != 0 || !got.PersonalComputerUsed {
 		t.Fatalf("expected a scheduled computer retry: status %s, error %v", got.Status, err)
+	}
+	got, err = last.ExecuteRunStep(ctx, claimStepTest(t, db, "last"))
+	if err != nil || got.Status != store.RunFailed || got.LastError != "remote_retry_limit" || got.Interaction != nil || got.CrashTakeoverCount != 0 {
+		t.Fatalf("expected finite computer recovery: %s %q %v", got.Status, got.LastError, err)
 	}
 }
 

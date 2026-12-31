@@ -29,17 +29,27 @@ type remoteSkillJobs interface {
 
 func (s *runStep) remoteKind(name string) bool { return toolRoute(name) == jobRoute }
 
-func (s *runStep) requestJob(ctx context.Context, c providers.ToolCall, op, jobID string) (hands.JobReceipt, error) {
+// A missing job ID does not rule out a committed Start. A replacement
+// worker can encounter the dispatch intent before the first reply was saved.
+type jobAttempt struct {
+	op, jobID string
+	replay    bool
+}
+
+func (a jobAttempt) unresolved() bool { return a.jobID != "" || a.replay }
+
+func (s *runStep) requestJob(ctx context.Context, c providers.ToolCall, attempt jobAttempt) (hands.JobReceipt, error) {
 	id := tools.Go
 	if c.Name == "run_skill_script" {
 		id = tools.Skill
 	}
 	return s.h.cfg.ToolPacks.DispatchJob(ctx, id, func(active context.Context) (hands.JobReceipt, error) {
-		return s.requestFencedJob(active, c, op, jobID)
+		return s.requestFencedJob(active, c, attempt)
 	})
 }
 
-func (s *runStep) requestFencedJob(ctx context.Context, c providers.ToolCall, op, jobID string) (hands.JobReceipt, error) {
+func (s *runStep) requestFencedJob(ctx context.Context, c providers.ToolCall, attempt jobAttempt) (hands.JobReceipt, error) {
+	op, jobID := attempt.op, attempt.jobID
 	// A human decision and a durable dispatch checkpoint may separate policy
 	// resolution from this RPC. Check the current revision again at the boundary.
 	if err := s.h.checkAgentRevision(ctx, s.session, s.profile); err != nil {
@@ -73,7 +83,7 @@ func (s *runStep) requestFencedJob(ctx context.Context, c providers.ToolCall, op
 		if !ok {
 			return hands.JobReceipt{}, fmt.Errorf("%w: asynchronous skill runner unavailable", api.ErrInvalid)
 		}
-		return s.fencedJob(ctx, op, jobID, func() (hands.JobReceipt, error) {
+		return s.fencedJob(ctx, attempt, func() (hands.JobReceipt, error) {
 			if jobID == "" {
 				return reg.StartJob(ctx, s.run.Owner, s.run.SessionID, op, s.profile.SkillNames, c)
 			}
@@ -84,7 +94,7 @@ func (s *runStep) requestFencedJob(ctx context.Context, c providers.ToolCall, op
 	if tools == nil {
 		return hands.JobReceipt{}, fmt.Errorf("%w: asynchronous computer service unavailable", api.ErrInvalid)
 	}
-	return s.fencedJob(ctx, op, jobID, func() (hands.JobReceipt, error) {
+	return s.fencedJob(ctx, attempt, func() (hands.JobReceipt, error) {
 		if jobID == "" {
 			return tools.StartToolJob(ctx, s.run.Owner, s.run.SessionID, op, c)
 		}
@@ -92,17 +102,21 @@ func (s *runStep) requestFencedJob(ctx context.Context, c providers.ToolCall, op
 	})
 }
 
-func (s *runStep) remoteReceipt(ctx context.Context, c providers.ToolCall, op, jobID string) (hands.JobReceipt, error) {
-	job, err := s.requestJob(ctx, c, op, jobID)
-	if err != nil && toolFault(err).Category() == fault.CapacityExhausted {
+func (s *runStep) remoteReceipt(ctx context.Context, c providers.ToolCall, attempt jobAttempt) (hands.JobReceipt, error) {
+	jobID := attempt.jobID
+	job, err := s.requestJob(ctx, c, attempt)
+	if errors.Is(err, errCheckpointIO) || errors.Is(err, store.ErrStaleLeaseFence) || errors.Is(err, errSnapshotUnavailable) {
 		return job, err
 	}
 	var response hands.StatusError
 	rejected := errors.As(err, &response) && !response.Temporary()
-	if errors.Is(err, api.ErrConflict) || jobID != "" && (errors.Is(err, api.ErrForbidden) || errors.Is(err, api.ErrInvalid) || rejected) {
+	if errors.Is(err, api.ErrConflict) || attempt.unresolved() && (errors.Is(err, api.ErrForbidden) || errors.Is(err, api.ErrInvalid) || errors.Is(err, api.ErrToolNotDispatched) || rejected) {
 		// A mismatched operation or a missing previously observed job cannot
 		// establish the original outcome. Never invite a fresh model call.
 		return job, errToolOutcomeUnknown
+	}
+	if err != nil && toolFault(err).Category() == fault.CapacityExhausted {
+		return job, err
 	}
 	if rejected && response.Code >= 500 {
 		return job, fault.New(fault.InternalInvariant, err)
@@ -117,7 +131,10 @@ func (s *runStep) remoteReceipt(ctx context.Context, c providers.ToolCall, op, j
 	if err == nil && (job.ID == "" || jobID != "" && job.ID != jobID) {
 		return job, errToolOutcomeUnknown
 	}
-	if err == nil {
+	// A repeated terminal receipt is not progress when the final workspace
+	// capture still fails. Only a running job or a committed tool can reset
+	// the backoff, otherwise a busy guest would spin forever.
+	if err == nil && job.Status == hands.JobRunning {
 		s.c.RemoteFailures = 0
 	}
 	return job, err
@@ -134,7 +151,10 @@ func (s *runStep) remote(ctx context.Context, c providers.ToolCall) error {
 	if digest := s.c.ToolIntent.BundleDigest; digest != "" {
 		ctx = skills.WithScriptVersion(ctx, digest)
 	}
-	job, err := s.remoteReceipt(ctx, c, s.c.ToolIntent.Key, s.c.JobID)
+	job, err := s.remoteReceipt(ctx, c, jobAttempt{
+		op: s.c.ToolIntent.Key, jobID: s.c.JobID,
+		replay: s.c.RemoteFailures > 0 || s.c.IntentEpoch != s.run.LeaseEpoch,
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -150,6 +170,9 @@ func (s *runStep) remote(ctx context.Context, c providers.ToolCall) error {
 		}
 		return s.toolError(ctx, c, err)
 	}
+	// Pin even a job that finished during Start. If its final workspace
+	// checkpoint must be retried, poll the same job instead of starting it.
+	s.c.JobID = job.ID
 	switch job.Status {
 	case hands.JobRunning:
 		return s.waitRemote(ctx, job.ID)

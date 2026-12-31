@@ -14,8 +14,10 @@ database schema and enforce the same authorization rules. The
 [0041 upgrade](UPGRADE_0041.md) requires a write freeze and a full
 drain. Stop the old fleet before migration and start the new fleet with v1
 writes after migration. Do not use the checkpoint flag to mix those releases.
-The [startup gate](../pkg/lifecycle/schema.go) checks an exact SQL version
-and structural sentinels. It cannot fence a process already running.
+The [startup gate](../pkg/lifecycle/schema.go) checks the schema version,
+its minimum compatible binary and structural sentinels. It cannot fence a
+process already running. See the [0043 rollout](UPGRADE_0043.md) for the
+order in which to replace workers during canary settlement.
 
 For a compatible database, the original reader still rejects unknown
 checkpoint fields. Upgrade readers first.
@@ -41,6 +43,36 @@ Unknown fields within typed dispatch contracts remain invalid. Changes
 that require new behavior need a new checkpoint version and a reader-first
 rollout. Workers skip runs with a newer version at claim time. The affected
 session retains its ordering constraints. A compatible worker must resume it.
+
+### Remote jobs and consecutive failures
+
+Runtime v1.5 keeps the count of consecutive failed contacts in the existing
+`remote_failures` checkpoint field. A replacement worker continues the same
+count. Keep the setting identical across workers. Add `durable.max_remote_failures`
+to shared YAML only after all config readers have been updated. Earlier
+workers cap the stored counter at six and cannot enforce this limit.
+
+The default is 60 failed contacts. Zero selects the default and positive
+values from 1 through 255 set an explicit ceiling. The first delay is one
+second. Delays double to a maximum of one minute. A healthy `RUNNING` poll
+resets the counter. The limit does not cap job duration or consume the
+crash takeover allowance. Synchronous tools retain their stricter retry rules.
+
+If a submission reply is lost, Runtime uses the same operation key and
+rechecks authorization. A subsequent refusal cannot settle the original
+operation. Once a job ID is known, recovery polls that job even if the
+first response already described a terminal result. A failing final
+workspace capture cannot extend the budget by observing the same result.
+
+For an unresolved interactive write, inspect the external ledger before
+dismissing the specific action. Its recovery decision allows only `REJECT`.
+This closes the pending call without starting the write again. It does
+not undo an external effect or prove that it failed. An unavailable host
+can prevent replay of a nested command or an earlier decision. In that
+case, and for exhausted workspace captures or unattended remote retries,
+Runtime stops the run. Check the operation before submitting new work.
+An unresolved writer keeps speculative reads fenced. Ordinary authorized
+reads remain available.
 
 ### Business event briefings
 
