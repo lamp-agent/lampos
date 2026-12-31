@@ -89,10 +89,13 @@ Runtime, Scheduler, the evolution worker and the application server. It
 creates a disposable business app using the [Python SDK](../../sdk/python).
 Both versions of the Agent give the same answer. A scripted model requests
 the cancellation tool only after the offline evaluation identifies a repair.
-The test buyer approves the exact order. The exercise drops the first
-committed HTTP response, restarts Runtime, then tests reapproval and
-cancellation independently. The trial promotes the successful revision
-and rolls back the duplicate and interrupted cases in separate campaigns.
+The test buyer approves the exact order. After the merchant commits,
+the exercise kills Runtime before the HTTP response can arrive. Its
+replacement claims the run at the next lease epoch and waits for the
+buyer to review the uncertain result. A retry reuses the approved operation
+ID. Separate trials drop a response, duplicate a notification or cancel
+the run after the refund. The first trial promotes the successful revision.
+The duplicate and canceled cases roll back.
 
 On Linux with Go, Python 3.10+, OpenSSL 3 and Docker, use disposable local
 [storage services](../../deploy/tests/golden_services.py). The first run can

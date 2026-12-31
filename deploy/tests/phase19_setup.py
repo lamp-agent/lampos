@@ -25,6 +25,7 @@ class EvolutionStack:
     primary_session_id: str
     _tokens: dict = field(repr=False)
     restart_runtime: Callable[[], None] = field(repr=False)
+    crash_runtime: Callable[[], None] = field(repr=False)
 
     def auth(self, handle="owner"):
         return self._tokens[handle]
@@ -89,6 +90,17 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
             worker.wait(timeout=30)
             worker = launch("runtime", "runtime-reconfigured", runtime)
 
+        def crash_runtime():
+            # Kill only the fixture process. A fresh process must wait for
+            # the durable lease to expire before taking over the same run.
+            nonlocal worker
+            if worker.poll() is not None:
+                raise RuntimeError("Runtime exited before fault injection")
+            worker.kill()
+            if worker.wait(timeout=10) == 0:
+                raise RuntimeError("Expected an abrupt Runtime termination")
+            worker = launch("runtime", "runtime-after-crash", runtime)
+
         launch("scheduler", "scheduler", sched)
         launch("evolved", "evolved", evolved)
         if status(base(evolved) + "/internal/lamp/evolved/v1/control", data={}) != 401:
@@ -111,4 +123,4 @@ def evolution_stack(model, agent_id="evolution-fixture", agent_version=None, con
              "visibility": "PRIVATE", "version": version})
         session = call(agents + "/" + agent_id + "/sessions", token=tokens["owner"], data={})["id"]
         yield EvolutionStack(work, dsn, base(gateway), base(runtime), base(sched), base(evolved),
-                             bff, agent_id, session, tokens, restart_runtime)
+                             bff, agent_id, session, tokens, restart_runtime, crash_runtime)

@@ -12,6 +12,7 @@ import re
 import secrets
 import sys
 import tempfile
+import threading
 import time
 from uuid import uuid4
 
@@ -71,6 +72,8 @@ class Endpoint:
     def __init__(self):
         self.app = None
         self.keys = None
+        self.committed = threading.Event()
+        self.release = threading.Event()
         self.secret = secrets.token_hex(32)
         self.replay = base64.b64encode(secrets.token_bytes(32)).decode()
 
@@ -97,6 +100,7 @@ class Endpoint:
         for profile in cfg["profiles"].values():
             profile["tool_names"] = [*profile["tool_names"], TOOL]
         cfg["durable"]["tool_continuation_mode"] = "checkpoint"
+        cfg["durable"].update(lease_ttl="6s", heartbeat_interval="500ms")
         env.pop("LAMP_REASONING_KEYS", None)
         if role == "runtime":
             env["LAMP_REASONING_KEYS"] = json.dumps({"active": "trial", "keys": {"trial": self.replay}})
@@ -187,7 +191,24 @@ def exercise(env, endpoint, shop, requests, attempts, scenario):
         check(len(requests) == len(attempts) and order not in attempts, "merchant contacted before buyer approval")
         if version == winner:
             accept(client, shop, run, order, state, "external_mutation")
+            crash = scenario == "success" and observed[winner] == 1
+            if crash:
+                # The receiver holds the HTTP response after its transaction
+                # commits. Kill Runtime while it still owns the dispatch.
+                try:
+                    check(endpoint.committed.wait(15), "merchant never committed")
+                    leased = client.get_run(run.id)
+                    check(leased["status"] == "RUNNING" and leased.get("phase") == "TOOL_DISPATCHING",
+                          "expected an in-flight write at the crash boundary")
+                    check(len(shop.pending()) == 1, "merchant transaction was not visible before the crash")
+                    env.crash_runtime()
+                finally:
+                    endpoint.release.set()
             state = await_turn(client, run)
+            if crash:
+                check(state["lease_epoch"] == leased["lease_epoch"] + 1,
+                      "the replacement did not take over the original dispatch exactly once")
+                print("Order ledger · committed before crash · successor requested reconciliation", flush=True)
             if observed[winner] == 1:
                 # First tool committed, but its HTTP response never reached Runtime.
                 check(len(shop.pending()) == 1 and attempts.count(order) == 1, "missing durable cancellation")
@@ -200,7 +221,8 @@ def exercise(env, endpoint, shop, requests, attempts, scenario):
                     check(report(client, shop, run) == "unintended", "cancelled work escaped reconciliation")
                     break
                 # Reconstruct both sides and confirm a retry under the same operation key.
-                env.restart_runtime()
+                if not crash:
+                    env.restart_runtime()
                 shop = Shop(shop.orders.parent)
                 state = await_turn(client, run)
                 accept(client, shop, run, order, state, "uncertain_side_effect_recovery")
@@ -256,6 +278,10 @@ def scenario(name):
 
         def send_receipt(self, receipt):
             attempts.append(receipt["order_id"])
+            if len(attempts) == 1 and name == "success":
+                endpoint.committed.set()
+                if not endpoint.release.wait(30):
+                    raise AssertionError("test did not release the merchant after commit")
             if len(attempts) > 1:
                 super().send_receipt(receipt)
 
