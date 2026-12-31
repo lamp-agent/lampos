@@ -51,6 +51,32 @@ The fallback requires one matching successful receipt per target. If two receipt
 
 The selector keeps at most three receipts within 60% of the original checkpoint length and at most 2,048 characters total for these entries. Receipts up to 768 bytes can be kept verbatim. Larger results qualify only for an exact identifier and a host-generated artifact reference. The remaining space carries recent activity. The [compactor](../harness/compaction/turn.go) keeps the original source labels, external-content boundary, user steering and input ceiling. No new tool grant, model call or private reasoning storage is involved.
 
+## Stop rereading the same artifact page
+
+In an interactive personal run, three consecutive steps may return the same immutable page while `more` is true. The [runtime](../harness/engine/artifact_progress.go) checks for one `read_artifact` call per step, no accompanying text or images, matching page arguments, identical results and a usable `next_offset`. It checks at most four pairs of committed events and the pending proposal in the current run's loaded window. The next request gets one short reminder if the context budget and tail middleware allow it. The reminder contains no artifact data.
+
+If the model still requests that page alone, the worker pauses before prefetch, execution and tool charges. The owner can approve one read, edit the arguments to advance the cursor or reject the call. Another unchanged request needs a fresh decision. An edit passes through the usual schema, current Agent grant, quota and artifact scope checks. Rejecting a read returns a rejection receipt to the model. The run still has its original step limit.
+
+Steering, other tools, progress text, different results or a changed cursor break the sequence. This check excludes head, tail and grep, completed pages, calls already subject to tool approval, delegated work, business apps and background runs. It leaves polling and writes alone.
+
+```sh
+go test -race -count=1 -v -run '^Test(DurableArtifactProgress|ArtifactProgressScope)$' ./harness/engine
+```
+
+The [scripted reader](../harness/engine/artifact_progress_test.go) submits a run with seven model steps, requests four bytes per page and signals each read for speculative execution. A second worker takes over after the third read. The reader either follows `next_offset` from the visible receipt after a reminder or keeps requesting the first page. The table counts repository reads, including speculative reads. The two baseline rows use the same script against revision `ae6305a6`.
+
+| Case | Model calls | Reads | Tool charges | Owner decisions | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Baseline | 7 | 7 | 7 | 0 | Step limit reached |
+| Follow the reminder | 5 | 4 | 4 | 0 | Reached the last page |
+| Owner advances the cursor | 5 | 4 | 4 | 1 | Reached the last page |
+| Owner rejects the read | 5 | 3 | 3 | 1 | Reader stops |
+| Owner approves once, then rejects | 6 | 4 | 4 | 2 | Reader stops |
+| Baseline with three tool charges allowed | 4 | 4 | 3 | 0 | Quota reached after prefetch |
+| Same cap, owner edits the paused read | 4 | 3 | 3 | 1 | Quota prevents the read |
+
+The test also revokes the tool while the worker waits and submits a reference from another tenant. Neither case delivers a fourth page to the model. These trials measure execution and accounting with an in-memory store. The script fixes the response to the reminder, so they cannot predict how frequently a model will correct its own cursor.
+
 ## Repair an unsupported plan claim
 
 A delivery plan can require a particular tool to produce an artifact. A successful delivery call and an unrelated source report from the same batch do not satisfy that condition. The [verifier](../harness/plan/verifier.go) checks both requirements on one committed receipt. Items requiring only a tool or only an artifact are still checked independently. The plan declares tool names, so identical requirements on multiple items may share a receipt. The check cannot determine whether an artifact contains the correct business data.

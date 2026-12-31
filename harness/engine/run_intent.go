@@ -134,7 +134,11 @@ func (s *runStep) prepareTool(ctx context.Context, c providers.ToolCall) error {
 		if err != nil {
 			return err
 		}
-		if reason := s.h.approvalForCall(ctx, s.profile, s.effectiveCall(c), class); s.h.interactive && reason != "" && (s.c.Decision == nil || s.c.DecisionClass != class) {
+		reason := s.h.approvalForCall(ctx, s.profile, s.effectiveCall(c), class)
+		if reason == "" && class == api.ReadOnly && repeatsPage(ctx, s.effectiveCall(c)) {
+			reason = repeatedPageReason
+		}
+		if s.h.interactive && reason != "" && (s.c.Decision == nil || s.c.DecisionClass != class) {
 			s.c.DecisionClass = class
 			return s.waitInteraction(s.effectiveCall(c), reason)
 		}

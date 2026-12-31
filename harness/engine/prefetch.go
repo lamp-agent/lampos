@@ -51,6 +51,9 @@ type PrefetchRegistry interface {
 }
 
 func (h *DynamicHarness) readRequest(ctx context.Context, s harness.Session, p HarnessProfile, defs []providers.ToolDefinition, c providers.ToolCall) (speculative.Request, bool) {
+	if repeatsPage(ctx, c) {
+		return speculative.Request{}, false
+	}
 	if shadow, err := shadowTool(ctx, s, c.Name); shadow || err != nil {
 		return speculative.Request{}, false
 	}

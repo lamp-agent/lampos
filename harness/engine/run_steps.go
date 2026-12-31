@@ -760,6 +760,9 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 		if s.contextMemoryTools() && s.allSearchMemoryCalls(s.c.Calls) {
 			return s.runPulseSearchMemory(stepCtx, defs)
 		}
+		if progress := s.repeatedPage(window.Events, defs); progress != nil {
+			stepCtx = context.WithValue(stepCtx, pageProgressKey{}, progress)
+		}
 		// Restore the scope of the original prediction after the model checkpoint.
 		if p.enabled(api.MiddlewareSpeculation) {
 			stepCtx = s.h.readScope(stepCtx, s.run.ID, s.c.ModelStep, s)
@@ -809,6 +812,11 @@ func (s *runStep) execute(ctx context.Context) (stepErr error) {
 			s.session.LineageRevision++
 		}
 		s.session.LastSeq = max(s.session.LastSeq, e.Seq)
+	}
+	// A steer breaks a sequence of repeated reads before building the request.
+	if progress := s.repeatedPage(window.Events, defs); progress != nil {
+		ctx = context.WithValue(ctx, pageProgressKey{}, progress)
+		stepCtx = context.WithValue(stepCtx, pageProgressKey{}, progress)
 	}
 	if !s.analysisPulse() && s.h.cfg.Continuations != nil && s.c.Version == checkpointVersion {
 		s.replayGeneration, s.replayAllowed = s.h.replayMemoryGeneration(ctx, s.session)
@@ -1061,15 +1069,22 @@ func (s *runStep) commit(ctx context.Context, delta store.RunStep, stream []Runt
 // Business applications already hold their own authenticated ingress receipts.
 // A replay of a projected or delegated answer must not gain feedback authority.
 func (s *runStep) feedbackRunID() string {
+	if !s.directPersonalRun() {
+		return ""
+	}
+	return s.run.ID
+}
+
+func (s *runStep) directPersonalRun() bool {
 	r, session := s.run, s.session
 	if r.Origin != store.OriginUserTurn || s.c.OriginSeq == 0 || r.ParentRunID != "" ||
 		r.Owner != session.Owner || r.SessionID != session.ID || r.DotID != session.DotID ||
 		session.AppID != "" || session.ParentSessionID != "" || api.IsSystemAgentID(session.AgentID) ||
 		(session.Kind != harness.Primary && session.Kind != harness.Task) || strings.HasPrefix(r.Owner.TenantID, "app.") ||
 		s.in.DrillBinding != "" || s.in.Participant != nil || s.c.InteropRestricted || s.delegatedInput() || s.inputSource() != "" {
-		return ""
+		return false
 	}
-	return r.ID
+	return true
 }
 
 // Bind predicted sequence numbers only when attempting the database commit.

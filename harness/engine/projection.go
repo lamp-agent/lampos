@@ -185,6 +185,9 @@ func (h *DynamicHarness) prepareModelInput(ctx context.Context, session harness.
 		},
 		PinTail: func(c context.Context) error {
 			tail = dynamicTail(c)
+			if progress, _ := c.Value(pageProgressKey{}).(*pageProgress); progress != nil && progress.remind {
+				notes = append(notes, providers.Message{Role: api.User, TrustLevel: api.TrustedSystem, ContinuesTurn: true, Parts: []providers.Part{{Text: pageReminder}}})
+			}
 			return nil
 		},
 		Speculate: func(context.Context) error {
