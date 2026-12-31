@@ -44,7 +44,7 @@ go run ./cmd/lamp-eval demo
 
 **Agent 会不会还没查库存就确认订单？** 用[分阶段工具评测](docs/CREATOR_EVAL.md#检查同一轮的工具调用顺序)离线验证。把查库存和查报价都设为 `stage: 1`，确认订单设为 `stage: 2`。如果模型没等两项结果就提出确认请求，即使最终回答正确，整题也会失败。
 
-[平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0042.md) · [SDK 兼容性](docs/SDK_COMPATIBILITY.md)
+[平台接入与验收](docs/AGENT_PLATFORM.zh-CN.md) · [独立业务服务端](examples/business-server/README.md) · [工具调用评测](docs/CREATOR_EVAL.md#用工具回执核对回答) · [注册 Lumi 和评测集](examples/lumi/README.md) · [SDK 与接口](sdk/README.md) · [升级现有数据库](docs/UPGRADE_0043.md) · [SDK 兼容性](docs/SDK_COMPATIBILITY.md)
 
 ---
 
@@ -87,7 +87,7 @@ go run ./cmd/lamp-eval demo
 
 ## 启动持久化工作台
 
-**已有数据库？** 请先核对 [0042 数据库升级指南](docs/UPGRADE_0042.md)。已经运行 0042 的环境升级到 v1.4 无需更改数据库结构。先升级所有工作进程，再发布含业务状态检查的题集。
+**已有数据库？** 先备份，按 [0043 升级指南](docs/UPGRADE_0043.md) 执行迁移。升级各服务后再启用新版灰度判定。用[订单账本示例](examples/order-ledger/README.md)检查回执丢失后退款、库存和通知是否正确。
 
 装好本机 Docker 和 Compose 2.24+ 后，Windows 用户可双击仓库根目录的 [LampOS.cmd](LampOS.cmd)，其他系统可执行 `pwsh -File ./LampOS.ps1 -Interactive`。默认启动独立的持久化演示。首次登录与本地 Ollama 配置见[个人版指南](docs/PERSONAL.md)。
 
@@ -110,7 +110,7 @@ docker compose exec lampd sed -n 's/^LAMP_PERSONAL_BOOTSTRAP_TOKEN=//p' /app/var
 
 - 使用本地 Ollama 时，关闭演示模式，将 `LAMP_CONFIG_FILE` 设为 `./deploy/configs/lamp.ollama.yaml`，确保容器能访问配置指定的模型。
 - 选择其他模型时，可在全新目录中用 Go 1.24+ 执行 `go run ./cmd/lampd init --provider anthropic`，跳过复制 `.env.example` 的步骤。命令会生成相互独立的签名和加密密钥、`.env`、用于持久化的 `lamp.compose.yaml` 和仅使用内存的 `lamp.local.yaml`。在 `.env` 填写对应的 API Key 后启动 Compose，使用文件里的登录票据。另支持 `gemini`、`openai`、`ollama` 和 `loopback`。
-- Compose 会在空数据卷中自动按序应用迁移。已有数据库请先备份并应用待执行[迁移](deploy/postgres/migrations/)，扩展窗口升级支持 `N-1 / N` 滚动兼容（`0041–0042`），检查点兼容见[检查点升级指南](docs/RUN_CHECKPOINTS.md)。
+- Compose 会在空数据卷中自动按序应用迁移。已有数据库请先备份并应用待执行[迁移](deploy/postgres/migrations/)，扩展窗口升级支持 `N-1 / N` 滚动兼容（`0042–0043`），检查点兼容见[检查点升级指南](docs/RUN_CHECKPOINTS.md)。
 - 可选的 `voice`、`tracing`、`search` Profile 仅按需编排对应外围服务，启用时在部署配置中填入服务端点与凭据即可。
 
 ### 无 Docker 的本地界面演示

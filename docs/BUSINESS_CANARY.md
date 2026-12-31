@@ -7,7 +7,7 @@ snapshot of the counts. Customer messages, live event payloads, tool output,
 participant IDs and room IDs stay out of the training cases and the
 architect's feedback input.
 
-Use the [PostgreSQL deployment](UPGRADE_0042.md) with a scheduler, a Runtime
+Use the [PostgreSQL deployment](UPGRADE_0043.md) with a scheduler, a Runtime
 and `lamp-evolved`. The app backend uses the Gateway under `/v1/agent-api`.
 The creator can use the same prefix with a personal bearer token or the
 authenticated `/bff/v1` routes in Evolution Lab.
@@ -301,7 +301,7 @@ If only briefing evidence is missing, it stops with
 `briefing_feedback_not_reproduced`. Check `diagnosis_summary` and
 publish new synthetic cases. The original votes stay consumed.
 
-Use the [schema upgrade guide](UPGRADE_0042.md). Upgrade all campaign
+Use the [schema upgrade guide](UPGRADE_0043.md). Upgrade all campaign
 readers, workers and rollout verifiers before restarting the scheduler. Existing campaigns keep their original rules.
 
 ## Verify business outcomes
@@ -311,7 +311,7 @@ in the pinned suite enables this gate for **every enrolled human conversation
 run in both arms** of a business canary. This includes ordinary questions
 in mixed suites. Personal trials and suites without a state check keep the
 previous rules. Deploy compatible readers and workers before publishing
-these cases. The 0042 schema stores receipts in the existing run journal.
+these cases. The application receipts stay in the run journal.
 
 Reconcile the order, inventory and notification records on the application
 server. Use the same app key, user and initiating human actor to send
@@ -340,11 +340,25 @@ candidate successes prevent promotion. A candidate `duplicate` or
 `unintended` triggers rollback on the next watchdog decision regardless of
 sample size or outstanding results. Rollback cannot reverse external effects.
 
-Use a bounded trial audience. Continuous admissions can keep `pending`
-positive indefinitely. Before the deadline, pause new submissions through
-the trial app and reconcile outstanding runs. Keep the app authorized and
-set a finite `max_canary_days`. [The end-to-end exercise](../deploy/tests/creator_outcomes.py)
-checks both promotion and rollback after a deliberate delay in reporting.
+### Finish a trial under continuous traffic
+
+When both groups meet the sample, quality and review requirements and
+only outstanding results prevent promotion, the watchdog closes enrollment.
+The campaign remains `CANARY_ACTIVE`. Check `trial.enrollment_closed_at`.
+New requests in every room go to the baseline outside the experiment.
+Already enrolled work keeps its version and can still change the decision.
+Send the original run IDs and keep the app authorized.
+
+Use `trial.deadline` to plan reconciliation. A positive `max_canary_days`
+bounds the whole trial from its start. A value of zero gives a closed
+cohort 24 hours to settle and leaves enrollment itself unbounded.
+At expiry an undecided trial rolls back. A late result can prevent
+promotion but cannot reopen enrollment.
+
+Run [the independent order ledger](../examples/order-ledger/README.md)
+with `make order-ledger-e2e` to check inventory, refunds and notifications
+after an interrupted request. The [continuous traffic test](../deploy/tests/creator_outcomes.py)
+checks both promotion and rollback after a delay in reporting.
 
 ## Compare negative ratings during a trial
 

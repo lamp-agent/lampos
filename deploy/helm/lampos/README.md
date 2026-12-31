@@ -12,7 +12,7 @@ and Edge devices run separately.
 1. Prepare an empty PostgreSQL 17 database with pgvector, or back up the
    existing database. Apply pending `deploy/postgres/migrations/*.up.sql` in
    lexical order using a migration administrator. See the
-   [0042 upgrade guide](../../../docs/UPGRADE_0042.md) and the
+   [0043 upgrade guide](../../../docs/UPGRADE_0043.md) and the
    [checkpoint upgrade procedure](../../../docs/RUN_CHECKPOINTS.md) before
    mixing worker versions. The chart never changes the database.
    For [business event briefings](../../../docs/RUN_CHECKPOINTS.md#business-event-briefings)

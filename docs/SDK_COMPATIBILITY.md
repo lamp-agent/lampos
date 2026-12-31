@@ -4,19 +4,18 @@ For a Gateway upgrade, check which clients can keep using `/v1/agent-api`
 and which features require a coordinated rollout. Use the LampOS source
 tag to identify an SDK build. The [Python package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/python/pyproject.toml)
 and [TypeScript package](https://github.com/lamp-agent/lampos/blob/v1.3.0/sdk/typescript/package.json)
-in LampOS v1.3.0 both declare version `1.0.0`. LampOS v1.4 targets
-version `1.1.0` for both SDKs. The checks use source from Git and do
-not require a package published to npm or PyPI.
+in LampOS v1.3.0 both declare version `1.0.0`. LampOS v1.4 includes
+SDK `1.1.0` and v1.5 includes `1.2.0`. The checks build source from Git.
 
 ## Compatibility matrix
 
 | Client source | Gateway | Coverage | Check |
 | --- | --- | --- | --- |
-| v1.3.0 Python | v1.4 release line | Personal, business and creator HTTP flows below | [Released SDK check](../sdk/test_compatibility.py) |
-| v1.3.0 TypeScript | v1.4 release line | Same three HTTP flows, built from the original lockfile | [Released SDK check](../sdk/test_compatibility.py) |
-| v1.4 Python and TypeScript | Same checkout | Shared OpenAPI requests and client tests against a local Gateway | [Contract suite](../sdk/test_contracts.py) |
-| v1.4 Python and TypeScript | Same checkout, split services and PostgreSQL | Evaluation jobs, application rotation, feedback and evolution | [Creator suite](../sdk/test_creator_stack.py) |
-| v1.4 Python and TypeScript | v1.3.0 | Keep new features disabled until the service upgrade finishes. | No automated gate |
+| v1.3.0 and v1.4.0 Python | Current checkout | Personal, business and creator HTTP flows below | [Released SDK check](../sdk/test_compatibility.py) |
+| v1.3.0 and v1.4.0 TypeScript | Current checkout | Same flows, built from each original lockfile | [Released SDK check](../sdk/test_compatibility.py) |
+| Current Python and TypeScript | Same checkout | Shared OpenAPI requests and client tests against a local Gateway | [Contract suite](../sdk/test_contracts.py) |
+| Current Python and TypeScript | Same checkout, split services and PostgreSQL | Evaluation jobs, application rotation, feedback and evolution | [Creator suite](../sdk/test_creator_stack.py) |
+| New clients | Older Gateway | Keep new features disabled until the service upgrade finishes. | No automated gate |
 
 ## What the released clients exercise
 
@@ -40,17 +39,18 @@ Use Git, Go from [go.mod](../go.mod), Python 3.12 and Node.js 24 with npm.
 From the repository root in a virtual environment, run
 
 ```sh
-git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0
+git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0 refs/tags/v1.4.0:refs/tags/v1.4.0
 python -m pip install -r sdk/requirements-test.txt
 python sdk/test_compatibility.py
 ```
 
-The fetch is optional if the tag is already local. The script verifies
-that `v1.3.0` resolves to [`1fbcafc7`](https://github.com/lamp-agent/lampos/commit/1fbcafc71d1d550d7f3a23c98175287e01350955).
+The fetch is optional if both tags are already local. The script verifies
+each tag against its pinned commit before running the archived code.
+Use `--baseline v1.4.0` to check just one release.
 It extracts both SDKs, their tests and fixtures to a temporary directory,
 runs Python without installed site packages and builds TypeScript with
 `npm ci` and the pinned compiler. It requires three passing HTTP tests per
-language. A missing or mismatched tag, a skipped scenario or a failed
+language per release. A missing or mismatched tag, a skipped scenario or a failed
 request fails the check. To test an existing local build, supply
 `--lampd /path/to/lampd`.
 

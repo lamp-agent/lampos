@@ -1,4 +1,4 @@
-"""Run the v1.3.0 clients and their HTTP tests against this checkout's Gateway."""
+"""Run released clients and their HTTP tests against this checkout's Gateway."""
 from __future__ import annotations
 
 import argparse
@@ -16,8 +16,10 @@ from test_contracts import ROOT, gateway
 
 
 # The package version alone cannot identify a released source tree.
-BASELINE = "v1.3.0"
-COMMIT = "1fbcafc71d1d550d7f3a23c98175287e01350955"
+BASELINES = {
+    "v1.3.0": "1fbcafc71d1d550d7f3a23c98175287e01350955",
+    "v1.4.0": "07f06767fc28c95d2889dd8121b53ea94947b6a1",
+}
 PYTHON_TESTS = (
     "tests.test_client.TestLamposClient.test_live_gateway",
     "tests.test_business.BusinessTests.test_business_gateway_and_signed_delivery",
@@ -30,15 +32,15 @@ NODE_TESTS = (
 )
 
 
-def extract_clients(work: Path) -> Path:
+def extract_clients(work: Path, tag_name: str, commit: str) -> Path:
     git = ["git", "--no-replace-objects"]
-    tag = subprocess.run([*git, "rev-parse", "--quiet", "--verify", f"refs/tags/{BASELINE}^{{commit}}"],
+    tag = subprocess.run([*git, "rev-parse", "--quiet", "--verify", f"refs/tags/{tag_name}^{{commit}}"],
                          cwd=ROOT, capture_output=True, text=True)
-    if tag.returncode or tag.stdout.strip() != COMMIT:
-        raise RuntimeError(f"Expected the {BASELINE} tag at {COMMIT}. Fetch release tags before running this check.")
+    if tag.returncode or tag.stdout.strip() != commit:
+        raise RuntimeError(f"Expected the {tag_name} tag at {commit}. Fetch release tags before running this check.")
     # The archived live tests also import their original JSON fixtures and
     # webhook receiver. Never combine them with files from the current SDK.
-    raw = subprocess.check_output([*git, "archive", "--format=tar", COMMIT, "--",
+    raw = subprocess.check_output([*git, "archive", "--format=tar", commit, "--",
                                    "sdk/python", "sdk/typescript", "sdk/contracts.json",
                                    "examples/business-sdk/receiver.py"], cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
@@ -74,27 +76,33 @@ def run_clients(sdk: Path, url: str, fixture: dict[str, str], env: dict[str, str
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lampd", type=Path, help="Gateway binary to test, defaults to building ./cmd/lampd")
+    parser.add_argument("--baseline", choices=BASELINES, help="Check one release. By default check all pinned tags.")
     args = parser.parse_args()
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LAMP_", "SDK_", "OTEL_")) and k not in ("NODE_PATH", "NODE_OPTIONS")}
     with tempfile.TemporaryDirectory(prefix="lampos-compat-") as directory:
         work = Path(directory)
-        sdk = extract_clients(work)
-        print(f"Testing released SDKs from {BASELINE} ({COMMIT})", flush=True)
-        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-        if not npm:
-            raise RuntimeError("Install Node.js and npm before running the SDK compatibility check")
-        ts = sdk / "typescript"
-        subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--include=dev"],
-                       cwd=ts, env=env, check=True, timeout=120)
-        subprocess.run(["node", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
-                       cwd=ts, env=env, check=True, timeout=90)
         binary = args.lampd
         if not binary:
             binary = work / ("lampd.exe" if os.name == "nt" else "lampd")
             subprocess.run(["go", "build", "-o", str(binary), "./cmd/lampd"], cwd=ROOT, check=True)
-        with gateway(work, binary.resolve()) as (url, fixture):
-            run_clients(sdk, url, fixture, env)
+        for tag_name, commit in BASELINES.items():
+            if args.baseline and args.baseline != tag_name:
+                continue
+            release = work / tag_name
+            release.mkdir()
+            sdk = extract_clients(release, tag_name, commit)
+            print(f"Testing released SDKs from {tag_name} ({commit})", flush=True)
+            npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+            if not npm:
+                raise RuntimeError("Install Node.js and npm before running the SDK compatibility check")
+            ts = sdk / "typescript"
+            subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--include=dev"],
+                           cwd=ts, env=env, check=True, timeout=120)
+            subprocess.run(["node", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
+                           cwd=ts, env=env, check=True, timeout=90)
+            with gateway(release, binary.resolve()) as (url, fixture):
+                run_clients(sdk, url, fixture, env)
 
 
 if __name__ == "__main__":

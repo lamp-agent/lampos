@@ -228,20 +228,21 @@ Content-Type: application/json
 
 含 `incorrect_briefing` 的新活动使用 `training_content_v4`。基线必须在训练题中出现应发、已发且正文未通过评分的试次。候选必须在对应复现题上三次整题通过。改为静默、修复别的题或只改善预算都不能替代。每道训练题和留出题的正文错误次数都不能上升。含简报决策错误但没有正文差评时沿用 `training_repairs_v3`，保留同批对话检查。只有对话问题需要复现时沿用 `training_checks_v2`。慢响应和未分类票计入建案总数，不增加复现要求。手动建案与升级前已建的活动沿用原规则。
 
-基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。升级请按 [0042 升级指南](UPGRADE_0042.md)执行，恢复调度前先确保所有消费者均支持新规则。
+基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。升级请按 [0043 升级指南](UPGRADE_0043.md)执行，恢复调度前先确保所有消费者均支持新规则。
 
 [多代演化](RSI_ITERATION.md)使用失败训练样本、可选纠正与往代修复和回退统计。标准答案与保留样本用于独立验收。相同候选不应反复占用评分预算。达到门槛后按授权进入审批或自动灰度。
 
 ### 业务灰度分别检查哪些门槛
 
-**业务结果验收**以活动锁定的题集为准。只要有一道题配置了 [`state_check`](CREATOR_EVAL.md#核对最终状态和副作用)，基线和候选两组所有入组的真人对话任务都要核对，包括普通问答。个人会话和没有这类题的活动沿用原规则。先升级 Gateway、Runtime、演化服务及其余读写端，再发布新题集。当前版本要求数据库升级至 [0042](UPGRADE_0042.md)，业务回执复用现有的任务日志。
+**业务结果验收**以活动锁定的题集为准。只要有一道题配置了 [`state_check`](CREATOR_EVAL.md#核对最终状态和副作用)，基线和候选两组所有入组的真人对话任务都要核对，包括普通问答。个人会话和没有这类题的活动沿用原规则。先升级 Gateway、Runtime、演化服务及其余读写端，再发布新题集。当前版本要求数据库升级至 [0043](UPGRADE_0043.md)，业务回执复用现有的任务日志。
 
 业务后端用原应用、用户和真人参与者身份，在活动进行中调用 `POST /v1/agent-api/runs/{run_id}/business-outcome`，只传 `{"outcome":"succeeded"}` 这样的最终结论。以订单、库存和通知记录为准，等结果确定再提交。首次写入和同值重试返回 204，改报其他结果返回 409。详见[双 SDK 示例](../sdk/README.md#check-the-final-state-and-count-side-effects)。
 
 - `COMPLETED` 可以上报自主完成 `succeeded`、失败 `failed`、重复执行 `duplicate`、非预期动作 `unintended` 或人工接手 `human_handoff`。只有自主完成计为成功。
 - 执行器领取后取消，或留下工具意图、派发或调用记录后中断，仍要核对，且只能报非成功结果。纯排队取消排除，无工具活动的失败和隔离自动计失败。
 - 从 `trial.outcomes.baseline` 和 `trial.outcomes.candidate` 查看五类结果及 `pending`。任一组有待核对任务或候选未取得一次自主成功，都不能晋升。候选出现重复或非预期动作，下次灰度判定直接回滚，即使样本数尚不足。回滚版本无法撤销已发出的通知或已完成的交易。
-- 持续进流量可能使 `pending` 长期无法归零。先用小范围业务应用试用，在截止前暂停向该试验应用提交新任务，结清存量回执，保留有限的 `max_canary_days`。撤销应用授权会终止活动。
+- 两组已结算的样本都达到晋升条件、仅剩在途结果时，系统停止纳入新请求。此时活动仍为 `CANARY_ACTIVE`，以 `trial.enrollment_closed_at` 为准。各房间的新请求都用基线，不再计入本次试验。已纳入的请求继续按原版本执行并接受回执。迟到的重复执行或非预期动作仍会使候选回滚。
+- `trial.deadline` 是决策截止时间。正数 `max_canary_days` 从试验开始计算。设为零时，停止纳入新请求后还有 24 小时，未达到样本门槛的试验仍可无限等待。生产环境建议设正数。详见[独立订单账本和重试演练](../examples/order-ledger/README.md)。
 
 [个人灰度](../evolution/storage/trial.go)生效且未过期时，创建者可以调用 `POST /agents/{agent_id}/evolution/{campaign_id}/start-trial` 创建或复用两个独立任务，分别试用基线和候选。该操作保留主会话，不自动发起推理。业务灰度拒绝这个入口，个人试用不能补足业务样本。业务新房间按稳定分桶分配，已有未分配房间在首次合格运行时固定到基线，仍有效的旧分配继续生效。设置 `max_canary_days` 后，到期仍无法作出决定会回滚。
 

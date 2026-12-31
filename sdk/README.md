@@ -118,7 +118,7 @@ The Python walkthrough runs end to end. A separate opt-in test submits two class
 
 - Reading a specific Agent version checks the current revision. A stale read returns 409. Publishing sends the expected revision in `If-Match`. A stale publication or app mutation returns 412.
 - Suite publication starts at expected version zero. Save a lowercase UUID per logical suite publication, evaluation job and evolution trigger. Reuse each UUID only for retries of its original request. Jobs pin the published Agent version and suite digest. Check `passed`, `failed`, `errors` and each case even when the job is `COMPLETED`.
-- Use a suite reference with an evolution trigger to reject intervening publications. Without an explicit reference the platform selects the latest eligible suite. A `trial.business_traffic` campaign uses actual human business runs. Do not invoke `start-trial` for those campaigns.
+- Use a suite reference with an evolution trigger to reject intervening publications. Without an explicit reference the platform selects the latest eligible suite. A `trial.business_traffic` campaign uses actual human business runs. Do not invoke `start-trial` for those campaigns. When `trial.enrollment_closed_at` appears, new requests run on the baseline outside the trial. Continue reporting earlier results until the decision. See [settlement and deadlines](../docs/BUSINESS_CANARY.md#finish-a-trial-under-continuous-traffic).
 - Creator credentials stay separate from runtime app credentials. The SDK generates app keys locally and transmits their SHA-256 digests. Secret values are available only on the newly created or rotated grant. Never log, serialize or embed the grant in a browser bundle.
 
 ## Recover an evaluation job

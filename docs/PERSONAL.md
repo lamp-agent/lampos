@@ -100,8 +100,9 @@ The project name is `lampos-personal-<profile>`. The default profile is
 encryption material. A fresh checkout
 with missing profile metadata refuses to replace passwords on existing
 volumes. Restore the matching file or choose another profile. Rebuilding
-images does not migrate an existing database. For a version 0030 or 0034 database,
-follow the [0042 upgrade guide](UPGRADE_0042.md) before starting this release.
+images does not migrate an existing database. For databases older than 0042, follow the
+[0042 upgrade guide](UPGRADE_0042.md) first. Then apply the
+[0043 migration](UPGRADE_0043.md) before starting this release.
 
 For a profile that used MinIO, keep its original configuration and volumes.
 The launcher accepts local media profiles only. Use a new profile name to try
