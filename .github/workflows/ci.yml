@@ -211,6 +211,7 @@ jobs:
         run: |
           go test -p 1 -race -count=1 -v ./computer/lifecycle ./computer/scheduler ./eval/storage ./evolution/storage ./harness/store ./harness/engine ./gateway ./internal/evalhost ./pkg/lifecycle \
             -run '^TestPostgres|^TestSharedTenantRateLimitAcrossTwoGateways$|^TestBrowserWorkflow|^TestBrowserEvolution|^TestSpeculativeHoldAcrossReplicas$|^TestSpeculativeNodePressure$|^TestDraftRecallPostgresValkeyAcrossReplicas$|^TestRunOutboxAtomicDeliveryAndDelegatedCorrelation$|^TestOutboxPostgres|^TestLongMemEvalPostgresValkey$|^TestNativePostgres|^TestNativePlatformBusinessAndPulsePostgres$|^TestSwarm|^TestValkeyRewindSameHeadLateFill$|^TestMissionOwnerFleetProjection$'
+          go test -race -count=1 -timeout 15m -v ./internal/evalhost -run '^TestLongHorizon$'
           go test -p 1 -race -count=1 -v ./scheduler/... ./harness/memory ./harness/quota ./gateway/preview
           go test -race -count=1 -v ./gateway -run '^(TestInteropMCPValkey|TestMCPValkey|TestPublicDrillAcrossReplicas|TestSharedDrill|TestEdgeDiscovery)'
           go test -race -count=1 -v ./pkg/compliance -run 'Cache|LiveStores'

@@ -154,6 +154,8 @@ Every entry in the [full benchmark scorecard](docs/BENCHMARKS.md) includes exact
 
 | Benchmark Category | Measured Result | Stack / Environment |
 |---|---|---|
+| [Long tasks](docs/LONG_HORIZON.md) | At 20, 50 and 100 steps, a scripted reader recovered 2/2 requested records after worker takeover, up from 0/2 with recency alone. Each run wrote progress once. | 2,048-token context estimate, fixed seed, three question types |
+| [One Agent or a swarm?](docs/SWARM_COMPARISON.md) | Both completed 36/36 dispatch trials. One Agent used 81 model steps, the swarm used 324. | Same scripted decisions, budgets and order records |
 | **Six optional live-model scenarios** | Inspect plan completion, delegation, approvals, memory, information flow, and forks. For local receipt checks, run `go test -run "^TestScenario" ./internal/evalhost`. | [Scenario guide](docs/BENCHMARKS.md) |
 | **Live Local LLM Suite (`qwen3.8:27b`)** | **`5 / 5 PASS`** · **`530.5 ms`** warm TTFT · **`94.7%`** prefix cache hit · autonomous `plan_write` → `plan_update` tool chaining | Real `lampd` + `lampos-sdk` + Ollama on RTX 4090 |
 | **Horizontal Scale & Delta Fan-Out** | **`64` concurrent session writers** on `6`-conn PG pool (`0` pinned connections) · **`100 -> 5` PG write txns (`95%` reduction)** · **`2.73 ms`** Valkey SSE wake latency | PostgreSQL 17.12 + Valkey 8.1.3 |

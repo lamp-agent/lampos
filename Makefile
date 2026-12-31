@@ -42,6 +42,11 @@ build-all:
 eval-smoke:
 	go run ./internal/buildtool eval-smoke
 
+.PHONY: long-horizon
+long-horizon:
+	go test -count=1 -timeout 15m -v -run '^Test(LongHorizon|DispatchComparison)$$' ./internal/evalhost
+	go test -count=1 -v -run '^TestPlan(ReceiptBatchCorrelation|RepairAcrossTakeover)$$' ./harness/engine
+
 evolution-e2e:
 	python3 deploy/tests/phase19_evolution.py
 

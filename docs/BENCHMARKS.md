@@ -2,6 +2,8 @@
 
 Choose the check that matches your question. The scenario suite exercises model behavior with local tools and stores. Infrastructure drills measure deployment behavior. Deterministic regression suites check a fixed set of expected outcomes.
 
+Run `make long-horizon` to compare [evidence retention across a worker change](LONG_HORIZON.md) and [one Agent with a swarm](SWARM_COMPARISON.md). Both use deterministic local tools. The reports distinguish scripted execution from optional model requests and check the operations recorded outside the conversation.
+
 ## 1. Six model scenarios
 
 Run all six scenarios locally with a scripted model and the same scoring rules as the live suite. No API key is needed.
