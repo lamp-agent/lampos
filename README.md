@@ -227,6 +227,8 @@ Gateway, Runtime and Realtime share the `lampos` image. The chart starts each ro
 
 Provision the database, per-role credentials, TLS, ServiceMonitor CRD and two configuration files in the [Helm deployment guide](deploy/helm/lampos/README.md). Use a packaged chart from the matching GitHub Release or select an image tag you have published.
 
+If your cluster cannot reach GHCR, [import the five OCI archives](deploy/OFFLINE_IMAGES.md) from the same release into your registry. Verify their checksums and pin the multi-platform image digests in `release.json`.
+
 ```bash
 helm upgrade --install lampos ./deploy/helm/lampos \
   --namespace lampos --create-namespace \

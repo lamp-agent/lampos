@@ -147,7 +147,11 @@ Add `-f image-pins.json` to the command below. Every enabled workload
 must have a digest when pinning. Leave `global.imageTag` empty. A private
 registry can use the same pins if it preserved the original indexes.
 
-If the cluster cannot pull the published images, you can build the five
+If the cluster cannot pull from GHCR, [transfer the five public OCI
+archives](../../OFFLINE_IMAGES.md) to your registry using the packaged
+digests. This keeps the original release indexes intact.
+
+For a custom build, you can also build the five
 images from the matching source tag in a clean checkout. Set `REGISTRY`
 to a registry and namespace where you have push access, for example
 `registry.example.com/agents`. Set `VERSION` to the chart version without

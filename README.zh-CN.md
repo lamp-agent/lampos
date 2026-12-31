@@ -181,6 +181,8 @@ CI 通过 [`internal/archtest`](internal/archtest/architecture_test.go) 强制�
 
 请先按 [Helm 部署指南](deploy/helm/lampos/README.md) 准备数据库、分角色凭据、TLS、ServiceMonitor CRD 与两份配置文件。推荐使用 GitHub Release 中与镜像配套的 Chart 包，或指定已发布的镜像版本。
 
+集群无法访问 GHCR 时，可将同一版本的[五个 OCI 离线镜像包](deploy/OFFLINE_IMAGES.md)导入内部仓库。先校验文件，再使用 `release.json` 里的多架构镜像摘要固定部署版本。
+
 ```bash
 helm upgrade --install lampos ./deploy/helm/lampos \
   --namespace lampos --create-namespace \
