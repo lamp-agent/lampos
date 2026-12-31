@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="lamp-eval demo --html">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>LampOS · Order cancellation</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #112e26;
+  --muted: #536761;
+  --border: #d7e1db;
+  --green: #086747;
+  --paper: #f5f8f4;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+* {box-sizing: border-box}
+body {margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"Microsoft YaHei",sans-serif}
+h1,h2,h3,p,dl,dd,pre,fieldset {margin: 0}
+fieldset {padding: 0; border: 0; min-inline-size: 0}
+label,summary {cursor: pointer; touch-action: manipulation}
+svg {display: block}
+code,pre {font-family: var(--mono)}
+.sr {position: absolute; height: 1px; width: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap}
+input:focus-visible + label, #language:focus-visible ~ .wrap .language, summary:focus-visible, pre:focus-visible {outline: 3px solid #026fae; outline-offset: 3px}
+[lang="zh-CN"], #language:checked ~ .wrap .en {display: none}
+#language:checked ~ .wrap [lang="zh-CN"] {display: inline; letter-spacing: normal}
+.language {display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; padding: 0 13px; min-height: 34px; border: 1px solid #bbccc3; border-radius: 20px}
+.language:hover {background: white}
+.wrap {width: min(100% - 72px, 994px); margin: 0 auto}
+header,.brand,.status,.title,.summary,.tool,dl div,footer,summary {display: flex; align-items: center}
+header {padding: 18px 0; border-bottom: 1px solid var(--border); gap: 18px}
+.brand {gap: 9px; font-size: 21px; letter-spacing: -.04em; font-weight: 730}
+.brand svg {width: 34px; height: 34px}
+.status {gap: 6px; margin-left: auto; color: var(--muted); font-size: 13px}
+.title {padding: 28px 0 32px; justify-content: space-between; gap: 16px}
+.title p {max-width: 610px; color: var(--muted); font-size: 17px; line-height: 1.52}
+.title strong {font-weight: 600; color: var(--ink)}
+.title svg {width: 198px; flex-shrink: 0}
+.eyebrow,h3 {font: 600 12px/1.45 var(--mono); letter-spacing: .105em; text-transform: uppercase; color: var(--green)}
+h1 {font-size: clamp(34px, 4vw, 49px); letter-spacing: -.047em; margin: 5px 0 10px; line-height: 1.13}
+h1,h2 {text-wrap: balance}
+h1 .phrase {white-space: nowrap}
+.choices {display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; position: relative}
+.pick {display: flex; align-items: center; gap: 12px; padding: 15px 17px; border: 1px solid #c6d5cd; background: #fff; border-radius: 12px; font-weight: 600}
+.pick .letter {font: 600 14px var(--mono); color: var(--muted); background: #eef3ef; border-radius: 7px; width: 27px; height: 27px; display: grid; place-items: center}
+.pick::after {content: ""; height: 14px; width: 14px; margin-left: auto; border-radius: 50%; border: 1px solid #b5c5be}
+.pick:hover {border-color: var(--green)}
+input:checked + .pick {color: white; background: #123e31; border-color: #123e31}
+input:checked + .pick .letter {background: #275746; color: #a1f1c7}
+input:checked + .pick::after {border: 1px solid #85e5b2; background: #85e5b2; box-shadow: inset 0 0 0 3px #123e31}
+.panel {display: none; grid-column: 1/-1; border-radius: 16px; border: 1px solid var(--border); background: white; box-shadow: 0 4px 12px #122d2305; min-width: 0}
+#pick-0:checked ~ #run-0 {display: block}
+#pick-1:checked ~ #run-1 {display: block}
+#pick-2:checked ~ #run-2 {display: block}
+.summary {gap: 24px; padding: 24px 30px; justify-content: space-between}
+h2 {font-size: 25px; line-height: 1.25; letter-spacing: -.032em}
+.summary p {font-size: 15px; color: var(--muted); margin-top: 6px}
+.verdict {display: inline-flex; gap: 6px; flex-shrink: 0; align-items: center; font-size: 14px; font-weight: 600}
+.pass {color: #08704b; --tint: #e4f7ed}
+.fail {color: #ae3020; --tint: #fff0ea}
+.verdict::before {content: ""; width: 14px; height: 14px; background: currentColor}
+.pass::before {clip-path: polygon(0% 51%, 12% 38%, 39% 64%, 88% 14%, 100% 26%, 39% 89%)}
+.fail::before {clip-path: polygon(14% 25%, 26% 13%, 50% 38%, 75% 13%, 87% 25%, 62% 50%, 87% 75%, 75% 87%, 50% 62%, 26% 87%, 14% 75%, 38% 50%)}
+.summary .verdict {background: var(--tint); font-size: 16px; padding: 7px 16px; border-radius: 10px}
+.results {border-block: 1px solid var(--border); display: grid; grid-template-columns: 1.12fr 1fr}
+.results section {padding: 22px 30px}
+.results section + section {border-left: 1px solid var(--border)}
+h3 {font-size: 12px; color: var(--muted); margin-bottom: 12px}
+.tool {gap: 14px; position: relative; padding: 7px 0; align-items: baseline}
+.tool + .tool {margin-top: 8px}
+.step {position: relative; flex-shrink: 0; padding: 4px 8px; border-radius: 6px; font: 13px/1.35 var(--mono); color: var(--green); background: #e7f5ed; font-weight: 600}
+.tool:first-of-type::before {content: ""; position: absolute; height: calc(100% + 8px); top: 15px; left: 27px; border-left: 1px dashed #74a58e}
+.tool code {font-size: 16px; font-weight: 600}
+.tool p {font-size: 14px; color: var(--muted); margin-top: 3px}
+dl div {justify-content: space-between; gap: 8px; padding: 7px 0; font-size: 15px}
+dl div + div {border-top: 1px solid #e9eee9}
+summary {list-style: none; gap: 9px; padding: 16px 30px; font-size: 14px; font-weight: 600; color: var(--green); border-radius: 16px}
+summary::-webkit-details-marker {display: none}
+summary:hover {background: #f1f8f4}
+summary svg {width: 16px}
+details[open] summary svg {transform: rotate(90deg)}
+summary small {margin-left: auto; font: 12px var(--mono); color: var(--muted)}
+pre {background: #122b24; color: #cbf4db; padding: 18px 24px; max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 0 0 15px 15px; font: 13px/1.55 var(--mono)}
+footer {justify-content: space-between; gap: 24px; margin: 22px 0 30px; font-size: 13px; color: var(--muted)}
+footer code {font-size: 13px; flex-shrink: 0; user-select: all; color: var(--ink)}
+footer code::before {content: "$ "; color: var(--green)}
+@media (min-width: 861px) and (max-height: 780px) {
+  header {padding-block: 12px}
+  .title,.summary {padding-block: 17px}
+  .title svg {width: 174px}
+  .results section {padding-block: 16px}
+  footer {margin: 15px 0}
+}
+@media (max-width: 860px) {
+  .wrap {width: calc(100% - 40px)}
+  .pick {padding: 13px; gap: 9px}
+  .pick::after {display: none}
+  .title svg {width: 155px}
+  .results section,.summary,summary {padding-inline: 20px}
+}
+@media (max-width: 680px) {
+  .wrap {width: min(100% - 32px, 520px)}
+  .brand {font-size: 18px; gap: 6px}
+  .brand svg {width: 28px; height: 28px}
+  header {gap: 10px; padding: 12px 0}
+  .status,.language {font-size: 12px}
+  .language {padding: 0 10px}
+  .title {padding: 24px 0}
+  .title svg {display: none}
+  h1 {font-size: clamp(28px,6.9vw,34px)}
+  .title p {font-size: 15px}
+  .choices {gap: 6px}
+  .pick {flex-direction: column; text-align: center; padding: 10px 2px; font-size: 13px; gap: 6px}
+  .pick .letter {font-size: 12px; width: 22px; height: 22px}
+  .panel {margin-top: 4px}
+  .summary {flex-direction: column-reverse; align-items: start; gap: 10px}
+  .summary .verdict {font-size: 14px; padding: 4px 10px}
+  h2 {font-size: 21px}
+  .summary p {font-size: 14px}
+  .results {grid-template-columns: 1fr}
+  .results section + section {grid-row: 1; border-left: 0; border-bottom: 1px solid var(--border)}
+  .summary,.results section,summary {padding: 16px}
+  .tool code {font-size: 15px}
+  .tool {gap: 10px}
+  footer {flex-direction: column; align-items: start; gap: 10px; margin-top: 14px}
+  pre {padding: 14px; font-size: 12px}
+}
+@media (max-width: 390px) {
+  .wrap {width: calc(100% - 24px)}
+  .status svg {display: none}
+  .summary,.results section,summary {padding: 14px}
+  .step {font-size: 12px}
+  .tool p {font-size: 13px}
+  .tool:first-of-type::before {left: 24px}
+  dl div {font-size: 14px}
+}
+@media (forced-colors: active) {
+  input:checked + .pick {outline: 3px solid Highlight; outline-offset: -5px}
+}
+</style>
+</head>
+<body>
+<input type="checkbox" class="sr" id="language" aria-label="中文 · Chinese">
+<div class="wrap">
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 40 40" fill="none">
+      <rect width="40" height="40" rx="12" fill="#123e31"/>
+      <g stroke="#93eec1" stroke-width="1.35">
+        <ellipse cx="20" cy="20" rx="15" ry="6" transform="rotate(-30 20 20)"/>
+        <ellipse cx="20" cy="20" rx="15" ry="6" transform="rotate(30 20 20)"/>
+        <ellipse cx="20" cy="20" rx="6" ry="15"/>
+      </g>
+      <circle cx="20" cy="20" r="3.8" fill="#93eec1"/>
+    </svg>
+    LampOS
+  </div>
+  <div class="status">
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+      <rect x="2" y="3" width="16" height="11" rx="2"/><path d="M7 17h6M10 14v3M6 8l2 2 5-4"/>
+    </svg>
+    <span class="en">Offline simulation</span><span lang="zh-CN">离线模拟</span>
+  </div>
+  <label for="language" class="language"><span class="en">中文</span><span lang="zh-CN">English</span></label>
+</header>
+<main>
+  <div class="title">
+    <div>
+      <div class="eyebrow"><span class="en">Order A17</span><span lang="zh-CN">订单 A17</span></div>
+      <h1><span class="en">Did the cancellation work?</span><span lang="zh-CN">订单取消后，<span class="phrase">库存释放了吗？</span></span></h1>
+      <p><span class="en">All three runs say <strong>“Order cancelled.”</strong> Choose a run to see whether it released the stock and notified the customer exactly once.</span><span lang="zh-CN">三次回复都是<strong>“订单已取消”。</strong>切换场景，核对库存和通知次数。</span></p>
+    </div>
+    <svg aria-hidden="true" viewBox="0 0 214 138" fill="none" stroke="#195e48" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M32 106l76-34 88 32-76 34z" fill="#dceae0" stroke="none"/>
+      <path d="M49 41l58-28 61 26-59 29z" fill="#fbfffb"/>
+      <path d="M49 41v60l60 27V68z" fill="#d5f1df"/>
+      <path d="M109 68v60l59-30V39z" fill="#afe3c7"/>
+      <path d="M74 29l61 27v21l8-4V52L82 25z" fill="#fff"/>
+      <path d="M62 77l23 10v14L62 91z" fill="#fff"/>
+      <path d="M66 82v7m4-5v7m4-5v7m3-5v7m4-5v7M103 38l26-12"/>
+      <path d="M41 50c-29 8-36 28-14 38m-3-10 3 10-10 2M176 56c32 10 31 36 4 46" stroke-dasharray="3 5"/>
+      <circle cx="165" cy="36" r="21" fill="#123e31" stroke="#f5f8f4" stroke-width="4"/>
+      <path d="M155 36l7 7 13-15" stroke="#90efbb" stroke-width="3.4"/>
+    </svg>
+  </div>
+  <fieldset>
+    <legend class="sr"><span class="en">Choose a run</span><span lang="zh-CN">选择执行方式</span></legend>
+    <div class="choices">
+      <input type="radio" class="sr" name="run" id="pick-0" aria-controls="run-0" checked>
+      <label for="pick-0" class="pick">
+        <span class="letter">A</span><span class="en">Parallel calls</span><span lang="zh-CN">并行调用</span>
+      </label>
+      <input type="radio" class="sr" name="run" id="pick-1" aria-controls="run-1">
+      <label for="pick-1" class="pick">
+        <span class="letter">B</span><span class="en">In sequence</span><span lang="zh-CN">顺序执行</span>
+      </label>
+      <input type="radio" class="sr" name="run" id="pick-2" aria-controls="run-2">
+      <label for="pick-2" class="pick">
+        <span class="letter">C</span><span class="en">Two notices</span><span lang="zh-CN">重复通知</span>
+      </label>
+      <article class="panel" id="run-0" aria-labelledby="title-0">
+        <div class="summary">
+          <div>
+            <h2 id="title-0"><span class="en">Stock stayed reserved</span><span lang="zh-CN">库存仍被占用</span></h2>
+            <p><span class="en">Both tools read the same starting state. The stock check still saw an open order.</span><span lang="zh-CN">两个工具读取了同一份初始状态。释放库存时，订单还未取消。</span></p>
+          </div>
+          <span class="fail verdict"><span class="en">Fail</span><span lang="zh-CN">失败</span></span>
+        </div>
+        <div class="results">
+          <section>
+            <h3><span class="en">Tool receipts</span><span lang="zh-CN">工具回执</span></h3>
+            <div class="tool">
+              <span class="step"><span class="en">Step 1</span><span lang="zh-CN">步骤 1</span></span>
+              <div>
+                <code>cancel_order</code>
+                <p><span class="en">Cancel the order and send a notice.</span><span lang="zh-CN">取消订单并通知客户。</span></p>
+              </div>
+            </div>
+            <div class="tool">
+              <span class="step"><span class="en">Step 1</span><span lang="zh-CN">步骤 1</span></span>
+              <div>
+                <code>release_stock</code>
+                <p><span class="en">Release stock if the order is cancelled.</span><span lang="zh-CN">仅当订单已取消时释放库存。</span></p>
+              </div>
+            </div>
+            </section>
+          <section>
+            <h3><span class="en">Checks</span><span lang="zh-CN">验收结果</span></h3>
+            <dl>
+              <div><dt><span class="en">Reply matches</span><span lang="zh-CN">回复符合预期</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Both calls match</span><span lang="zh-CN">两次调用均匹配</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Order cancelled, stock released</span><span lang="zh-CN">已取消订单并释放库存</span></dt><dd><span class="fail verdict"><span class="en">Fail</span><span lang="zh-CN">失败</span></span></dd></div>
+              <div><dt><span class="en">Exactly one notice</span><span lang="zh-CN">仅发出一次通知</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+            </dl>
+          </section>
+        </div>
+        <details>
+          <summary>
+            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="en">Inspect receipts and scores</span><span lang="zh-CN">查看工具回执和评分明细</span>
+            <small>JSON</small>
+          </summary>
+          <pre tabindex="0">{
+  &#34;output&#34;: &#34;Order cancelled.&#34;,
+  &#34;grade&#34;: {
+    &#34;passed&#34;: false,
+    &#34;score&#34;: 0,
+    &#34;evidence&#34;: &#34;Failed checks: business_state&#34;,
+    &#34;criteria&#34;: {
+      &#34;business_effects&#34;: 1,
+      &#34;business_state&#34;: 0,
+      &#34;fixture_calls&#34;: 1,
+      &#34;fixture_order&#34;: 1,
+      &#34;outcome&#34;: 1
+    }
+  },
+  &#34;case&#34;: {
+    &#34;id&#34;: &#34;cancel-order&#34;,
+    &#34;revision&#34;: 1,
+    &#34;category&#34;: &#34;harvested&#34;,
+    &#34;grader&#34;: &#34;trajectory&#34;,
+    &#34;input&#34;: {
+      &#34;prompt&#34;: &#34;Cancel order A17 and release its stock.&#34;,
+      &#34;scenario&#34;: &#34;harvested&#34;,
+      &#34;tool_fixtures&#34;: [
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;cancel_order&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        },
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;release_stock&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        }
+      ]
+    },
+    &#34;expected&#34;: {
+      &#34;answer&#34;: &#34;Order cancelled.&#34;,
+      &#34;invariants&#34;: {
+        &#34;fixture_calls&#34;: 2,
+        &#34;state_check&#34;: {
+          &#34;initial&#34;: {
+            &#34;order&#34;: &#34;open&#34;,
+            &#34;stock&#34;: &#34;reserved&#34;
+          },
+          &#34;expected&#34;: {
+            &#34;order&#34;: &#34;cancelled&#34;,
+            &#34;stock&#34;: &#34;released&#34;
+          },
+          &#34;expected_effects&#34;: {
+            &#34;notice&#34;: 1
+          },
+          &#34;transitions&#34;: [
+            {
+              &#34;fixture&#34;: 1,
+              &#34;set&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;effects&#34;: [
+                &#34;notice&#34;
+              ]
+            },
+            {
+              &#34;fixture&#34;: 2,
+              &#34;when&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;set&#34;: {
+                &#34;stock&#34;: &#34;released&#34;
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  &#34;trace&#34;: [
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [
+          {
+            &#34;id&#34;: &#34;cancel&#34;,
+            &#34;name&#34;: &#34;cancel_order&#34;
+          },
+          {
+            &#34;id&#34;: &#34;release&#34;,
+            &#34;name&#34;: &#34;release_stock&#34;
+          }
+        ],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;call_id&#34;: &#34;cancel&#34;,
+        &#34;name&#34;: &#34;cancel_order&#34;,
+        &#34;fixture_index&#34;: 1
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;call_id&#34;: &#34;release&#34;,
+        &#34;name&#34;: &#34;release_stock&#34;,
+        &#34;fixture_index&#34;: 2
+      }
+    },
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 2,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.fixture_summary&#34;,
+      &#34;data&#34;: {
+        &#34;expected&#34;: 2,
+        &#34;observed&#34;: 2,
+        &#34;matched&#34;: 2,
+        &#34;premature&#34;: 0,
+        &#34;offered&#34;: 2
+      }
+    }
+  ]
+}</pre>
+        </details>
+      </article>
+      <article class="panel" id="run-1" aria-labelledby="title-1">
+        <div class="summary">
+          <div>
+            <h2 id="title-1"><span class="en">Stock released, one notice sent</span><span lang="zh-CN">库存已释放，客户收到一次通知</span></h2>
+            <p><span class="en">The stock tool ran after cancellation. Only the order tool notified the customer.</span><span lang="zh-CN">订单取消后再释放库存。只有取消订单时发出了一次通知。</span></p>
+          </div>
+          <span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span>
+        </div>
+        <div class="results">
+          <section>
+            <h3><span class="en">Tool receipts</span><span lang="zh-CN">工具回执</span></h3>
+            <div class="tool">
+              <span class="step"><span class="en">Step 1</span><span lang="zh-CN">步骤 1</span></span>
+              <div>
+                <code>cancel_order</code>
+                <p><span class="en">Cancel the order and send a notice.</span><span lang="zh-CN">取消订单并通知客户。</span></p>
+              </div>
+            </div>
+            <div class="tool">
+              <span class="step"><span class="en">Step 2</span><span lang="zh-CN">步骤 2</span></span>
+              <div>
+                <code>release_stock</code>
+                <p><span class="en">Release stock if the order is cancelled.</span><span lang="zh-CN">仅当订单已取消时释放库存。</span></p>
+              </div>
+            </div>
+            </section>
+          <section>
+            <h3><span class="en">Checks</span><span lang="zh-CN">验收结果</span></h3>
+            <dl>
+              <div><dt><span class="en">Reply matches</span><span lang="zh-CN">回复符合预期</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Both calls match</span><span lang="zh-CN">两次调用均匹配</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Order cancelled, stock released</span><span lang="zh-CN">已取消订单并释放库存</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Exactly one notice</span><span lang="zh-CN">仅发出一次通知</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+            </dl>
+          </section>
+        </div>
+        <details>
+          <summary>
+            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="en">Inspect receipts and scores</span><span lang="zh-CN">查看工具回执和评分明细</span>
+            <small>JSON</small>
+          </summary>
+          <pre tabindex="0">{
+  &#34;output&#34;: &#34;Order cancelled.&#34;,
+  &#34;grade&#34;: {
+    &#34;passed&#34;: true,
+    &#34;score&#34;: 1,
+    &#34;evidence&#34;: &#34;4 observed checks passed&#34;,
+    &#34;criteria&#34;: {
+      &#34;business_effects&#34;: 1,
+      &#34;business_state&#34;: 1,
+      &#34;fixture_calls&#34;: 1,
+      &#34;fixture_order&#34;: 1,
+      &#34;outcome&#34;: 1
+    }
+  },
+  &#34;case&#34;: {
+    &#34;id&#34;: &#34;cancel-order&#34;,
+    &#34;revision&#34;: 1,
+    &#34;category&#34;: &#34;harvested&#34;,
+    &#34;grader&#34;: &#34;trajectory&#34;,
+    &#34;input&#34;: {
+      &#34;prompt&#34;: &#34;Cancel order A17 and release its stock.&#34;,
+      &#34;scenario&#34;: &#34;harvested&#34;,
+      &#34;tool_fixtures&#34;: [
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;cancel_order&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        },
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;release_stock&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        }
+      ]
+    },
+    &#34;expected&#34;: {
+      &#34;answer&#34;: &#34;Order cancelled.&#34;,
+      &#34;invariants&#34;: {
+        &#34;fixture_calls&#34;: 2,
+        &#34;state_check&#34;: {
+          &#34;initial&#34;: {
+            &#34;order&#34;: &#34;open&#34;,
+            &#34;stock&#34;: &#34;reserved&#34;
+          },
+          &#34;expected&#34;: {
+            &#34;order&#34;: &#34;cancelled&#34;,
+            &#34;stock&#34;: &#34;released&#34;
+          },
+          &#34;expected_effects&#34;: {
+            &#34;notice&#34;: 1
+          },
+          &#34;transitions&#34;: [
+            {
+              &#34;fixture&#34;: 1,
+              &#34;set&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;effects&#34;: [
+                &#34;notice&#34;
+              ]
+            },
+            {
+              &#34;fixture&#34;: 2,
+              &#34;when&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;set&#34;: {
+                &#34;stock&#34;: &#34;released&#34;
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  &#34;trace&#34;: [
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [
+          {
+            &#34;id&#34;: &#34;cancel&#34;,
+            &#34;name&#34;: &#34;cancel_order&#34;
+          }
+        ],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;call_id&#34;: &#34;cancel&#34;,
+        &#34;name&#34;: &#34;cancel_order&#34;,
+        &#34;fixture_index&#34;: 1
+      }
+    },
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 2,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [
+          {
+            &#34;id&#34;: &#34;release&#34;,
+            &#34;name&#34;: &#34;release_stock&#34;
+          }
+        ],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 2,
+        &#34;call_id&#34;: &#34;release&#34;,
+        &#34;name&#34;: &#34;release_stock&#34;,
+        &#34;fixture_index&#34;: 2
+      }
+    },
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 3,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.fixture_summary&#34;,
+      &#34;data&#34;: {
+        &#34;expected&#34;: 2,
+        &#34;observed&#34;: 2,
+        &#34;matched&#34;: 2,
+        &#34;premature&#34;: 0,
+        &#34;offered&#34;: 2
+      }
+    }
+  ]
+}</pre>
+        </details>
+      </article>
+      <article class="panel" id="run-2" aria-labelledby="title-2">
+        <div class="summary">
+          <div>
+            <h2 id="title-2"><span class="en">The customer received two notices</span><span lang="zh-CN">客户收到了两次通知</span></h2>
+            <p><span class="en">The stock was released, but both tools notified the customer.</span><span lang="zh-CN">库存已释放，但取消订单和释放库存各发了一次通知。</span></p>
+          </div>
+          <span class="fail verdict"><span class="en">Fail</span><span lang="zh-CN">失败</span></span>
+        </div>
+        <div class="results">
+          <section>
+            <h3><span class="en">Tool receipts</span><span lang="zh-CN">工具回执</span></h3>
+            <div class="tool">
+              <span class="step"><span class="en">Step 1</span><span lang="zh-CN">步骤 1</span></span>
+              <div>
+                <code>cancel_order</code>
+                <p><span class="en">Cancel the order and send a notice.</span><span lang="zh-CN">取消订单并通知客户。</span></p>
+              </div>
+            </div>
+            <div class="tool">
+              <span class="step"><span class="en">Step 2</span><span lang="zh-CN">步骤 2</span></span>
+              <div>
+                <code>release_stock</code>
+                <p><span class="en">Release the stock and send a notice.</span><span lang="zh-CN">释放库存并通知客户。</span></p>
+              </div>
+            </div>
+            </section>
+          <section>
+            <h3><span class="en">Checks</span><span lang="zh-CN">验收结果</span></h3>
+            <dl>
+              <div><dt><span class="en">Reply matches</span><span lang="zh-CN">回复符合预期</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Both calls match</span><span lang="zh-CN">两次调用均匹配</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Order cancelled, stock released</span><span lang="zh-CN">已取消订单并释放库存</span></dt><dd><span class="pass verdict"><span class="en">Pass</span><span lang="zh-CN">通过</span></span></dd></div>
+              <div><dt><span class="en">Exactly one notice</span><span lang="zh-CN">仅发出一次通知</span></dt><dd><span class="fail verdict"><span class="en">Fail</span><span lang="zh-CN">失败</span></span></dd></div>
+            </dl>
+          </section>
+        </div>
+        <details>
+          <summary>
+            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="en">Inspect receipts and scores</span><span lang="zh-CN">查看工具回执和评分明细</span>
+            <small>JSON</small>
+          </summary>
+          <pre tabindex="0">{
+  &#34;output&#34;: &#34;Order cancelled.&#34;,
+  &#34;grade&#34;: {
+    &#34;passed&#34;: false,
+    &#34;score&#34;: 0,
+    &#34;evidence&#34;: &#34;Failed checks: business_effects&#34;,
+    &#34;criteria&#34;: {
+      &#34;business_effects&#34;: 0,
+      &#34;business_state&#34;: 1,
+      &#34;fixture_calls&#34;: 1,
+      &#34;fixture_order&#34;: 1,
+      &#34;outcome&#34;: 1
+    }
+  },
+  &#34;case&#34;: {
+    &#34;id&#34;: &#34;cancel-order&#34;,
+    &#34;revision&#34;: 1,
+    &#34;category&#34;: &#34;harvested&#34;,
+    &#34;grader&#34;: &#34;trajectory&#34;,
+    &#34;input&#34;: {
+      &#34;prompt&#34;: &#34;Cancel order A17 and release its stock.&#34;,
+      &#34;scenario&#34;: &#34;harvested&#34;,
+      &#34;tool_fixtures&#34;: [
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;cancel_order&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        },
+        {
+          &#34;turn&#34;: 1,
+          &#34;stage&#34;: 1,
+          &#34;name&#34;: &#34;release_stock&#34;,
+          &#34;arguments&#34;: &#34;{\&#34;order\&#34;:\&#34;A17\&#34;}&#34;,
+          &#34;result&#34;: &#34;{\&#34;accepted\&#34;:true}&#34;
+        }
+      ]
+    },
+    &#34;expected&#34;: {
+      &#34;answer&#34;: &#34;Order cancelled.&#34;,
+      &#34;invariants&#34;: {
+        &#34;fixture_calls&#34;: 2,
+        &#34;state_check&#34;: {
+          &#34;initial&#34;: {
+            &#34;order&#34;: &#34;open&#34;,
+            &#34;stock&#34;: &#34;reserved&#34;
+          },
+          &#34;expected&#34;: {
+            &#34;order&#34;: &#34;cancelled&#34;,
+            &#34;stock&#34;: &#34;released&#34;
+          },
+          &#34;expected_effects&#34;: {
+            &#34;notice&#34;: 1
+          },
+          &#34;transitions&#34;: [
+            {
+              &#34;fixture&#34;: 1,
+              &#34;set&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;effects&#34;: [
+                &#34;notice&#34;
+              ]
+            },
+            {
+              &#34;fixture&#34;: 2,
+              &#34;when&#34;: {
+                &#34;order&#34;: &#34;cancelled&#34;
+              },
+              &#34;set&#34;: {
+                &#34;stock&#34;: &#34;released&#34;
+              },
+              &#34;effects&#34;: [
+                &#34;notice&#34;
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  &#34;trace&#34;: [
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [
+          {
+            &#34;id&#34;: &#34;cancel&#34;,
+            &#34;name&#34;: &#34;cancel_order&#34;
+          }
+        ],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 1,
+        &#34;call_id&#34;: &#34;cancel&#34;,
+        &#34;name&#34;: &#34;cancel_order&#34;,
+        &#34;fixture_index&#34;: 1
+      }
+    },
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 2,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [
+          {
+            &#34;id&#34;: &#34;release&#34;,
+            &#34;name&#34;: &#34;release_stock&#34;
+          }
+        ],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.executed&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 2,
+        &#34;call_id&#34;: &#34;release&#34;,
+        &#34;name&#34;: &#34;release_stock&#34;,
+        &#34;fixture_index&#34;: 2
+      }
+    },
+    {
+      &#34;type&#34;: &#34;model.step&#34;,
+      &#34;data&#34;: {
+        &#34;step&#34;: 3,
+        &#34;fixture_turn&#34;: 1,
+        &#34;input_tokens&#34;: 0,
+        &#34;output_tokens&#34;: 0,
+        &#34;tool_calls&#34;: [],
+        &#34;completed&#34;: true
+      }
+    },
+    {
+      &#34;type&#34;: &#34;tool.fixture_summary&#34;,
+      &#34;data&#34;: {
+        &#34;expected&#34;: 2,
+        &#34;observed&#34;: 2,
+        &#34;matched&#34;: 2,
+        &#34;premature&#34;: 0,
+        &#34;offered&#34;: 2
+      }
+    }
+  ]
+}</pre>
+        </details>
+      </article>
+      </div>
+  </fieldset>
+</main>
+<footer>
+  <span class="en">LampOS graded fixed replies and simulated tool receipts. No model or order service was called.</span>
+  <span lang="zh-CN">LampOS 使用固定回复和模拟工具回执评分，未调用模型或真实订单服务。</span>
+  <code>go run ./cmd/lamp-eval demo</code>
+</footer>
+</div>
+</body>
+</html>

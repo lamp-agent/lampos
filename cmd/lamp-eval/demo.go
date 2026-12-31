@@ -14,16 +14,53 @@ import (
 	"github.com/lamp-agent/lampos/eval/graders"
 )
 
+type cancellationRun struct {
+	Name                string
+	Parallel, Duplicate bool
+	Case                eval.Case
+	Result              eval.EpisodeResult
+	Grade               eval.Grade
+}
+
 func demoCommand(ctx context.Context, args []string, out, log io.Writer) error {
 	f := flags("demo", log)
+	html := f.Bool("html", false, "write a standalone, interactive HTML report to stdout")
 	f.Usage = func() {
-		fmt.Fprintln(log, "Usage: lamp-eval demo\nGrade three offline order cancellations using synthetic tool receipts.")
+		fmt.Fprintln(log, "Usage: lamp-eval demo [--html]\nGrade three offline order cancellations using synthetic tool receipts.")
+		f.PrintDefaults()
 	}
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return errors.New("demo takes no arguments")
+	}
+	runs := []cancellationRun{
+		{Name: "Both calls in parallel", Parallel: true},
+		{Name: "Cancel, then release"},
+		{Name: "Both tools send a notice", Duplicate: true},
+	}
+	for i := range runs {
+		run := &runs[i]
+		c, err := cancellationCase(run.Duplicate)
+		if err != nil {
+			return err
+		}
+		run.Case = c
+		run.Result = cancellationReceipts(run.Parallel)
+		run.Grade, err = (graders.TrajectoryInvariantGrader{}).GradeEpisode(ctx, c, run.Result)
+		if err != nil {
+			return fmt.Errorf("grade %s: %w", run.Name, err)
+		}
+		for _, name := range []string{"outcome", "fixture_calls", "business_state", "business_effects"} {
+			value, ok := run.Grade.Criteria[name]
+			if !ok || (value != 0 && value != 1) {
+				return fmt.Errorf("missing or invalid grade for %s", name)
+			}
+		}
+	}
+	if *html {
+		return writeDemoHTML(out, runs)
 	}
 	var report strings.Builder
 	fmt.Fprintln(&report, "LampOS  |  Order cancellation")
@@ -33,32 +70,11 @@ func demoCommand(ctx context.Context, args []string, out, log io.Writer) error {
 	fmt.Fprintln(&report)
 	const row = "%-29s %6s %6s %6s %10s %7s\n"
 	fmt.Fprintf(&report, row, "Scenario", "Reply", "Tools", "State", "One notice", "Overall")
-	for _, scenario := range []struct {
-		name                string
-		parallel, duplicate bool
-	}{
-		{"Both calls in parallel", true, false},
-		{"Cancel, then release", false, false},
-		{"Both tools send a notice", false, true},
-	} {
-		c, err := cancellationCase(scenario.duplicate)
-		if err != nil {
-			return err
-		}
-		result := cancellationReceipts(scenario.parallel)
-		grade, err := (graders.TrajectoryInvariantGrader{}).GradeEpisode(ctx, c, result)
-		if err != nil {
-			return fmt.Errorf("grade %s: %w", scenario.name, err)
-		}
-		var checks [4]string
-		for i, name := range []string{"outcome", "fixture_calls", "business_state", "business_effects"} {
-			value, ok := grade.Criteria[name]
-			if !ok || (value != 0 && value != 1) {
-				return fmt.Errorf("missing or invalid grade for %s", name)
-			}
-			checks[i] = demoVerdict(value == 1)
-		}
-		fmt.Fprintf(&report, row, scenario.name, checks[0], checks[1], checks[2], checks[3], demoVerdict(grade.Passed))
+	for _, run := range runs {
+		checks := run.Grade.Criteria
+		fmt.Fprintf(&report, row, run.Name, demoVerdict(checks["outcome"] == 1),
+			demoVerdict(checks["fixture_calls"] == 1), demoVerdict(checks["business_state"] == 1),
+			demoVerdict(checks["business_effects"] == 1), demoVerdict(run.Grade.Passed))
 	}
 	fmt.Fprintln(&report, "\nParallel calls see the original order, so the stock stays reserved.")
 	fmt.Fprintln(&report, "The last run uses the same sequence as the second, but the simulated stock service also sends a notice.")
