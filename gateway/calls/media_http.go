@@ -2,9 +2,12 @@ package calls
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -15,11 +18,18 @@ import (
 )
 
 type MediaQuery struct {
-	Scope artifacts.CallScope
-	URI   string
+	Scope    artifacts.CallScope
+	URI      string
+	EventSeq uint64 `json:"event_seq,omitempty"`
 }
 
 func (s Runtime) archivedCallMedia(ctx context.Context, q MediaQuery) (string, []byte, error) {
+	if s.AuthorizeMedia == nil || s.Repo == nil {
+		return "", nil, api.ErrForbidden
+	}
+	if err := s.AuthorizeMedia(ctx, q.Scope.Owner, q.Scope.SessionID); err != nil {
+		return "", nil, err
+	}
 	reader, ok := s.Artifacts.(artifacts.CallStore)
 	if !ok {
 		return "", nil, contracts.ErrNotFound
@@ -28,7 +38,35 @@ func (s Runtime) archivedCallMedia(ctx context.Context, q MediaQuery) (string, [
 	if errors.Is(err, artifacts.ErrNotFound) {
 		return "", nil, contracts.ErrNotFound
 	}
+	if err == nil && q.EventSeq > 0 {
+		err = s.selectedTurn(ctx, q, ref.MIME)
+	}
 	return ref.MIME, raw, err
+}
+
+// A user-selected download must still refer to a visible, committed turn
+// on this exact session. A fork does not inherit the parent's media access.
+func (s Runtime) selectedTurn(ctx context.Context, q MediaQuery, mime string) error {
+	scope := q.Scope
+	rows, err := s.Repo.History(ctx, scope.Owner, scope.SessionID, q.EventSeq-1, 1)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return contracts.ErrNotFound
+	}
+	e := rows[0]
+	if e.Seq != q.EventSeq || e.SourceSessionID != "" || e.Owner != scope.Owner ||
+		e.SessionID != scope.SessionID || e.Role != scope.Role || e.Call == nil ||
+		e.Call.CallID != scope.CallID || e.Call.TurnID != scope.TurnID {
+		return contracts.ErrNotFound
+	}
+	for _, item := range e.Media {
+		if item.URI == q.URI && item.MIME == mime {
+			return s.AuthorizeMedia(ctx, scope.Owner, scope.SessionID)
+		}
+	}
+	return contracts.ErrNotFound
 }
 
 // The internal binary reply prefixes a one-byte media type to the immutable
@@ -93,12 +131,26 @@ func ReadMedia(ctx context.Context, b *internalrpc.Client, q MediaQuery) (string
 }
 
 func (s Runtime) ServeMedia(w http.ResponseWriter, r *http.Request, o api.Scope, client *internalrpc.Client) {
-	values := r.URL.Query()
+	values, parseErr := url.ParseQuery(r.URL.RawQuery)
+	for _, key := range []string{"session_id", "turn_id", "role", "uri"} {
+		if parseErr != nil || len(values[key]) != 1 {
+			s.Fail(w, api.ErrInvalid)
+			return
+		}
+	}
 	q := MediaQuery{Scope: artifacts.CallScope{Owner: o, SessionID: values.Get("session_id"), CallID: r.PathValue("call_id"),
 		TurnID: values.Get("turn_id"), Role: api.Role(values.Get("role"))}, URI: values.Get("uri")}
 	if err := q.Scope.Validate(); err != nil || len(q.URI) > 80 || q.URI == "" {
 		s.Fail(w, api.ErrInvalid)
 		return
+	}
+	if values.Has("event_seq") {
+		n, e := strconv.ParseUint(values.Get("event_seq"), 10, 63)
+		if e != nil || n == 0 || len(values["event_seq"]) != 1 {
+			s.Fail(w, api.ErrInvalid)
+			return
+		}
+		q.EventSeq = n
 	}
 	var mime string
 	var raw []byte
@@ -111,6 +163,21 @@ func (s Runtime) ServeMedia(w http.ResponseWriter, r *http.Request, o api.Scope,
 	if err != nil {
 		s.Fail(w, err)
 		return
+	}
+	if r.Context().Err() != nil {
+		s.Fail(w, api.ErrForbidden)
+		return
+	}
+	if q.EventSeq > 0 {
+		id, _ := api.ParseArtifactURI(q.URI)
+		name, ok := api.DownloadName(id, mime)
+		if !ok {
+			s.Fail(w, api.ErrInvalid)
+			return
+		}
+		sum := sha256.Sum256(raw)
+		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+		w.Header().Set("X-Lamp-Artifact-SHA256", hex.EncodeToString(sum[:]))
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))

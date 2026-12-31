@@ -14,10 +14,11 @@ type scopedID struct {
 }
 
 type memory struct {
-	mu        sync.RWMutex
-	objects   map[string][]byte
-	refs      map[scopedID]Record
-	generated map[scopedID]struct{ request, id string }
+	mu            sync.RWMutex
+	objects       map[string][]byte
+	refs          map[scopedID]Record
+	generated     map[scopedID]struct{ request, id string }
+	mediaReceipts map[scopedID]bool
 }
 
 // NewMemory creates an isolated, owner- and session-namespaced test fixture.
@@ -74,6 +75,7 @@ func (m *memory) Register(ctx context.Context, owner api.Scope, session string, 
 	if g, ok := GenerationFromContext(ctx); ok {
 		if m.generated == nil {
 			m.generated = make(map[scopedID]struct{ request, id string })
+			m.mediaReceipts = make(map[scopedID]bool)
 		}
 		k := scopedID{owner, session, g.OperationHash}
 		v := struct{ request, id string }{g.RequestHash, rec.ID}
@@ -81,9 +83,16 @@ func (m *memory) Register(ctx context.Context, owner api.Scope, session string, 
 			return api.ErrConflict
 		}
 		m.generated[k] = v
+		m.mediaReceipts[key] = true
 	}
 	m.refs[key] = rec
 	return nil
+}
+
+func (m *memory) HasMediaReceipt(ctx context.Context, o api.Scope, sid, id string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.mediaReceipts[scopedID{o, sid, id}], ctx.Err()
 }
 
 func (m *memory) GenerationID(ctx context.Context, o api.Scope, sid string, g Generation) (string, error) {

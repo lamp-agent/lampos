@@ -203,6 +203,7 @@ func (d *deployment) open(ctx context.Context) (*Server, error) {
 		"/sessions/{sid}", "/sessions/{sid}/messages", "/sessions/{sid}/events", "/sessions/{sid}/runs",
 		"/sessions/{sid}/steer", "/sessions/{sid}/queue", "/sessions/{sid}/queue/{item}", "/sessions/{sid}/queue/{item}/promote-to-steer",
 		"/sessions/{sid}/artifacts", "/sessions/{sid}/artifacts/{id}", "/sessions/{sid}/artifacts/{id}/access", "/sessions/{sid}/artifacts/{id}/content",
+		"/sessions/{sid}/artifacts/{id}/download",
 		"/runs/{id}", "/runs/{id}/cancel", "/runs/{id}/respond", "/runs/{id}/hitl",
 		"/media/upload", "/subsessions", "/system/Capabilities", "/eval/runs", "/eval/runs/{id}", "/eval/suites", "/eval/harvest",
 		"/computer", "/computer/pause", "/computer/wake", "/computer/reset", "/me/computer/view", "/me/computer/takeover",

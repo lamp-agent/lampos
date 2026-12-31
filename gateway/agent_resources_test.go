@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -19,6 +20,44 @@ import (
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/store"
 )
+
+type revokeDuringDownload struct {
+	*artifacts.Repository
+	revoke func()
+}
+
+func (r revokeDuringDownload) DownloadPart(ctx context.Context, o api.Scope, sid, id string, offset int64) (artifacts.Reference, []byte, error) {
+	ref, part, err := r.Repository.DownloadPart(ctx, o, sid, id, offset)
+	r.revoke()
+	return ref, part, err
+}
+
+func TestDownloadRechecksGrantAfterFinalRead(t *testing.T) {
+	ctx := t.Context()
+	o := api.Scope{TenantID: "files", UserID: "owner"}
+	db := store.NewMemory()
+	_, session, err := db.EnsureDot(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := artifacts.NewMemoryWithSessions(db)
+	ref, err := repo.Put(ctx, o, session.ID, "text/csv", []byte("sensitive,content\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{repo: db, agents: db.AgentRegistry(), access: &access{keys: []credentials{{o, sha256.Sum256([]byte("owner"))}}},
+		artifacts: revokeDuringDownload{repo, func() {
+			db.AgentRegistry().BindSessionReader(func(api.Scope, string, string) bool { return false })
+		}},
+	}
+	mux := http.NewServeMux()
+	s.mountAgentResources(mux)
+	path := "/v1/agent-api/sessions/" + session.ID + "/artifacts/" + ref.ID + "/download"
+	out := requestAPI(t, mux, "GET", path, "owner", "", "", 403)
+	if strings.Contains(out.Body.String(), "sensitive") || out.Header().Get("Content-Disposition") != "" {
+		t.Fatal("download outlived the current grant")
+	}
+}
 
 func TestAgentResourceSplitScopeExpiryAndRange(t *testing.T) {
 	ctx := t.Context()
@@ -48,7 +87,7 @@ func TestAgentResourceSplitScopeExpiryAndRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := strings.Repeat("r", 32)
-	runtime := &service{roles: Roles{Harness: true}, repo: m, runs: m, artifacts: repo, internalToken: key}
+	runtime := &service{roles: Roles{Harness: true}, repo: m, agents: m.AgentRegistry(), runs: m, artifacts: repo, internalToken: key}
 	rmux := http.NewServeMux()
 	runtime.mountBrain(rmux)
 	rpc := httptest.NewServer(rmux)
@@ -110,6 +149,17 @@ func TestAgentResourceSplitScopeExpiryAndRange(t *testing.T) {
 	// A swarm report stored in its parent can be opened only through that session.
 	siblingPath := strings.Replace(path, session.ID, sibling.ID, 1)
 	get(siblingPath+"/access", "owner", "", 404)
+	get(siblingPath+"/download", "owner", "", 404)
+	get(path+"/download", "foreign", "", 404)
+	get(path+"/download", "", "", 401)
+	get(path+"/download", "owner", "bytes=0-4", 400)
+	get(path+"/download?ticket=ignored", "owner", "", 400)
+	w := get(path+"/download", "owner", "", 200)
+	if w.Body.String() != pdf || w.Header().Get("Content-Type") != "application/pdf" ||
+		w.Header().Get("Content-Disposition") != "attachment; filename=LampOS-"+ref.ID+".pdf" ||
+		w.Header().Get("X-Lamp-Artifact-SHA256") != ref.SHA256 || w.Header().Get("Location") != "" {
+		t.Fatal("owner attachment", w.Header())
+	}
 	get(path, "", "", 401)
 	get(path, "foreign", "", 404)
 	meta := get(path, "owner", "", 200)
@@ -163,6 +213,27 @@ func TestAgentResourceSplitScopeExpiryAndRange(t *testing.T) {
 	if !bytes.Contains(body, original) || bytes.Contains(body, []byte("truncated")) {
 		t.Fatal("offloaded result was not expanded")
 	}
+	get(base+"/artifacts/"+offload.ID+"/download", "owner", "", 404)
+	// A screenshot and a generated image can have the same stored MIME.
+	// Only a generation receipt makes the image eligible for delivery.
+	image := bytes.Repeat([]byte{10, 20, 30}, api.MaxDownloadPart)
+	screen, err := repo.Put(ctx, owner, session.ID, "image/png", image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := base + "/artifacts/" + screen.ID + "/download"
+	get(file, "owner", "", 404)
+	g := artifacts.Generation{OperationHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64)}
+	if _, err := repo.Put(artifacts.WithGeneration(ctx, g), owner, session.ID, "image/png", image); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(file, "owner", "", 200); !bytes.Equal(w.Body.Bytes(), image) || w.Header().Get("X-Lamp-Artifact-SHA256") != screen.SHA256 {
+		t.Fatal("multi-part media download", w.Header())
+	}
+	// A card hydrated when the installation was valid grants no read after
+	// the registry stops recognizing the session assignment.
+	m.AgentRegistry().BindSessionReader(func(api.Scope, string, string) bool { return false })
+	get(file, "owner", "", 403)
 }
 
 func TestAgentResourcePostgresMinIO(t *testing.T) {

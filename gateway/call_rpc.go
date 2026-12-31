@@ -17,7 +17,8 @@ import (
 func (s *service) callRuntime() calls.Runtime {
 	rt := calls.Runtime{
 		Repo: s.repo, Kernel: s.kernel, Artifacts: s.artifacts, GuardOrgRole: s.guardOrgRole,
-		Admission: s.admission, Compact: s.compactCall,
+		AuthorizeMedia: s.authorizeOwnerFile,
+		Admission:      s.admission, Compact: s.compactCall,
 		Failure: func(err error) *internalrpc.Failure {
 			return (*internalrpc.Failure)(runtimeFailure(err))
 		},
@@ -58,6 +59,11 @@ func (s *service) rpcReadCallMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) readCallMedia(w http.ResponseWriter, r *http.Request, o api.Scope) {
+	if d := authorizationDeadline(r.Context()); !d.IsZero() {
+		ctx, cancel := context.WithDeadline(r.Context(), d)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	var client *internalrpc.Client
 	if s.brain != nil && !s.roles.Harness {
 		client = s.brain.Client

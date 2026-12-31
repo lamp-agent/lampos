@@ -13,6 +13,7 @@ import (
 
 	"github.com/lamp-agent/lampos/api"
 	"github.com/lamp-agent/lampos/gateway/calls"
+	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/engine"
 	"github.com/lamp-agent/lampos/harness/store"
@@ -22,8 +23,13 @@ import (
 func TestCallMediaPlayedAudioAndSplitRead(t *testing.T) {
 	ctx := t.Context()
 	o := api.Scope{TenantID: "one", UserID: "alex"}
-	repo := artifacts.NewMemory()
-	m := calls.NewMedia(o, "s", "c", providers.Voice, true, repo)
+	sessions := store.NewMemory()
+	_, room, err := sessions.EnsureDot(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := artifacts.NewMemoryWithSessions(sessions)
+	m := calls.NewMedia(o, room.ID, "c", providers.Voice, true, repo)
 	pcm := bytes.Repeat([]byte{0, 23}, 24000)
 	if err := m.Observe(providers.RealtimeEvent{Kind: providers.AudioChunk, TurnID: "a", Data: pcm}); err != nil {
 		t.Fatal(err)
@@ -34,7 +40,7 @@ func TestCallMediaPlayedAudioAndSplitRead(t *testing.T) {
 		t.Fatal(refs, err)
 	}
 	token := strings.Repeat("x", 32)
-	rt := &service{roles: Roles{Harness: true}, artifacts: repo, internalToken: token}
+	rt := &service{roles: Roles{Harness: true}, repo: sessions, agents: sessions.AgentRegistry(), artifacts: repo, internalToken: token}
 	mux := http.NewServeMux()
 	rt.mountBrain(mux)
 	server := httptest.NewServer(mux)
@@ -44,8 +50,11 @@ func TestCallMediaPlayedAudioAndSplitRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	edge := &service{brain: brain}
-	get := func(owner api.Scope, callID string) *httptest.ResponseRecorder {
-		values := url.Values{"uri": {refs[0].URI}, "session_id": {"s"}, "turn_id": {"a"}, "role": {"assistant"}}
+	get := func(owner api.Scope, callID string, extra ...string) *httptest.ResponseRecorder {
+		values := url.Values{"uri": {refs[0].URI}, "session_id": {room.ID}, "turn_id": {"a"}, "role": {"assistant"}}
+		for i := 0; i < len(extra); i += 2 {
+			values.Set(extra[i], extra[i+1])
+		}
 		req := httptest.NewRequest("GET", "/v1/realtime/calls/"+callID+"/media?"+values.Encode(), nil)
 		req.SetPathValue("call_id", callID)
 		out := httptest.NewRecorder()
@@ -61,6 +70,38 @@ func TestCallMediaPlayedAudioAndSplitRead(t *testing.T) {
 	}
 	if leaked := get(o, "other"); leaked.Code != 404 {
 		t.Fatal("call guard", leaked.Code)
+	}
+	if got := get(o, "c", "event_seq", "1"); got.Code != 404 {
+		t.Fatal("uncommitted recording was downloadable", got.Code)
+	}
+	e, err := sessions.AppendEvent(ctx, harness.SessionEvent{
+		Owner: o, ID: newUUID(), SessionID: room.ID, DotID: room.DotID, Role: api.Assistant,
+		Modality: api.AudioCall, Text: "Heard prefix.", Media: refs,
+		Call: &harness.CallTurn{CallID: "c", TurnID: "a"},
+	}, room.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := fmt.Sprint(e.Seq)
+	saved := get(o, "c", "event_seq", seq)
+	if saved.Code != 200 || !bytes.Equal(saved.Body.Bytes(), out.Body.Bytes()) ||
+		saved.Header().Get("X-Lamp-Artifact-SHA256") == "" || !strings.HasSuffix(saved.Header().Get("Content-Disposition"), ".wav") {
+		t.Fatal("saved turn", saved.Code, saved.Header())
+	}
+	for _, test := range [][]string{{"event_seq", fmt.Sprint(e.Seq + 1)}, {"turn_id", "next"}, {"role", "user"}} {
+		if got := get(o, "c", "event_seq", seq, test[0], test[1]); got.Code != 404 {
+			t.Fatal("wrong event binding", test, got.Code)
+		}
+	}
+	if got := get(o, "c", "event_seq", "0"); got.Code != 400 {
+		t.Fatal("ignored event selector", got.Code)
+	}
+	sessions.AgentRegistry().BindSessionReader(func(api.Scope, string, string) bool { return false })
+	if got := get(o, "c", "event_seq", seq); got.Code != 403 {
+		t.Fatal("download survived grant loss", got.Code)
+	}
+	if got := get(o, "c"); got.Code != 403 {
+		t.Fatal("preview survived grant loss", got.Code)
 	}
 }
 

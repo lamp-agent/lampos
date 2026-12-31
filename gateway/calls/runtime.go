@@ -15,6 +15,7 @@ import (
 type Repository interface {
 	harness.AgentMemoryStore
 	Get(context.Context, api.Scope, string) (harness.Session, error)
+	History(context.Context, api.Scope, string, uint64, int) ([]harness.SessionEvent, error)
 	AppendEvent(context.Context, harness.SessionEvent, uint64) (harness.SessionEvent, error)
 	BeginJobMutation(context.Context, api.Scope, string, string) error
 	FinishJobMutation(context.Context, api.Scope, string, string) error
@@ -28,11 +29,12 @@ type Kernel interface {
 // Runtime handles call RPCs after the gateway has verified the calling service.
 // The runtime resolves the session and checks its current grants on each request.
 type Runtime struct {
-	Repo         Repository
-	Kernel       Kernel
-	Artifacts    artifacts.Store
-	GuardOrgRole func(context.Context, api.Scope, string) error
-	HybridSearch func(context.Context, harness.Session, bool, memory.Query) ([]harness.Memory, error)
+	Repo           Repository
+	Kernel         Kernel
+	Artifacts      artifacts.Store
+	GuardOrgRole   func(context.Context, api.Scope, string) error
+	AuthorizeMedia func(context.Context, api.Scope, string) error
+	HybridSearch   func(context.Context, harness.Session, bool, memory.Query) ([]harness.Memory, error)
 
 	Admission engine.SessionWriteAdmission
 	Compact   func(context.Context, harness.Session, engine.HarnessProfile) error

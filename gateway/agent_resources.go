@@ -136,6 +136,7 @@ func (s *service) mountAgentResources(m *http.ServeMux) {
 		}))
 	}
 	m.HandleFunc("GET "+base+"artifacts/{ref}/content", s.serveArtifact)
+	m.HandleFunc("GET "+base+"artifacts/{ref}/download", s.authenticated(s.downloadArtifact))
 }
 func (s *service) agentResource(ctx context.Context, q resourceQuery) (resourceReply, error) {
 	if q.Owner.Validate() != nil || !resourceKey.MatchString(q.Session) || !resourceKey.MatchString(q.ID) || q.Action == "result" && !resourceKey.MatchString(q.Run) {
@@ -203,6 +204,26 @@ func (s *service) localAgentResource(ctx context.Context, q resourceQuery) (reso
 	var out resourceReply
 	if err := s.authorizeArtifact(ctx, q.artifactScope); err != nil {
 		return out, err
+	}
+	if q.Action == "download" {
+		if err := s.authorizeOwnerFile(ctx, q.Owner, q.Session); err != nil {
+			return out, err
+		}
+		src, ok := s.artifacts.(interface {
+			DownloadPart(context.Context, api.Scope, string, string, int64) (artifacts.Reference, []byte, error)
+		})
+		if !ok {
+			return out, errWorkbenchUnavailable
+		}
+		var err error
+		out.Reference, out.Bytes, err = src.DownloadPart(ctx, q.Owner, q.Session, q.ID, q.Offset)
+		// A slow final object read may have outlived its initial grant.
+		if err == nil && q.Offset+int64(len(out.Bytes)) == out.Reference.Size {
+			if err = s.authorizeOwnerFile(ctx, q.Owner, q.Session); err != nil {
+				return resourceReply{}, err
+			}
+		}
+		return out, resourceErr(err)
 	}
 	if q.Action == "result" {
 		store, ok := s.runs.(interface {

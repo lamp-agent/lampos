@@ -16,7 +16,7 @@ import (
 func gatewayFaultCode(code string) bool {
 	switch code {
 	case "agent_revision_changed", "app_revision_changed", "app_revision_required", "application_signer_unavailable",
-		"artifact_publication_busy", "artifact_too_large", "artifact_type_mismatch",
+		"artifact_download_busy", "artifact_publication_busy", "artifact_too_large", "artifact_type_mismatch",
 		"authentication_required", "authorization_expired", "cache_fallback_limited", "call_registry_unavailable", "call_unavailable",
 		"chaos_on_real_user_forbidden", "computer_unavailable", "conflict", "desktop_signing_unavailable", "draining",
 		"eval_unavailable", "evolution_not_found", "evolution_operation_id_required", "evolution_unavailable", "file_not_found",

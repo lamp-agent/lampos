@@ -140,6 +140,20 @@ func recordGeneration(ctx context.Context, tx *sql.Tx, sid, id string) error {
 	return nil
 }
 
+func (p *Postgres) HasMediaReceipt(ctx context.Context, o api.Scope, sid, id string) (bool, error) {
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err = pgSession(ctx, tx, o, sid, ""); err != nil {
+		return false, err
+	}
+	var ok bool
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM media_generation_receipts WHERE session_id=$1 AND artifact_id=$2)", sid, id).Scan(&ok)
+	return ok, err
+}
+
 func (p *Postgres) GenerationID(ctx context.Context, o api.Scope, sid string, g artifacts.Generation) (string, error) {
 	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

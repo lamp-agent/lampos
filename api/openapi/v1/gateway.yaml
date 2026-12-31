@@ -148,6 +148,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1access'
   '/v1/agent-api/sessions/{session_id}/artifacts/{artifact_id}/content':
     $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1content'
+  '/v1/agent-api/sessions/{session_id}/artifacts/{artifact_id}/download':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1download'
   '/v1/agent-api/sessions/{session_id}/tool-results/{call_id}':
     $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1tool-results~1%7Bcall_id%7D'
   # The legacy /v1 endpoints keep their operation IDs. Give the namespaced
@@ -1257,15 +1259,19 @@ paths:
     get:
       operationId: downloadCallMedia
       x-implementation: phase-5
-      description: Resolve media from this owner's recorded call turn. Use the canonical media URI returned in history.
+      description: Resolve media from this owner's recorded call turn. Supply the visible event sequence to download a named attachment with its SHA-256 digest.
       parameters:
         - {in: query, name: session_id, required: true, schema: {type: string, format: uuid}}
         - {in: query, name: turn_id, required: true, schema: {type: string}}
         - {in: query, name: role, required: true, schema: {enum: [user, assistant]}}
         - {in: query, name: uri, required: true, schema: {type: string}}
+        - {in: query, name: event_seq, description: The selected history event's seq_no for an explicit download., schema: {type: integer, minimum: 1}}
       responses:
         '200':
           description: Authorized call artifact
+          headers:
+            Content-Disposition: {description: Included for an explicit download., schema: {type: string}}
+            X-Lamp-Artifact-SHA256: {description: Included for an explicit download., schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
           content:
             audio/wav: {schema: {type: string, format: binary}}
             image/jpeg: {schema: {type: string, format: binary}}

@@ -260,6 +260,8 @@ paths:
     $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1access'
   '/sessions/{session_id}/artifacts/{artifact_id}/content':
     $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1content'
+  '/sessions/{session_id}/artifacts/{artifact_id}/download':
+    $ref: './agent-api.yaml#/paths/~1sessions~1%7Bsession_id%7D~1artifacts~1%7Bartifact_id%7D~1download'
   '/auth/passwordless':
     $ref: './gateway.yaml#/paths/~1v1~1auth~1passwordless'
   '/auth/token':

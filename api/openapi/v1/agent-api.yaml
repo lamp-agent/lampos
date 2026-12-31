@@ -2056,6 +2056,26 @@ paths:
                   url: {type: string, format: uri-reference}
                   expires_at: {type: string, format: date-time}
         default: {$ref: '#/components/responses/Error'}
+  '/sessions/{session_id}/artifacts/{artifact_id}/download':
+    parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
+    get:
+      operationId: downloadOwnedSessionArtifact
+      security: [{bearer: []}]
+      description: |
+        Download one published document (PDF, CSV, XLSX or ZIP) or generated media
+        file as its signed-in owner. Each part requires the current session and
+        Agent grant. The response streams up to 128 MiB without an object URL.
+        Range and preview tickets are unsupported. Discard incomplete responses.
+      responses:
+        '200':
+          description: Immutable bytes with the stored media type and a safe filename.
+          headers:
+            Content-Disposition: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, minimum: 1, maximum: 134217728}}
+            X-Lamp-Artifact-SHA256: {schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+          content:
+            '*/*': {schema: {type: string, format: binary}}
+        default: {$ref: '#/components/responses/Error'}
   '/sessions/{session_id}/artifacts/{artifact_id}/content':
     parameters: [{$ref: '#/components/parameters/Session'}, {$ref: '#/components/parameters/Artifact'}]
     get:

@@ -217,8 +217,42 @@ func (r *Repository) BytesRange(ctx context.Context, o api.Scope, session, id st
 	if err != nil {
 		return nil, err
 	}
-	if offset < 0 || length <= 0 || length > 256<<10 || offset > rec.Size || length > rec.Size-offset {
+	return r.readPart(ctx, rec, offset, length)
+}
+
+func (r *Repository) readPart(ctx context.Context, rec Record, offset, length int64) ([]byte, error) {
+	if offset < 0 || length <= 0 || length > api.MaxDownloadPart || offset > rec.Size || length > rec.Size-offset {
 		return nil, api.ErrInvalid
 	}
 	return r.blobs.GetRange(ctx, rec.ObjectKey, offset, length)
+}
+
+// DownloadPart permits published documents and generated media. A valid
+// PNG is insufficient evidence because desktop snapshots also live here.
+// Call recordings have a separate turn- and role-bound access path.
+func (r *Repository) DownloadPart(ctx context.Context, o api.Scope, session, id string, offset int64) (Reference, []byte, error) {
+	rec, err := r.Inspect(ctx, o, session, id)
+	if err != nil {
+		return Reference{}, nil, err
+	}
+	if _, ok := api.DownloadName(id, rec.MIME); !ok || rec.Size <= 0 || rec.Size > api.MaxDownloadBytes {
+		return Reference{}, nil, ErrNotFound
+	}
+	if strings.HasPrefix(rec.MIME, "image/") || strings.HasPrefix(rec.MIME, "audio/") || strings.HasPrefix(rec.MIME, "video/") {
+		src, ok := r.metadata.(interface {
+			HasMediaReceipt(context.Context, api.Scope, string, string) (bool, error)
+		})
+		if !ok {
+			return Reference{}, nil, ErrNotFound
+		}
+		registered, err := src.HasMediaReceipt(ctx, o, session, id)
+		if err != nil {
+			return Reference{}, nil, err
+		}
+		if !registered {
+			return Reference{}, nil, ErrNotFound
+		}
+	}
+	data, err := r.readPart(ctx, rec, offset, min(api.MaxDownloadPart, rec.Size-offset))
+	return rec.Reference, data, err
 }
