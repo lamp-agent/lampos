@@ -113,6 +113,32 @@ class SoakTest(unittest.TestCase):
         details = verify(rechain(rows), allow_short=True, status=True)
         self.assertEqual(details["per_tenant"]["quiet"]["max_window_p99_ms"], 9)
         self.assertEqual(details["sampled_peak"]["pg_clients"], 15)
+        self.assertIsNone(details["resource_comparison"])
+
+    def test_resource_comparison_uses_disjoint_blocks_after_warmup(self):
+        row = json.loads(diagnostic().splitlines()[2])
+        stats = report.WindowStats()
+        for i in range(1, 49):
+            row["batch"] = i
+            row["sampled_peak"]["runtime_rss_bytes"] = 100_000
+            row["final_sample"]["runtime_rss_bytes"] = 90_000 if i <= 12 or i == 19 else i * 100
+            row["valkey"]["used_memory"] = 100 - i
+            if i == 25:
+                del row["valkey"]["used_memory"]
+            stats.observe(row)
+            if i < 36:
+                self.assertIsNone(stats.resource_comparison())
+            if i == 36:
+                comparison = stats.resource_comparison()
+                self.assertEqual(comparison["recent_windows"], [25, 36])
+                self.assertNotIn("valkey_used_bytes", comparison["medians"])
+        self.assertEqual((len(stats.early), len(stats.recent)), (12, 12))
+        comparison = stats.resource_comparison()
+        self.assertEqual(comparison["early_windows"], [13, 24])
+        self.assertEqual(comparison["recent_windows"], [37, 48])
+        self.assertEqual(comparison["medians"]["runtime_rss_bytes"],
+                         dict(early=1900, recent=4250, change=2350))
+        self.assertEqual(comparison["medians"]["valkey_used_bytes"]["change"], -24)
 
     def test_only_full_duration_qualifies(self):
         self.assertEqual(report.FULL_SECONDS, 259200)

@@ -1,11 +1,13 @@
 """Verify one complete LampOS Runtime soak report, streaming one JSON object at a time."""
 
 import argparse
+from collections import deque
 import hashlib
 import json
 import math
 import re
 import secrets
+from statistics import median
 import sys
 import time
 
@@ -248,12 +250,17 @@ class Journal:
 class WindowStats:
     """A bounded view of accepted windows. Never feeds the qualification decision."""
 
+    # Twelve five-minute windows cover one hour on the reference profile.
+    BLOCK = 12
+
     def __init__(self):
         self.per_tenant = {}
         self.worker_calls = {}
         self.peaks = {}
         self.storage = {}
         self.cpu_seconds = self.wal_bytes = 0
+        self.early = []
+        self.recent = deque(maxlen=self.BLOCK)
 
     def observe(self, row):
         if row["kind"] == "stack":
@@ -279,10 +286,37 @@ class WindowStats:
         self.cpu_seconds += row["service_cpu_s"]
         self.wal_bytes += row["wal_bytes"]
 
+        # Compare end-of-window gauges after warm-up, independently of peaks.
+        if row["batch"] > self.BLOCK:
+            sample = {k: row["final_sample"][k] for k in (
+                "gateway_rss_bytes", "runtime_rss_bytes", "scheduler_rss_bytes", "runner_rss_bytes",
+                "pg_clients", "queued", "outbox")}
+            sample["database_bytes"] = row["database_bytes"]
+            if "used_memory" in row["valkey"]:
+                sample["valkey_used_bytes"] = row["valkey"]["used_memory"]
+            require(all(map(integer, sample.values())), "invalid end-of-window sample")
+            block = self.early if len(self.early) < self.BLOCK else self.recent
+            block.append((row["batch"], sample))
+
+    def resource_comparison(self):
+        if len(self.recent) < self.BLOCK:
+            return None
+        early, recent = self.early, self.recent
+        metrics = {}
+        for key in early[0][1]:
+            if any(key not in sample for _, sample in (*early, *recent)):
+                continue
+            before = median(s[key] for _, s in early)
+            after = median(s[key] for _, s in recent)
+            metrics[key] = dict(early=before, recent=after, change=after - before)
+        return dict(early_windows=[early[0][0], early[-1][0]],
+                    recent_windows=[recent[0][0], recent[-1][0]], medians=metrics)
+
     def snapshot(self, proof):
         return dict(complete=proof.next_kind is None, next_record=proof.next_kind,
                     expected_windows=proof.batches, replicas=proof.replicas, slo_ms=proof.c["slo_ms"],
                     per_tenant=self.per_tenant, per_worker_model_calls=self.worker_calls,
+                    resource_comparison=self.resource_comparison(),
                     sampled_peak=self.peaks, database=self.storage, sampled_wal_bytes=self.wal_bytes,
                     sampled_service_cpu_s=round(self.cpu_seconds, 3))
 

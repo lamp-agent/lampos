@@ -103,6 +103,12 @@ Only a completed measurement with its final audit and summary can qualify. Use `
 
 The report shows the lowest fraction within the time objective and the highest window P99 for each tenant. A maximum of window P99s is different from a percentile of all requests. Worker calls are totals, and resource peaks are maxima across observed samples. The CPU and WAL counters sum the sampled intervals within each window. They exclude setup and can miss work between samples.
 
+### Check resource growth
+
+After 36 complete windows, `--status` includes `resource_comparison`. It skips the first 12 windows to let services warm up. It compares the median final sample in windows 13–24 with the median in the last 12 windows. Each block spans an hour on the five-minute profile. The output gives both inclusive ranges and the change from the earlier block. Shorter reports show `null`. Valkey usage is included when every sample in both blocks records it.
+
+Read the combined Runtime RSS alongside the Gateway, Scheduler and load generator. Check pending work and PostgreSQL clients before attributing growth to a process. The storage readings come from the corresponding window checks. PostgreSQL keeps the full history and Valkey retains quota records. Their storage can grow even when application memory is steady. A persistent increase in RSS warrants a profile under the same load. RSS alone cannot establish a leak. These comparisons have no effect on qualification.
+
 ### What a pass means
 
 - [The sender](../deploy/tests/runtime_capacity_soak.py) assigns every slot from one monotonic origin. It sends the next window while checking the previous window's callbacks and SQL rows. Boundaries never wait for an earlier reply. Pending receipts and verification work have finite limits. Exceeding them fails the run.
