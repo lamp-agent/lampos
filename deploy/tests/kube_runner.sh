@@ -20,8 +20,15 @@ cleanup() {
   if ((status != 0)); then
     printf 'Failed during %s (exit %d)\n' "$stage" "$status" | tee -a /dev/fd/3
   fi
+  # Go removes directory write bits when extracting dependencies. Restore
+  # them only inside this run's private module cache before unlinking files.
+  local modules="$lab/home/go/pkg/mod"
+  if [[ -d $modules ]]; then
+    find "$modules" -type d ! -perm -u+w -exec chmod u+w -- {} +
+  fi
   printf '```\n' >&3
   rm -rf -- "$lab"
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
