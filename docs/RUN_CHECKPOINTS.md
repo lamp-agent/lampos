@@ -20,6 +20,9 @@ process already running. See the [0043 rollout](UPGRADE_0043.md) for the
 order in which to replace workers during canary settlement. During the
 [0044 rollout](UPGRADE_0044.md), keep new calendar subscriptions and signed
 workflow alerts off until the entire fleet understands their inputs.
+The [0045 history index](UPGRADE_0045.md) supports 0044 and 0045
+processes. Drain the old offline workers before allowing a replacement of
+generated guidance. This upgrade keeps the existing checkpoint format.
 
 For a compatible database, the original reader still rejects unknown
 checkpoint fields. Upgrade readers first.

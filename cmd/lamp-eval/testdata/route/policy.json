@@ -1,0 +1,28 @@
+{
+  "evidence_kind": "synthetic",
+  "max_trial_cost_usd": 0.0025,
+  "candidates": [
+    {
+      "variant": "compact",
+      "to_tier": "economy"
+    },
+    {
+      "variant": "strong",
+      "to_tier": "frontier"
+    }
+  ],
+  "prices": {
+    "example-current": {
+      "input_usd_per_million": 16,
+      "output_usd_per_million": 20
+    },
+    "example-compact": {
+      "input_usd_per_million": 12,
+      "output_usd_per_million": 20
+    },
+    "example-strong": {
+      "input_usd_per_million": 17,
+      "output_usd_per_million": 20
+    }
+  }
+}

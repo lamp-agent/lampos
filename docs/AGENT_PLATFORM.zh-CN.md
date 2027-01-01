@@ -31,7 +31,7 @@ flowchart LR
 
 ## 跑通一个自己的 Agent
 
-已有数据时先读 [0044 升级手册](UPGRADE_0044.md)。新实例使用 PostgreSQL 17 与 pgvector、Valkey 及对象存储。Windows 个人演示启动器会启用内嵌演化服务。普通 Compose 在启动前设置 `LAMP_EMBED_EVOLUTION=1`。拆分部署需要同时运行 Gateway、Runtime、Scheduler、`lamp-evolved`，浏览器另需 `lamp-app`。在提供商配置中核对对话、`eval.judge` 和 `evolution.architect` 路由。
+已有数据时先读 [0045 升级手册](UPGRADE_0045.md)。新实例使用 PostgreSQL 17 与 pgvector、Valkey 及对象存储。Windows 个人演示启动器会启用内嵌演化服务。普通 Compose 在启动前设置 `LAMP_EMBED_EVOLUTION=1`。拆分部署需要同时运行 Gateway、Runtime、Scheduler、`lamp-evolved`，浏览器另需 `lamp-app`。在提供商配置中核对对话、`eval.judge` 和 `evolution.architect` 路由。
 
 1. 在 **Agent Hub → Create an agent** 使用客服分类示例。初次选择私有可见性，不授予业务工具。发布后记下 Agent ID 和版本。
 2. 在 **Quality Studio** 发布对应的测试集。参加灰度至少需要两组不同输入。对话按首问和有序追问分组，[事件题](CREATOR_EVAL.md#测试该不该提醒)按订阅指令与规范化事件对象分组。改题号、改标签或重复粘贴相同输入无法产生独立保留集。对话题把用户会看到的正确结果放入 `answer`，只把允许交给演化器的改进意见放入 `correction`。要同时检查漏报和误报，请分别加入应提醒和应静默的合成事件。
@@ -228,13 +228,13 @@ Content-Type: application/json
 
 含 `incorrect_briefing` 的新活动使用 `training_content_v4`。基线必须在训练题中出现应发、已发且正文未通过评分的试次。候选必须在对应复现题上三次整题通过。改为静默、修复别的题或只改善预算都不能替代。每道训练题和留出题的正文错误次数都不能上升。含简报决策错误但没有正文差评时沿用 `training_repairs_v3`，保留同批对话检查。只有对话问题需要复现时沿用 `training_checks_v2`。慢响应和未分类票计入建案总数，不增加复现要求。手动建案与升级前已建的活动沿用原规则。
 
-基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。升级请按 [0044 升级指南](UPGRADE_0044.md)执行，恢复调度前先确保所有消费者均支持新规则。
+基线未复现全部所需类别时，系统在生成候选前以 `REJECTED` 结束。缺少对话证据时原因为 `business_feedback_not_reproduced`，只缺简报证据时为 `briefing_feedback_not_reproduced`。按 `diagnosis_summary` 补充独立合成题并发布新版套件。已消费的票不会重新触发建案。升级请按 [0045 升级指南](UPGRADE_0045.md)执行，恢复调度前先确保所有消费者均支持新规则。
 
 [多代演化](RSI_ITERATION.md)使用失败训练样本、可选纠正与往代修复和回退统计。标准答案与保留样本用于独立验收。相同候选不应反复占用评分预算。达到门槛后按授权进入审批或自动灰度。
 
 ### 业务灰度分别检查哪些门槛
 
-**业务结果验收**以活动锁定的题集为准。只要有一道题配置了 [`state_check`](CREATOR_EVAL.md#核对最终状态和副作用)，基线和候选两组所有入组的真人对话任务都要核对，包括普通问答。个人会话和没有这类题的活动沿用原规则。先升级 Gateway、Runtime、演化服务及其余读写端，再发布新题集。当前版本要求数据库升级至 [0044](UPGRADE_0044.md)，业务回执复用现有的任务日志。
+**业务结果验收**以活动锁定的题集为准。只要有一道题配置了 [`state_check`](CREATOR_EVAL.md#核对最终状态和副作用)，基线和候选两组所有入组的真人对话任务都要核对，包括普通问答。个人会话和没有这类题的活动沿用原规则。先升级 Gateway、Runtime、演化服务及其余读写端，再发布新题集。当前版本要求数据库升级至 [0045](UPGRADE_0045.md)，业务回执复用现有的任务日志。
 
 业务后端用原应用、用户和真人参与者身份，在活动进行中调用 `POST /v1/agent-api/runs/{run_id}/business-outcome`，只传 `{"outcome":"succeeded"}` 这样的最终结论。以订单、库存和通知记录为准，等结果确定再提交。首次写入和同值重试返回 204，改报其他结果返回 409。详见[双 SDK 示例](../sdk/README.md#check-the-final-state-and-count-side-effects)。
 

@@ -72,6 +72,10 @@ from .types import (
     CreateMemoryEvidenceRequest,
     EvidenceAnchor,
     EvolutionCampaign,
+    EvolutionHistory,
+    EvolutionHistoryArm,
+    EvolutionHistoryCandidate,
+    EvolutionHistoryPair,
     EvolutionTrial,
     FeedbackReason,
     InboxActionResponse,
@@ -152,6 +156,10 @@ __all__ = [
     "EventContextMode",
     "EvidenceAnchor",
     "EvolutionCampaign",
+    "EvolutionHistory",
+    "EvolutionHistoryArm",
+    "EvolutionHistoryCandidate",
+    "EvolutionHistoryPair",
     "EvolutionPolicy",
     "EvolutionTrial",
     "ExternalReceipt",
@@ -183,4 +191,4 @@ __all__ = [
     "compare_event_metrics",
     "verify_business_webhook",
 ]
-__version__ = "1.5.0"
+__version__ = "1.6.0"

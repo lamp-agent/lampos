@@ -225,6 +225,12 @@ func (s *Postgres) Decide(ctx context.Context, o api.Scope, agent, id, action st
 	if _, err = s.switchRollout(ctx, tx, c, action); err != nil {
 		return c, err
 	}
+	// An idempotent retry after a watchdog decision must not relabel it.
+	if action == "rollback" && c.Status == wire.CanaryActive {
+		if err = checked(tx.ExecContext(ctx, "UPDATE evolution_campaigns SET reason=$2 WHERE id=$1 AND status='ROLLED_BACK'", c.ID, manualRollback)); err != nil {
+			return c, err
+		}
+	}
 	c, err = get(ctx, tx, d.user, agent, id, false, false)
 	if err != nil {
 		return c, err

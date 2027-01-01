@@ -108,6 +108,12 @@ func routeVariant(r eval.RunResult, name string) *eval.VariantResult {
 // trial order have no bearing on this decision. A single lost passing trial
 // anywhere in the compared matrix overrides gains on the selected workload.
 func ReviewRoute(a, b eval.RunResult, q RouteSelection) RouteReview {
+	return reviewRoute(a, b, q, nil)
+}
+
+// Validate report identities on the original matrix. A policy experiment
+// narrows the trial set before inspecting any grades or performance data.
+func reviewRoute(a, b eval.RunResult, q RouteSelection, subset func(eval.VariantResult) eval.VariantResult) RouteReview {
 	r := RouteReview{Decision: InsufficientRoute, Limits: RouteReviewLimits()}
 	if !validRouteName(q.Workload) || eval.IsSecurityTrack(q.Workload) || !validRouteName(q.Role) || !validRouteName(q.Baseline) || !validRouteName(q.Candidate) {
 		r.Reason = "invalid_selection"
@@ -133,7 +139,11 @@ func ReviewRoute(a, b eval.RunResult, q RouteSelection) RouteReview {
 	}
 	e := RouteEvidence{AgentTarget: a.AgentTarget, Suite: a.Suite, DatasetSHA256: a.DatasetSHA256, Mode: a.Mode, K: a.K,
 		Baseline: RouteArm{RunID: a.ID, Model: l.Variant.Model}, Candidate: RouteArm{RunID: b.ID, Model: h.Variant.Model}}
-	failedControl, reason := e.pair(*l, *h, q, r.Limits)
+	left, right := *l, *h
+	if subset != nil {
+		left, right = subset(left), subset(right)
+	}
+	failedControl, reason := e.pair(left, right, q, r.Limits)
 	if reason != "" {
 		r.Reason = reason
 		return r

@@ -82,6 +82,10 @@ func newUpgradeProbe(t *testing.T, start int) upgradeProbe {
 		}
 		body, err := os.ReadFile(matches[0])
 		check(err)
+		var before int
+		if refusal != "" {
+			check(db.QueryRowContext(ctx, "SELECT version FROM lamp_schema_version WHERE id=1").Scan(&before))
+		}
 		if len(pendingWrite) != 0 {
 			err = downgradeBehindWriter(t, db, body, pendingWrite[0])
 		} else {
@@ -91,7 +95,7 @@ func newUpgradeProbe(t *testing.T, start int) upgradeProbe {
 			if err == nil || !strings.Contains(err.Error(), refusal) {
 				t.Fatalf("expected %q, got %v", refusal, err)
 			}
-			gate(version)
+			gate(before)
 			return
 		}
 		check(err)

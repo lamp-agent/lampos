@@ -160,6 +160,19 @@ func (s *Postgres) verifyAgentSuite(ctx context.Context, tx *sql.Tx, c wire.Camp
 			return api.ErrConflict
 		}
 		q.ToolReplayPolicy = s.toolReplayPolicy
+		q.Generated, err = promotedGuidance(ctx, tx, uid, c.AgentID, c.BaselineVersion, blueprint)
+		if err != nil {
+			return err
+		}
+		// The public campaign projection omits blueprints. Bind the selected
+		// tool catalog to the immutable child at each score and rollout gate.
+		if err = tx.QueryRowContext(ctx, `SELECT `+blueprintExpr+` FROM agent_versions v
+ WHERE v.agent_id=$1 AND v.version=$2 AND v.parent_version=$3`, c.AgentID, version, c.BaselineVersion).Scan(&q.Candidate); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return api.ErrConflict
+			}
+			return err
+		}
 	} else if c.ToolReplayPolicy != "" {
 		return api.ErrConflict
 	}

@@ -37,6 +37,12 @@ func TestSchemaCompatibilityWindow(t *testing.T) {
 		{42, 44, 42, true, false},
 		{43, 44, 44, true, false},
 		{44, 44, 43, false, false},
+		{44, 45, 44, true, true},
+		{45, 45, 44, true, true},
+		{45, 44, 43, true, false},
+		{43, 45, 43, true, false},
+		{44, 45, 45, true, false},
+		{45, 45, 44, false, false},
 		{42, 42, 41, false, false},
 		{41, 42, 41, false, false},
 	} {

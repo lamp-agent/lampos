@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: LampOS Interactive Agent API
-  version: 0.37.0
+  version: 0.38.0
   description: >
     Owner-scoped conversations, external business IM ingress, durable controls and a resumable Agent event journal.
     App credentials act for one designated owner and participant on allowed Agents. Creating or publishing a blueprint requires owner authority via a platform user credential or an operator application key.
@@ -782,6 +782,21 @@ paths:
     get:
       operationId: listEvolutionCampaigns
       summary: List the 100 most recent campaigns available to the authenticated owner or platform administrator
+      description: >
+        Set history_days to read a creator-only history page for a personal Agent
+        through bearer authentication. This view includes every rollout status,
+        omits free text and individual trials, and reports paired aggregates
+        after terminal decisions. Select the next page by passing the last
+        campaign ID as before with the same history_days value.
+      parameters:
+        - in: query
+          name: history_days
+          description: Rolling campaign creation window in 24-hour days. Omit for the standard campaign list.
+          schema: {type: integer, minimum: 1, maximum: 30}
+        - in: query
+          name: before
+          description: Exclusive campaign cursor. Requires history_days.
+          schema: {$ref: '#/components/schemas/EvolutionUUID'}
       security: [{bearer: []}, {appKey: [], appOwner: []}]
       responses:
         '200':
@@ -3943,6 +3958,58 @@ components:
         requires_suppress: {type: boolean, description: The suite expects silence on at least one event case.}
         baseline: {$ref: '#/components/schemas/CanaryBriefingArm'}
         candidate: {$ref: '#/components/schemas/CanaryBriefingArm'}
+    EvolutionHistoryArm:
+      type: object
+      additionalProperties: false
+      required: [passed, tokens, p95_ms]
+      properties:
+        passed: {type: integer, minimum: 0, description: Cases passing all trials.}
+        tokens: {type: integer, minimum: 0}
+        p95_ms: {type: number, exclusiveMinimum: 0}
+    EvolutionHistoryPair:
+      type: object
+      additionalProperties: false
+      required: [cases, trials_per_case]
+      properties:
+        cases: {type: integer, minimum: 1}
+        trials_per_case: {type: integer, minimum: 1}
+        baseline: {$ref: '#/components/schemas/EvolutionHistoryArm'}
+        candidate: {$ref: '#/components/schemas/EvolutionHistoryArm'}
+      dependentRequired:
+        baseline: [candidate]
+        candidate: [baseline]
+    EvolutionHistoryCandidate:
+      type: object
+      additionalProperties: false
+      required: [ordinal]
+      properties:
+        ordinal: {type: integer, minimum: 1, maximum: 9}
+        candidate_version: {type: integer, minimum: 1}
+        gate_verdict: {type: string, enum: [PASSED, REJECTED]}
+        training:
+          $ref: '#/components/schemas/EvolutionHistoryPair'
+          required: [baseline, candidate]
+        holdout:
+          $ref: '#/components/schemas/EvolutionHistoryPair'
+          description: Both arms are withheld unless the frozen receipt covers two or more independent held-out conversations.
+          if: {properties: {cases: {const: 1}}}
+          then: {not: {required: [baseline]}}
+        anchor:
+          $ref: '#/components/schemas/EvolutionHistoryPair'
+          required: [baseline, candidate]
+    EvolutionHistory:
+      type: object
+      additionalProperties: false
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          maxItems: 9
+          items: {$ref: '#/components/schemas/EvolutionHistoryCandidate'}
+        manual_rollback: {type: boolean, description: Omitted if the decision source is unknown or no rollback occurred.}
+        business_receipts:
+          $ref: '#/components/schemas/BusinessOutcomeTrial'
+          description: Authorized posted business verdicts. Missing or unresolved verdicts remain pending.
     EvolutionCampaign:
       type: object
       additionalProperties: false
@@ -3959,6 +4026,7 @@ components:
           rollout_status: {const: CANARY_ACTIVE}
       properties:
         campaign_id: {$ref: '#/components/schemas/EvolutionUUID'}
+        history: {$ref: '#/components/schemas/EvolutionHistory'}
         agent_id: {type: string}
         baseline_version: {type: integer}
         business_feedback_count:
@@ -4014,7 +4082,13 @@ components:
         policy: {$ref: '#/components/schemas/EvolutionPolicy'}
         harvested_case_ids: {type: array, items: {type: string}}
         diagnosis_summary: {type: string}
-        reason: {type: string}
+        reason:
+          type: string
+          description: >
+            With history_days, a recognized terminal decision code such as
+            canary_expired, creator_requested_rollback or business_regression.
+            Omitted for active campaigns and unknown reasons. Standard campaign
+            responses may use explanatory text.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         candidates:

@@ -92,7 +92,8 @@ async function main() {
       assert(path.endsWith("/campaigns"));
       return send(status?[{agent_id:agent,campaign_id:id,policy,baseline_version:1,winning_version:2,rollout_status:status,trial,
         created_at:"2026-01-01T09:00:00Z",diagnosis_summary:"Repeated label cleanup.",candidates:[{ordinal:1,candidate_version:2,
-        mutation_diff:{prompt_append:"Preserve unique labels.",skill:{name:"format-note",description:"Format labels",guidance:"Keep first occurrences."},
+        mutation_diff:{prompt_append:"Preserve unique labels.",tool_guidance_sections:{lookup:"Read the current record first.",format:""},
+          skill:{name:"format-note",description:"Format labels",guidance:"Keep first occurrences."},
           browser_workflow:triggerAttempts===3?{skill_name:workflow.skill_name,target_domains:workflow.target_domains,replaces_digest:"sha256:"+"c".repeat(64)}:undefined},
         synthesized_skill_digests:[workflow.skill_digest],
         scorecard:{gate_verdict:"PASSED",execution_status:triggerAttempts===3?"GUIDANCE_ONLY":undefined,
@@ -135,6 +136,10 @@ async function main() {
     await workflows.getByRole("article",{name:"legacy-report"}).getByText("0%",{exact:true}).waitFor();
     await page.getByText("Prompt addition",{exact:true}).click();
     await page.getByText("Preserve unique labels.",{exact:true}).waitFor();
+    await page.getByText("Generated tool guidance · lookup",{exact:true}).click();
+    await page.getByText("Read the current record first.",{exact:true}).waitFor();
+    await page.getByText("Generated tool guidance · format",{exact:true}).click();
+    await page.getByText("Remove generated guidance and keep the original description.",{exact:true}).waitFor();
     await page.getByText("Skill change · format-note",{exact:true}).click();
     await page.getByText("Keep first occurrences.",{exact:true}).waitFor();
     await page.getByText("Security blocked",{exact:true}).waitFor();

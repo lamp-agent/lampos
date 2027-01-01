@@ -52,16 +52,17 @@ func (s Service) verifyAndPublish(ctx context.Context, spec skillSpec, archive b
 
 func assembleProposal(ctx context.Context, q evo.SynthesisRequest, b blueprint, raw json.RawMessage, publish func(context.Context, skillSpec, bundler.Bundle) (string, error)) (evo.Proposal, error) {
 	var change patch
-	if strictJSON(raw, &change) != nil {
+	if !evo.ValidMutationJSON(raw) || strictJSON(raw, &change) != nil {
 		return reject("mutation_outside_allowlist")
 	}
 	prompt := strings.TrimSpace(change.Prompt)
 	hasPrompt := prompt != "" || change.Guidance != nil
-	if !hasPrompt && len(change.Tools) == 0 && change.Steps == nil && change.Recent == nil && change.Skill == nil {
+	hasTools := change.Tools != nil || change.ToolSections != nil
+	if !hasPrompt && !hasTools && change.Steps == nil && change.Recent == nil && change.Skill == nil {
 		return reject("empty_mutation")
 	}
 	grants := q.Policy.AllowedTargets
-	if (hasPrompt || len(change.Tools) > 0) && !slices.Contains(grants, evo.Prompt) || (change.Steps != nil || change.Recent != nil) && !slices.Contains(grants, evo.HarnessTuning) || change.Skill != nil && !slices.Contains(grants, evo.SkillCrystallization) {
+	if (hasPrompt || hasTools) && !slices.Contains(grants, evo.Prompt) || (change.Steps != nil || change.Recent != nil) && !slices.Contains(grants, evo.HarnessTuning) || change.Skill != nil && !slices.Contains(grants, evo.SkillCrystallization) {
 		return reject("mutation_target_not_allowed")
 	}
 	var next map[string]json.RawMessage
@@ -74,7 +75,7 @@ func assembleProposal(ctx context.Context, q evo.SynthesisRequest, b blueprint, 
 	prefixTokens := promptTokens
 	tokenGrowth := 0
 	if hasPrompt {
-		value, reason := applyGuidance(b.SystemPrompt, prompt, change.Guidance)
+		value, reason := applyGuidance(b.SystemPrompt, q.Generated.AppendedPrompt, prompt, change.Guidance)
 		if reason != "" {
 			return reject(reason)
 		}
@@ -90,34 +91,13 @@ func assembleProposal(ctx context.Context, q evo.SynthesisRequest, b blueprint, 
 		prefixBytes += len(r.Description)
 		prefixTokens += providers.EstimateTextTokens(r.Description)
 	}
-	if len(change.Tools) > 0 {
-		var tools []map[string]json.RawMessage
-		if err := json.Unmarshal(next["remote_tools"], &tools); err != nil {
-			return reject("remote_tool_not_allowed")
+	if hasTools {
+		addedBytes, addedTokens, reason := toolGuidance(next, b, change, q.Generated.Tools)
+		if reason != "" {
+			return reject(reason)
 		}
-		applied := 0
-		for i, t := range b.RemoteTools {
-			v, ok := change.Tools[t.Name]
-			if !ok {
-				continue
-			}
-			if !b.grants(t.Name) || !textOK(v, 2048) {
-				return reject("remote_tool_not_allowed")
-			}
-			v = strings.TrimSpace(v)
-			newDescription := t.Description + "\n" + v
-			if len(newDescription) > 4096 {
-				return reject("tool_description_too_long")
-			}
-			tools[i]["description"], _ = json.Marshal(newDescription)
-			applied++
-			growth += 1 + len(v)
-			tokenGrowth += providers.EstimateTextTokens(newDescription) - providers.EstimateTextTokens(t.Description)
-		}
-		if applied != len(change.Tools) {
-			return reject("remote_tool_not_allowed")
-		}
-		next["remote_tools"], _ = json.Marshal(tools)
+		growth += addedBytes
+		tokenGrowth += addedTokens
 	}
 	if exceedsBudget(growth, prefixBytes, q.Policy.MaxPromptGrowthPct) || exceedsBudget(tokenGrowth, prefixTokens, q.Policy.MaxPromptGrowthPct) {
 		return reject("prompt_growth_exceeded")
@@ -187,6 +167,12 @@ func exceedsBudget(added, baseline int, maxPct float64) bool {
 // from the authorized baseline and inspect the complete candidate, including
 // nested security fields that the offline architect never sees.
 func ValidateProposal(baseline json.RawMessage, policy evo.Policy, p evo.Proposal) error {
+	return ValidateProposalWithGuidance(baseline, policy, evo.GeneratedGuidance{}, p)
+}
+
+// ValidateProposalWithGuidance replays a change against the immutable
+// baseline using only provenance re-read by the owning storage transaction.
+func ValidateProposalWithGuidance(baseline json.RawMessage, policy evo.Policy, generated evo.GeneratedGuidance, p evo.Proposal) error {
 	normalized, err := policy.Normalized()
 	if err != nil || !normalized.Enabled || p.Rejection != "" {
 		return api.ErrForbidden
@@ -197,7 +183,7 @@ func ValidateProposal(baseline json.RawMessage, policy evo.Policy, p evo.Proposa
 	}
 	// Rebuild the exact digest and check the blueprint without re-executing
 	// scripts or writing objects inside the fenced persistence transaction.
-	check, err := assembleProposal(context.Background(), evo.SynthesisRequest{Baseline: baseline, Policy: normalized}, b, p.MutationDiff, nil)
+	check, err := assembleProposal(context.Background(), evo.SynthesisRequest{Baseline: baseline, Policy: normalized, Generated: generated}, b, p.MutationDiff, nil)
 	if err != nil || check.Rejection != "" || !slices.Equal(check.SkillDigests, p.SkillDigests) {
 		return api.ErrUnauthorizedForAgent
 	}

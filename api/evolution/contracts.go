@@ -82,12 +82,50 @@ type BrowserProposal struct {
 	Previous *browserflow.Manifest
 }
 
+// GeneratedGuidance is reconstructed from the immutable, promoted ancestry
+// of a personal Agent. Only the suffixes are editable. Neither an owner
+// description nor a caller-provided delimiter establishes this authority.
+type GeneratedGuidance struct {
+	AppendedPrompt string            `json:"-"`
+	Tools          map[string]string `json:"-"`
+}
+
+// ValidMutationJSON rejects ambiguous field names, null operations and
+// duplicate keys before an architect patch is decoded. In particular only
+// an explicit empty string may request deletion of editable guidance.
+func ValidMutationJSON(data json.RawMessage) bool {
+	if !scanDocument(string(data), func(key string, depth int) bool {
+		if depth == 1 {
+			for _, r := range key {
+				if r != '_' && (r < 'a' || r > 'z') {
+					return false
+				}
+			}
+		}
+		return true
+	}) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields == nil {
+		return false
+	}
+	for _, field := range fields {
+		if string(field) == "null" {
+			return false
+		}
+	}
+	return (fields["tool_guidance"] == nil || fields["tool_guidance_sections"] == nil) &&
+		(fields["prompt_append"] == nil || fields["prompt_guidance"] == nil)
+}
+
 type SynthesisRequest struct {
 	// Reserved identifies slots already occupied by verified workflow proposals.
 	Reserved        int
 	AgentID         string
 	BaselineVersion int
 	Baseline        json.RawMessage
+	Generated       GeneratedGuidance `json:"-"`
 	Policy          Policy
 	Inputs          []json.RawMessage
 	Friction        map[string]int
@@ -213,11 +251,12 @@ type Synthesis struct {
 }
 
 type ArenaRequest struct {
-	FeedbackGate                      FeedbackGate     `json:"-"`
-	ToolReplayPolicy                  ToolReplayPolicy `json:"-"`
-	TrainingPartition                 string           `json:"-"`
-	AgentSuite                        *AgentSuite      `json:"-"`
-	BaselineProof                     json.RawMessage  `json:"-"`
+	Generated                         GeneratedGuidance `json:"-"`
+	FeedbackGate                      FeedbackGate      `json:"-"`
+	ToolReplayPolicy                  ToolReplayPolicy  `json:"-"`
+	TrainingPartition                 string            `json:"-"`
+	AgentSuite                        *AgentSuite       `json:"-"`
+	BaselineProof                     json.RawMessage   `json:"-"`
 	CampaignID                        string
 	Owner                             api.Scope
 	AgentID                           string
@@ -334,6 +373,7 @@ type BriefingCohort struct {
 }
 
 type Campaign struct {
+	History                 *CampaignHistory `json:"history,omitempty"`
 	FeedbackGate            FeedbackGate     `json:"-"`
 	ToolReplayPolicy        ToolReplayPolicy `json:"-"`
 	TrainingPartition       string           `json:"-"`
@@ -357,7 +397,8 @@ type Campaign struct {
 
 // A lease and its evidence are internal. Public campaign responses contain only the scorecard and reviewed diff.
 type Lease struct {
-	AgentSuite *AgentSuite `json:"-"`
+	AgentSuite *AgentSuite       `json:"-"`
+	Generated  GeneratedGuidance `json:"-"`
 	Campaign   Campaign
 	Owner      api.Scope
 	Worker     string

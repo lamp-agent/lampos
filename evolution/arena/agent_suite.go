@@ -79,7 +79,7 @@ func prepareTraining(q evo.ArenaRequest) (trialPlan, error) {
 	catalog, declared := declaredFixtureTools(q.AgentSuite.Cases, q.Baseline)
 	// Live evaluation always has a candidate. Storage can recheck a score
 	// using the immutable revision it already validated at proposal time.
-	if q.CampaignID == "" || api.IsSystemAgentID(q.AgentID) || !declared ||
+	if q.CampaignID == "" || api.IsSystemAgentID(q.AgentID) || !declared || !catalog.freezeOwnerDescriptions(q.Generated.Tools) ||
 		len(q.Candidate) != 0 && !catalog.allows(q.Candidate) {
 		return plan, api.ErrForbidden
 	}

@@ -116,6 +116,12 @@ func (s *Postgres) SaveProposals(ctx context.Context, l wire.Lease, diagnosis st
 	if err != nil {
 		return nil, err
 	}
+	// Never take the mutable boundary from the worker's lease. The
+	// authoritative history and the current policy must agree at write time.
+	generated, err := promotedGuidance(ctx, w.Tx, w.d.user, w.c.AgentID, w.c.BaselineVersion, base)
+	if err != nil {
+		return nil, err
+	}
 	var revision int
 	if err = w.QueryRowContext(ctx, "SELECT max(version) FROM agent_versions WHERE agent_id=$1", w.c.AgentID).Scan(&revision); err != nil {
 		return nil, err
@@ -135,7 +141,7 @@ func (s *Postgres) SaveProposals(ctx context.Context, l wire.Lease, diagnosis st
 					validation = workflow.Validate(base, w.d.policy, evidence, p)
 				}
 			} else {
-				validation = mutator.ValidateProposal(base, w.d.policy, p)
+				validation = mutator.ValidateProposalWithGuidance(base, w.d.policy, generated, p)
 			}
 			if validation != nil {
 				reason = "candidate violates the authorized mutation contract"

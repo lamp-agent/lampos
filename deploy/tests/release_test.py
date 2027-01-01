@@ -20,6 +20,17 @@ from release_checks_test import ReleaseChecksTest  # Also exercised by the ordin
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_installation_guides_follow_the_rolling_window(self):
+        schema = release.manifest(None)["postgres_schema"]
+        guide = f"docs/UPGRADE_{schema:04d}.md"
+        self.assertTrue((release.ROOT / guide).is_file())
+        window = f"{schema - 1:04d}\u2013{schema:04d}"
+        for name in ("README.md", "README.zh-CN.md"):
+            with self.subTest(name=name):
+                page = (release.ROOT / name).read_text(encoding="utf-8")
+                self.assertIn(f"]({guide})", page)
+                self.assertIn(window, page)
+
     def test_only_release_versions_can_be_tagged(self):
         self.assertEqual(release.channel("1.10.0", "v1.10.0"), "stable")
         for suffix in ("alpha.1", "beta.2", "rc.10"):
