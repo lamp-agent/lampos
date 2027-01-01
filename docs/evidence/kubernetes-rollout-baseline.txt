@@ -1,0 +1,39 @@
+LampOS Gateway and App before the HTTP/1 drain and endpoint timing changes
+Kubernetes v1.32.8, kind v0.30.0, Metrics Server v0.8.0, Helm v3.18.6
+One control-plane node with two workload roles and no external ingress
+
+First run. The CPU target was 50 percent of a 10m request. The readiness
+sample used kubectl get --raw against the App Service proxy during upgrade.
+The first failure stopped that test before rollback.
+
+Second run. Direct HTTPS requests to the same API Service proxy sampled App
+readiness every half second through upgrade and rollback. Every failed
+sample triggered an immediate Gateway check and an EndpointSlice snapshot.
+BFF request sampling was added after these two runs.
+
+CPU utilization pending, replicas 1 -> 0
+CPU utilization 10%, replicas 1 -> 1
+Observed 1 available gateways after 0 requests
+CPU utilization 10%, replicas 1 -> 1
+CPU utilization 20%, replicas 1 -> 1
+CPU utilization 280%, replicas 1 -> 2
+CPU utilization 1150%, replicas 2 -> 2
+Observed 2 available gateways after 6665 requests
+CPU utilization 1150%, replicas 2 -> 2
+CPU utilization 880%, replicas 2 -> 2
+CPU utilization 100%, replicas 2 -> 2
+CPU utilization 20%, replicas 2 -> 2
+CPU utilization 15%, replicas 2 -> 1
+CPU utilization 10%, replicas 1 -> 1
+Observed 1 available gateways after 0 requests
+Ready during rollout: 22/23 samples
+
+upgrade sample 21: App HTTP 503 (gateway_unavailable), Gateway ready, endpoints {'drill-lampos-app': '1 ready, 1 terminating', 'drill-lampos-gateway': '1 ready, 1 terminating'}
+upgrade sample 22: App HTTP 503 (gateway_unavailable), Gateway ready, endpoints {'drill-lampos-app': '1 ready, 1 terminating', 'drill-lampos-gateway': '1 ready, 1 terminating'}
+Ready during upgrade: 20/22 samples
+upgrade verified templates: True
+rollback sample 26: App HTTP 503 (gateway_unavailable), Gateway ready, endpoints {'drill-lampos-app': '1 ready, 1 terminating', 'drill-lampos-gateway': '1 ready, 1 terminating'}
+rollback sample 27: App HTTP 503 (gateway_unavailable), Gateway ready, endpoints {'drill-lampos-app': '1 ready, 1 terminating', 'drill-lampos-gateway': '1 ready, 1 terminating'}
+rollback sample 28: App HTTP 503 (gateway_unavailable), Gateway ready, endpoints {'drill-lampos-app': '1 ready, 1 terminating', 'drill-lampos-gateway': '1 ready, 1 terminating'}
+Ready during rollback: 25/28 samples
+rollback verified templates: True

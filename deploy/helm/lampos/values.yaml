@@ -14,6 +14,17 @@ serviceAccount:
   name: ""
   annotations: {}
 
+scheduling:
+  # Keep new endpoints ready for this long before retiring older replicas.
+  minReadySeconds: 0
+  # Native kubelet sleep before SIGTERM on Kubernetes 1.30 and later.
+  preStopSeconds: 0
+  topologySpread:
+    # Leave placement to the cluster by default. Match only this release and role.
+    topologyKeys: []
+    maxSkew: 1
+    whenUnsatisfiable: ScheduleAnyway
+
 secrets:
   # Each Secret supplies only that workload's environment variables.
   byRole:
@@ -87,6 +98,8 @@ services:
       minReplicas: 2
       maxReplicas: 20
       targetCPUUtilizationPercentage: 70
+      # Optional autoscaling/v2 scaleUp and scaleDown rules, available on every role.
+      behavior: {}
     pdb:
       enabled: true
       minAvailable: 1

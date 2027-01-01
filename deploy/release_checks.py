@@ -10,14 +10,15 @@ import time
 from urllib.parse import quote, urlencode
 
 
-# Job names are the minimum matrix. Other jobs can be conditional, but the
-# workflow itself must also succeed. Resolve workflow IDs in the caller's repo.
+# All required jobs must pass on the same commit. The recovery rehearsal runs
+# on main only, before tagging. Resolve workflow IDs in the caller's repo.
 REQUIRED = {
     ".github/workflows/ci.yml": {"sdk", "delivery", "web", "go", "postgres-persistence"},
     ".github/workflows/resilience-native.yml": {
         "Resilience race tests on windows-latest", "Resilience race tests on macos-latest"},
     ".github/workflows/service-smoke.yml": {"computer acceptance", "distributed acceptance"},
 }
+MAIN_ONLY = {".github/workflows/ci.yml": {"recovery"}}
 PENDING = {"requested", "queued", "waiting", "pending", "in_progress"}
 
 
@@ -172,20 +173,23 @@ def verify_jobs(get, target, ref, path, run_id, attempt):
     # successful siblings from earlier attempts, including their outputs.
     latest = {}
     seen = set()
+    required = REQUIRED[path]
+    if ref == "main":
+        required = required | MAIN_ONLY.get(path, set())
     rows = inventory(get, f"actions/runs/{run_id}/jobs", "jobs", filter="all")
     for job in rows:
         number = positive(job["run_attempt"])
         name = job["name"]
         require(positive(job["run_id"]) == run_id and job["head_sha"] == target.sha and job["head_branch"] == ref
                 and number <= attempt, f"Unexpected job or newer attempt in run {run_id}")
-        if name not in REQUIRED[path]:
+        if name not in required:
             continue
         require((name, number) not in seen, f"Ambiguous job {name} in run {run_id}")
         seen.add((name, number))
         if name not in latest or number > latest[name]["run_attempt"]:
             latest[name] = job
     require(any(job["run_attempt"] == attempt for job in rows), f"Missing attempt {attempt} in run {run_id}")
-    for name in sorted(REQUIRED[path]):
+    for name in sorted(required):
         job = latest.get(name)
         require(job and job["status"] == "completed" and job["conclusion"] == "success",
                 f"{ref} {path} run {run_id} requires successful job {name}")

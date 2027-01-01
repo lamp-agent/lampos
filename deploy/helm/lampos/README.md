@@ -74,6 +74,80 @@ when setting `database.lockPool.peakReplicas`. The template rejects budgets
 below the configured autoscaling maxima plus default rolling surges. A
 database can still have insufficient capacity even if the chart renders.
 
+## Placement and automatic scaling
+
+Run the [local rollout rehearsal](../../../docs/KUBERNETES_ROLLOUT.md)
+to check CPU scaling, restricted admission, upgrades and rollback on a
+disposable kind node.
+
+The base chart leaves placement to the scheduler. The production example
+asks Kubernetes to spread each workload across zones and hosts. Replicas of
+the same role in this release count together during a rollout. A second
+release and other service roles have independent selectors. Check that the
+nodes expose both labels before relying on zone placement.
+
+```sh
+kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname
+kubectl get deployment,hpa,pdb -n lampos -l app.kubernetes.io/instance=lamp
+kubectl describe hpa -n lampos -l app.kubernetes.io/component=gateway
+```
+
+The default `ScheduleAnyway` preference permits a rollout during a capacity
+shortage. Set `scheduling.topologySpread.topologyKeys: []` to disable it, or
+choose `whenUnsatisfiable: DoNotSchedule` after checking spare capacity and
+labels on every eligible node. A hard rule can leave a pod Pending. Neither
+rule creates more failure domains.
+
+Gateway, Runtime, Realtime, App and Web use CPU utilization from
+`metrics.k8s.io`. Install a resource metrics provider such as Metrics Server
+and verify `kubectl top pods -n lampos`. A ServiceMonitor alone does not
+supply CPU usage to the autoscaler. Set a positive CPU request for every
+workload container, including injected sidecars. The utilization target is
+relative to that request. Check `ScalingActive`, current utilization and
+available replicas under load. CPU can stay low while a model request or a
+queue is waiting on I/O.
+
+An autoscaled Deployment omits `spec.replicas`. Keep its minimum above the
+disruption budget's `minAvailable` when a node needs to drain, and check the
+upper bound against downstream capacity. To reduce scale-down churn, set
+the native autoscaling policy for just the affected role.
+
+```yaml
+services:
+  gateway:
+    hpa:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+```
+
+All seven workload pods run as a non-root user with the runtime's default
+seccomp profile. Containers drop all capabilities and use a read-only root
+filesystem. The chart disables automatic ServiceAccount token mounts.
+Health and readiness use separate endpoints on the Go services. Readiness
+allows three seconds for App's database and Gateway checks.
+
+## Rolling updates
+
+The production example waits five seconds after a new replica becomes
+ready before counting it as available. It also gives endpoint updates
+five seconds to propagate while the old process can still serve requests.
+The base chart leaves both settings at zero.
+
+```yaml
+scheduling:
+  minReadySeconds: 5
+  preStopSeconds: 5
+```
+
+The chart uses a native [kubelet sleep hook](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)
+on Kubernetes 1.30 and newer. Older clusters omit the hook. Check the
+`PodLifecycleSleepAction` feature gate on clusters with non-default settings.
+Termination grace includes the hook. Leave enough time for
+`config.drainWindow`, worker handoff and server shutdown after it runs.
+On drain, LampOS closes idle HTTP/1 connections so a pooled client can
+select a ready endpoint. Active streams keep their existing drain deadlines.
+
 ## Routing and observability
 
 Set `ingress.host`, `ingress.tls.secretName` and `ingress.controllerNamespace`

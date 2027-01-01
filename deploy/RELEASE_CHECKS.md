@@ -15,6 +15,9 @@ read-only job prints links to the exact attempts it accepted.
 | `resilience-native.yml` | Windows and macOS |
 | `service-smoke.yml` | Computer and distributed acceptance |
 
+The `recovery` job must also pass on the exact `main` commit. It tests recovery
+and isolation on a second PostgreSQL primary. The tag push skips this job.
+
 The [checker](release_checks.py) resolves each [workflow file](https://docs.github.com/en/rest/actions/workflows#get-a-workflow)
 in the current repository. It selects the newest [push run](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)
 for that file, ref and commit SHA. The workflow and the last execution of

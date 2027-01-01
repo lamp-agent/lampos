@@ -121,8 +121,23 @@ def minio_image():
     return tag
 
 
+def migration_files(through_schema=None):
+    paths = sorted((ROOT / "deploy/postgres/migrations").glob("*.up.sql"))
+    if through_schema is None:
+        return paths
+    # A historical application pair must not silently adopt a future schema.
+    paths = [path for path in paths if int(path.name[:4]) <= through_schema]
+    if not paths or len(paths) != through_schema or any(
+            not p.name.startswith(f"{i:04d}_") for i, p in enumerate(paths, 1)):
+        raise ValueError("unknown or incomplete fixture schema")
+    return paths
+
+
 @contextlib.contextmanager
-def services():
+def services(*, objects=True, soak_slots=0, through_schema=None, small_storage=False):
+    if small_storage and (objects or soak_slots):
+        raise ValueError("small storage is limited to short PostgreSQL and Valkey rehearsals")
+    migrations = migration_files(through_schema)
     tag = "lamp-golden-" + secrets.token_hex(6)
     private = {**os.environ, "POSTGRES_USER": "lamp_test", "POSTGRES_DB": "lamp_test",
                "POSTGRES_PASSWORD": secrets.token_hex(24), "MINIO_ROOT_USER": "lampfixture",
@@ -141,6 +156,15 @@ def services():
                 binding = f"127.0.0.1:{loopback_port()}"
                 args = ["run", "-d", "--name", name, "--label", "lamp.golden=" + tag,
                         "-p", f"{binding}:{port}"]
+                if small_storage:
+                    limit = {"pg": "128m", "cache": "32m"}[role]
+                    args += ["--memory", limit, "--memory-swap", limit, "--pull", "never"]
+                if soak_slots:
+                    args += ["--log-driver", "local", "--log-opt", "max-size=8m", "--log-opt", "max-file=2"]
+                    if role == "pg":
+                        # Keep canonical rows on a private, anonymous Docker volume.
+                        # The same ownership-checked rm -v releases it on exit.
+                        args += ["--mount", "type=volume,dst=/var/lib/postgresql/data"]
                 for key in variables:
                     args.extend(["-e", key])
                 try:
@@ -176,29 +200,39 @@ def services():
                     continue
                 return cid, binding
 
+        pg_command = ["postgres", "-c", "shared_buffers=16MB", "-c", "max_connections=48"] if small_storage else []
         pg, pgaddr = start("pg", "pgvector/pgvector:pg17", 5432,
-                           ("POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"),
+                           ("POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"), *pg_command,
                            internal_ready=lambda cid: bool(docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "lamp_test", timeout=5)))
-        _, vkaddr = start("cache", "valkey/valkey:8-alpine", 6379, (),
+        cache_command = []
+        if soak_slots:
+            # Allow 4 KiB per ticket plus fixed headroom. Never evict a live
+            # quota receipt or fork an RDB writer on this disposable cache.
+            budget_mib = max(512, 256 + (soak_slots + 255) // 256)
+            cache_command = ["valkey-server", "--save", "", "--appendonly", "no",
+                             "--maxmemory", f"{budget_mib}mb", "--maxmemory-policy", "noeviction"]
+        _, vkaddr = start("cache", "valkey/valkey:8-alpine", 6379, (), *cache_command,
                           internal_ready=lambda cid: docker("exec", cid, "valkey-cli", "ping", timeout=5) == "PONG")
-        _, s3addr = start("objects", minio_image(), 9000, ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"), "server", "/data")
-        endpoint = "http://" + s3addr
-        create_bucket(endpoint, "lamp-golden", private["MINIO_ROOT_USER"], private["MINIO_ROOT_PASSWORD"])
+        storage = {}
+        if objects:
+            _, s3addr = start("objects", minio_image(), 9000, ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"), "server", "/data")
+            endpoint = "http://" + s3addr
+            create_bucket(endpoint, "lamp-golden", private["MINIO_ROOT_USER"], private["MINIO_ROOT_PASSWORD"])
+            storage = {"LAMP_TEST_S3_ENDPOINT": endpoint, "LAMP_TEST_S3_BUCKET": "lamp-golden",
+                       "LAMP_TEST_S3_REGION": "us-east-1", "LAMP_TEST_S3_ACCESS_KEY": private["MINIO_ROOT_USER"],
+                       "LAMP_TEST_S3_SECRET_KEY": private["MINIO_ROOT_PASSWORD"]}
 
         def sql(db, text):
             return docker("exec", "-i", pg, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "lamp_test",
                           "-d", db, input_text=text)
 
-        sql("lamp_test", "\n".join(p.read_text(encoding="utf-8") for p in
-                                   sorted((ROOT / "deploy/postgres/migrations").glob("*.up.sql"))))
+        sql("lamp_test", "\n".join(p.read_text(encoding="utf-8") for p in migrations))
         sql("lamp_test", "CREATE DATABASE lamp_arena")
         sql("lamp_arena", "CREATE EXTENSION IF NOT EXISTS vector")
         pgurl = f"postgres://lamp_test:{private['POSTGRES_PASSWORD']}@{pgaddr}"
         test = {"LAMP_TEST_POSTGRES_DSN": pgurl + "/lamp_test?sslmode=disable",
                 "LAMP_TEST_ARENA_SEPARATE_DSN": pgurl + "/lamp_arena?sslmode=disable",
-                "LAMP_TEST_PG_CONTAINER": pg, "LAMP_TEST_VALKEY_ADDR": vkaddr, "LAMP_TEST_S3_ENDPOINT": endpoint,
-                "LAMP_TEST_S3_BUCKET": "lamp-golden", "LAMP_TEST_S3_REGION": "us-east-1",
-                "LAMP_TEST_S3_ACCESS_KEY": private["MINIO_ROOT_USER"], "LAMP_TEST_S3_SECRET_KEY": private["MINIO_ROOT_PASSWORD"]}
+                "LAMP_TEST_PG_CONTAINER": pg, "LAMP_TEST_VALKEY_ADDR": vkaddr, **storage}
         yield test
 
 

@@ -266,12 +266,12 @@ class Model(QuietHTTP):
             pass
 
 
-def start(stack, work, role, label, cfg, env):
+def start(stack, work, role, label, cfg, env, *, discard_logs=False):
     if role in {"runtime", "scheduler"}:
         env = {**env, "LAMP_ENVELOPE_KEYS": FIXTURE_ENVELOPE}
     config = work / (label + ".json")
     config.write_text(json.dumps(cfg))
-    log = stack.enter_context((work / (label + ".log")).open("w+"))
+    log = subprocess.DEVNULL if discard_logs else stack.enter_context((work / (label + ".log")).open("w+"))
     proc = subprocess.Popen(
         [str(work / ("lamp-" + role)), "--config", str(config)], cwd=ROOT, env=env, stdout=log, stderr=log
     )
@@ -289,6 +289,8 @@ def start(stack, work, role, label, cfg, env):
 
     def ready():
         if proc.poll() is not None:
+            if discard_logs:
+                raise RuntimeError(f"{label} failed to start (exit {proc.returncode})")
             log.seek(0)
             raise RuntimeError(f"{label} failed to start: " + log.read()[-1800:])
         address = cfg["scheduler"]["listen"] if role == "scheduler" else cfg["listen"]
@@ -315,7 +317,7 @@ def sse(url, token, after, stop):
     raise AssertionError("SSE ended early")
 
 
-def cluster(stack, work, dsn, mode, model, configure=None):
+def cluster(stack, work, dsn, mode, model, configure=None, *, discard_logs=False):
     a, b, edge = free_ports(3)
     objects = stack.enter_context(listen(SkillObjects, objects={}))
     switch = stack.enter_context(listen(RPCSwitch, target=a))
@@ -400,7 +402,7 @@ def cluster(stack, work, dsn, mode, model, configure=None):
         }
         if configure is not None:
             configure(role, cfg, env)
-        return start(stack, work, role, label, cfg, env)
+        return start(stack, work, role, label, cfg, env, discard_logs=discard_logs)
 
     return a, b, edge, switch, tickets, launch
 

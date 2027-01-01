@@ -24,6 +24,15 @@ jobs:
       - run: python -m pip install -r sdk/requirements-test.txt
       - run: python sdk/test_contracts.py
       - run: python sdk/test_compatibility.py
+      - name: Take over active and queued turns across two application versions
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          python deploy/tests/test_application_rollout.py
+          docker pull pgvector/pgvector:pg17
+          docker pull valkey/valkey:8-alpine
+          bash deploy/tests/rollout_from_sources.sh | tee "$RUNNER_TEMP/rollout.jsonl"
 
   delivery:
     runs-on: ubuntu-24.04
@@ -52,6 +61,10 @@ jobs:
           python deploy/tests/stage_images_test.py
           python deploy/tests/release_test.py
           python deploy/tests/chart_images.py
+          python deploy/tests/kube_lab_test.py
+          python deploy/tests/test_postgres_restore.py
+          python deploy/tests/test_runtime_capacity.py
+          python deploy/tests/test_runtime_soak.py
           python deploy/release.py check
           helm lint deploy/helm/lampos --strict
           helm template lamp deploy/helm/lampos -f deploy/helm/lampos/values-production.yaml > "$RUNNER_TEMP/rendered.yaml"
@@ -84,6 +97,48 @@ jobs:
         run: python deploy/tests/upgrade_schema.py
       - name: Start all seven split workloads on the configured ports
         run: python deploy/tests/split_delivery.py "$RUNNER_TEMP/oauth.yaml"
+
+  recovery:
+    # The same commit has already run on main before a release tag is pushed.
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GOMAXPROCS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyYAML==6.0.3' 'websockets==15.0.1'
+      - name: Exercise the owner-scoped MCP policy and restored registrations
+        run: python deploy/tests/owner_mcp_rls.py
+      - name: Verify delivery, isolation and takeover after an uncertain effect
+        shell: bash
+        run: |
+          set -euo pipefail
+          python deploy/tests/runtime_capacity.py --replicas 1,2 --runs 25 --rate 4 --timeout 90 \
+            | tee "$RUNNER_TEMP/capacity.jsonl"
+          python deploy/tests/summarize_runtime_capacity.py "$RUNNER_TEMP/capacity.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the continuous sender and live observer on a short run
+        shell: bash
+        run: |
+          set -euo pipefail
+          python deploy/tests/runtime_capacity.py --replicas 2 --rate 1 --workers 2 --clients 8 \
+            --model-ms 180 --timeout 90 --skip-recovery --soak-seconds 60 --runs 15 \
+            | tee "$RUNNER_TEMP/short.jsonl" \
+            | python deploy/tests/verify_runtime_soak.py - --watch --allow-short
+          python deploy/tests/verify_runtime_soak.py "$RUNNER_TEMP/short.jsonl" --allow-short
+          if python deploy/tests/verify_runtime_soak.py "$RUNNER_TEMP/short.jsonl"; then
+            echo "::error::The 72-hour gate accepted a one-minute diagnostic"
+            exit 1
+          fi
+      - name: Restore on a second primary and reapply post-backup erasures
+        timeout-minutes: 25
+        run: python deploy/tests/postgres_restore.py
 
   web:
     runs-on: ubuntu-latest

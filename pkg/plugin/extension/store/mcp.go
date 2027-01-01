@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -73,15 +75,45 @@ func (m *MemoryMCPHub) ListMCP(ctx context.Context, owner api.Scope) ([]MCPRegis
 	return records, nil
 }
 
-func (p *postgres) RegisterMCP(ctx context.Context, owner api.Scope, record MCPRegistration) error {
+// Bind the authenticated owner on the exact transaction used by the query.
+// A missing or erasing owner binds the empty value, never a previous scope.
+// Keep all application predicates, including before the optional RLS rollout.
+func (p *postgres) beginMCP(ctx context.Context, owner api.Scope, readOnly bool) (*sql.Tx, error) {
 	if err := owner.Validate(); err != nil {
-		return err
+		return nil, err
 	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: readOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin MCP owner transaction: %w", err)
+	}
+	var effective bool
+	err = tx.QueryRowContext(ctx, `SELECT set_config('lamp.mcp_owner_id', coalesce((
+		SELECT id::text FROM users WHERE tenant_id=sha256(convert_to($1,'UTF8'))
+		AND subject=$2 AND NOT erasing), ''), true) IS NOT NULL
+		AND (NOT relrowsecurity OR pg_catalog.row_security_active(oid))
+		FROM pg_catalog.pg_class WHERE oid='owner_mcp_servers'::regclass`,
+		owner.TenantID, owner.UserID).Scan(&effective)
+	if err != nil || !effective {
+		_ = tx.Rollback()
+		if err != nil {
+			return nil, fmt.Errorf("bind MCP owner: %w", err)
+		}
+		return nil, fmt.Errorf("MCP role bypasses active row security: %w", api.ErrForbidden)
+	}
+	return tx, nil
+}
+
+func (p *postgres) RegisterMCP(ctx context.Context, owner api.Scope, record MCPRegistration) error {
 	agents, err := json.Marshal(append([]string{}, record.AgentIDs...))
 	if err != nil {
 		return err
 	}
-	result, err := p.db.ExecContext(ctx, `INSERT INTO owner_mcp_servers AS prior (user_id,server_id,endpoint,agent_ids,generation)
+	tx, err := p.beginMCP(ctx, owner, false)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO owner_mcp_servers AS prior (user_id,server_id,endpoint,agent_ids,generation)
 		SELECT id,$3,$4,$5::jsonb,NULLIF($6,'')::uuid FROM users WHERE tenant_id=sha256(convert_to($1,'UTF8')) AND subject=$2 AND NOT erasing
 		ON CONFLICT(user_id,server_id) DO UPDATE SET endpoint=EXCLUDED.endpoint, agent_ids=EXCLUDED.agent_ids,
 		generation=CASE WHEN prior.generation IS NOT NULL AND EXCLUDED.generation IS NOT NULL AND
@@ -92,27 +124,37 @@ func (p *postgres) RegisterMCP(ctx context.Context, owner api.Scope, record MCPR
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return api.ErrForbidden
 	}
-	return err
+	return tx.Commit()
 }
 
 func (p *postgres) RemoveMCP(ctx context.Context, owner api.Scope, server string) error {
-	if err := owner.Validate(); err != nil {
+	tx, err := p.beginMCP(ctx, owner, false)
+	if err != nil {
 		return err
 	}
-	_, err := p.db.ExecContext(ctx, `DELETE FROM owner_mcp_servers s USING users u
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `DELETE FROM owner_mcp_servers s USING users u
 		WHERE u.id=s.user_id AND u.tenant_id=sha256(convert_to($1,'UTF8')) AND u.subject=$2 AND NOT u.erasing AND s.server_id=$3`,
 		owner.TenantID, owner.UserID, server)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (p *postgres) ListMCP(ctx context.Context, owner api.Scope) ([]MCPRegistration, error) {
-	if err := owner.Validate(); err != nil {
+	tx, err := p.beginMCP(ctx, owner, true)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT s.server_id,s.endpoint,s.agent_ids,coalesce(s.generation::text,'') FROM owner_mcp_servers s
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT s.server_id,s.endpoint,s.agent_ids,coalesce(s.generation::text,'') FROM owner_mcp_servers s
 		JOIN users u ON u.id=s.user_id WHERE u.tenant_id=sha256(convert_to($1,'UTF8')) AND u.subject=$2 AND NOT u.erasing
 		ORDER BY s.server_id`, owner.TenantID, owner.UserID)
 	if err != nil {

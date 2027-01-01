@@ -38,7 +38,10 @@ class ReleaseChecksTest(unittest.TestCase):
                 self.jobs[run_id] = [
                     {"run_id": run_id, "id": n, "name": name, "run_attempt": 1,
                      "head_sha": self.target.sha, "head_branch": ref, "status": "completed", "conclusion": "success"}
-                    for n, name in enumerate(sorted(required), 1)]
+                    for n, name in enumerate(sorted(required | checks.MAIN_ONLY.get(path, set())), 1)]
+                for job in self.jobs[run_id]:
+                    if ref != "main" and job["name"] not in required:
+                        job["conclusion"] = "skipped"
         self.tag_ci = self.rows[1]
         self.tag_jobs = self.jobs[self.tag_ci["id"]]
         self.tag_sha = self.target.sha
@@ -106,7 +109,9 @@ class ReleaseChecksTest(unittest.TestCase):
             jobs = workflow["jobs"]
             if path.endswith("/ci.yml"):
                 self.assertEqual(names, {"sdk", "delivery", "web", "go", "postgres-persistence"})
-                self.assertLessEqual(names, {job.get("name", key) for key, job in jobs.items()})
+                self.assertEqual(checks.MAIN_ONLY, {path: {"recovery"}})
+                self.assertEqual(jobs["recovery"]["if"], "github.ref_type != 'tag'")
+                self.assertEqual(names | checks.MAIN_ONLY[path], {job.get("name", key) for key, job in jobs.items()})
             else:
                 job, axis = (("native-race", "os") if path.endswith("/resilience-native.yml")
                              else ("acceptance", "scenario"))
@@ -114,6 +119,16 @@ class ReleaseChecksTest(unittest.TestCase):
                 labels = {template.replace("${{ matrix." + axis + " }}", value)
                           for value in jobs[job]["strategy"]["matrix"][axis]}
                 self.assertTrue(names and names <= labels)
+
+    def test_recovery_must_pass_on_main_even_if_tag_job_succeeds(self):
+        main, = [job for job in self.jobs[self.rows[0]["id"]] if job["name"] == "recovery"]
+        tag, = [job for job in self.tag_jobs if job["name"] == "recovery"]
+        self.assertEqual(tag["conclusion"], "skipped")
+        checks.verify(self.target, self.get)
+        tag["conclusion"] = "success"
+        for change in ({"name": "another job"}, {"conclusion": "skipped"}):
+            with patch.dict(main, change), self.assertRaisesRegex(checks.CheckError, "main .* job recovery"):
+                checks.verify(self.target, self.get)
 
     def test_manual_main_rehearsal_uses_only_main_pushes(self):
         env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main")
