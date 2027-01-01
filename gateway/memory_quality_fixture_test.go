@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lamp-agent/lampos/api"
+	"github.com/lamp-agent/lampos/gateway/speculative"
 	"github.com/lamp-agent/lampos/harness"
 	"github.com/lamp-agent/lampos/harness/artifacts"
 	"github.com/lamp-agent/lampos/harness/engine"
@@ -102,14 +103,15 @@ func (r *qualityReader) HybridSearch(ctx context.Context, s harness.Session, g b
 }
 
 type memoryQualityFixture struct {
-	t        *testing.T
-	db       *sql.DB
-	repo     *store.Postgres
-	reader   memory.Postgres
-	model    *qualityModel
-	owner    splitAgentClient
-	ranks    *qualityRankProbe
-	observed *qualityReader
+	t           *testing.T
+	db          *sql.DB
+	repo        *store.Postgres
+	reader      memory.Postgres
+	model       *qualityModel
+	owner       splitAgentClient
+	ranks       *qualityRankProbe
+	observed    *qualityReader
+	nextPrewarm time.Time
 }
 
 func newQualityFixture(t *testing.T) *memoryQualityFixture {
@@ -201,15 +203,22 @@ func newQualityFixture(t *testing.T) *memoryQualityFixture {
 	edge := &service{roles: Roles{Gateway: true}, brain: brain, config: Config{Storage: storage, RuntimeURL: runtimeServer.URL}, access: access}
 	gateway := httptest.NewServer(edge.handler(ready))
 	t.Cleanup(gateway.Close)
-	return &memoryQualityFixture{t, db, repo, reader, capture, splitAgentClient{t, gateway.URL, "owner"}, probe, observed}
+	return &memoryQualityFixture{
+		t: t, db: db, repo: repo, reader: reader, model: capture,
+		owner: splitAgentClient{t, gateway.URL, "owner"}, ranks: probe, observed: observed,
+	}
 }
 
 func (f *memoryQualityFixture) prewarm(session, draft string, expected studioItem) {
 	f.t.Helper()
+	// Both services return success for coalesced hints. Each assertion here
+	// needs a new rank set, even when the intervening turn is very fast.
+	time.Sleep(time.Until(f.nextPrewarm))
 	f.owner.request("POST", agentAPIPrefix+"/sessions/"+session+"/prewarm", "",
 		map[string]any{"draft_text": draft, "client_timestamp_ms": time.Now().UnixMilli()}, nil, 204)
 	select {
 	case data := <-f.ranks.ready:
+		f.nextPrewarm = time.Now().Add(speculative.Debounce)
 		if !strings.Contains(string(data), expected.ID) || strings.Contains(string(data), expected.Fact) ||
 			strings.Contains(string(data), draft) {
 			f.t.Fatal("draft ranks should contain IDs without raw content")
